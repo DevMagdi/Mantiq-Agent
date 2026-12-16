@@ -103,6 +103,19 @@ describe("admin email configuration", () => {
     expect(screen.getAllByText(i18n.t("admin.email.notConfigured")).length).toBeGreaterThan(0);
   });
 
+  it("does not offer the email tab at all when the sender API is not in this build", async () => {
+    const missing = Object.assign(new Error("Not Found"), { status: 404, code: "not_found", details: { status: 404 } });
+    apiMock.get.mockImplementation((path: string) =>
+      path === "/api/v1/admin/email-config" ? Promise.reject(missing) : Promise.resolve({ items: [] }),
+    );
+    renderPage(<AdminPage />);
+
+    await screen.findByRole("tab", { name: i18n.t("admin.tabs.users") });
+    await waitFor(() =>
+      expect(screen.queryByRole("tab", { name: i18n.t("admin.tabs.email") })).toBeNull(),
+    );
+  });
+
   it("never shows the stored secret and keeps it when the field is left blank", async () => {
     apiMock.put.mockResolvedValue(config());
     renderPage(<AdminPage />);
