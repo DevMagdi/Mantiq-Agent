@@ -144,7 +144,7 @@ def verify_totp(secret: str, code: str, window: int = 1) -> bool:
     return False
 
 
-def provisioning_uri(secret: str, email: str, issuer: str = "ProcureAI") -> str:
+def provisioning_uri(secret: str, email: str, issuer: str = "Smart Procurement") -> str:
     from urllib.parse import quote
 
     label = quote(f"{issuer}:{email}")

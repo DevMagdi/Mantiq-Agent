@@ -1,7 +1,7 @@
 import type ar from "./ar";
 
 const en: typeof ar = {
-  app: { name: "Smart Procurement", tagline: "From request to payment, with full transparency", by: "by Mantiq Technologies", loading: "Loading Smart Procurement…" },
+  app: { name: "Smart Procurement", tagline: "Request to payment, fully transparent", by: "by Mantiq Technologies", loading: "Loading Smart Procurement…" },
   nav: {
     primary: "Primary navigation",
     open: "Open navigation",
