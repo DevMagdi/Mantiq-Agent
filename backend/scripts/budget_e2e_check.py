@@ -17,16 +17,24 @@ import asyncio
 import os
 import sys
 import types
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
-from app.db.models.entities import (Offer, OfferLine, PRLine, PurchaseOrder, PurchaseRequisition,
-                                    Supplier, Tenant)
+from app.db.models.entities import (
+    Offer,
+    OfferLine,
+    PRLine,
+    PurchaseRequisition,
+    Supplier,
+    Tenant,
+)
 from app.db.session import SessionLocal
 from app.services import budget as budget_service
-from app.services import invoicing, po as po_service, receiving, rfq as rfq_service
+from app.services import invoicing, receiving
+from app.services import po as po_service
+from app.services import rfq as rfq_service
 
 FAILURES: list[str] = []
 STEP = ["start"]
@@ -48,7 +56,6 @@ async def invariant(session, tenant, budget_id: str, label: str, *, amount: Deci
                  -1 if entry["kind"] == "release" else 0) for entry in entries), Decimal("0"))
     spent = sum((Decimal(str(entry["amount"])) for entry in entries if entry["kind"] == "consume"),
                 Decimal("0"))
-    total = held if held == spent else None
     check(f"{label}: available == amount - committed - consumed",
           state["available"] == state["amount"] - committed - consumed,
           f"{state['available']} vs {state['amount'] - committed - consumed}")
