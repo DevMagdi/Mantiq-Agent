@@ -103,7 +103,9 @@ async def notify(
         "id": row.id, "kind": kind, "title": title, "title_ar": row.title_ar,
         "body": body, "link": link, "severity": severity, "created_at": str(row.created_at),
     })
-    # Email/WhatsApp fan-out is queued through the outbox (respects quiet hours & preferences).
+    # In-app only. Email fan-out is NOT queued here yet: the outbox consumer (outbox_dispatch) delivers
+    # `notification.email` events and honours notification_prefs and quiet hours, but nothing enqueues one
+    # from notify() so far. Until that producer exists, an approval notification stays inside the product.
     return row
 
 

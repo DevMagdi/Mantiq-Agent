@@ -24,6 +24,11 @@ from app.services import documents, email_config, email_provider, notifications
 
 log = logging.getLogger("procureai.outbox")
 
+# Only these topics are ours to deliver. `messaging.py` writes `message.sent` events *after* the message has
+# already gone out through the channel provider; a consumer that dispatched those would send every supplier
+# message a second time. Anything not listed here is left exactly as it was written.
+HANDLED_TOPICS = ("notification.email",)
+
 MAX_ATTEMPTS = 5
 # A pass stops claiming new events after this long and leaves the rest pending for the next pass, so one
 # slow mail server cannot turn a pass into an hour of silence. With SMTP_TIMEOUT_SECONDS at 20 this is
@@ -42,6 +47,7 @@ async def claim(session: AsyncSession, limit: int = 50) -> list[OutboxEvent]:
     now = datetime.now(UTC)
     query = (select(OutboxEvent)
              .where(OutboxEvent.status.in_(("pending", "retrying")),
+                    OutboxEvent.topic.in_(HANDLED_TOPICS),
                     (OutboxEvent.available_at.is_(None)) | (OutboxEvent.available_at <= now))
              .order_by(OutboxEvent.created_at).limit(limit))
     try:
@@ -49,6 +55,59 @@ async def claim(session: AsyncSession, limit: int = 50) -> list[OutboxEvent]:
     except Exception:  # noqa: BLE001 - SQLite has no row locks; the suite runs there
         pass
     return list((await session.execute(query)).scalars().all())
+
+
+class Suppressed(Exception):
+    """The recipient asked not to receive this: not a failure, so it is not retried."""
+
+
+class Deferred(Exception):
+    """Quiet hours: the message is due later, not now."""
+
+    def __init__(self, until: datetime) -> None:
+        super().__init__(f"quiet hours until {until.isoformat()}")
+        self.until = until
+
+
+def quiet_hours_window(prefs: dict) -> tuple[str, str] | None:
+    """The recipient's quiet window as ("HH:MM", "HH:MM"), or None when they have not set one."""
+    quiet = (prefs or {}).get("quiet_hours") or {}
+    if not quiet.get("enabled", bool(quiet.get("start") and quiet.get("end"))):
+        return None
+    start, end = str(quiet.get("start", "")), str(quiet.get("end", ""))
+    if not (len(start) == 5 and len(end) == 5 and start[2] == ":" and end[2] == ":"):
+        return None
+    return start, end
+
+
+def _in_window(now_local, start: str, end: str) -> bool:  # noqa: ANN001
+    current = now_local.strftime("%H:%M")
+    if start <= end:
+        return start <= current < end
+    return current >= start or current < end  # window crosses midnight
+
+
+def _window_end(now_local, start: str, end: str):  # noqa: ANN001
+    hour, minute = (int(part) for part in end.split(":"))
+    candidate = now_local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate <= now_local:
+        candidate = candidate + timedelta(days=1)
+    return candidate
+
+
+def recipient_allows(prefs: dict, key: str) -> bool:
+    """Whether the recipient wants this notification by email.
+
+    `notification_prefs` is a free-form dict written by the identity API and, until now, read by nothing, so
+    the shape is defined here: {"email": false} turns email off entirely, {"kinds": {"po.sent": false}} turns
+    off one notification type, and anything absent means "yes". Sending is the default because the person
+    who never opened the preferences screen has not opted out.
+    """
+    prefs = prefs or {}
+    if prefs.get("email") is False:
+        return False
+    kinds = prefs.get("kinds") or {}
+    return kinds.get(key, True) is not False
 
 
 async def deliver_notification(session: AsyncSession, event: OutboxEvent) -> None:
@@ -68,6 +127,24 @@ async def deliver_notification(session: AsyncSession, event: OutboxEvent) -> Non
                 select(User).where(User.id == note.user_id))).scalar_one_or_none()
     if user is None or not (user.email or "").strip():
         raise email_provider.EmailError("the notification has no recipient with an email address")
+    key = payload.get("key") or event.topic
+    prefs = user.notification_prefs or {}
+    if not recipient_allows(prefs, key):
+        raise Suppressed(f"{user.email} has email notifications turned off for {key}")
+    window = quiet_hours_window(prefs)
+    if window is not None:
+        tz_name = (prefs.get("quiet_hours") or {}).get("timezone") or getattr(tenant, "timezone", "") or "UTC"
+        try:
+            from zoneinfo import ZoneInfo
+
+            zone = ZoneInfo(tz_name)
+        except Exception:  # noqa: BLE001 - an unknown zone must not stop the notification
+            from datetime import UTC as _UTC
+
+            zone = _UTC
+        now_local = datetime.now(zone)
+        if _in_window(now_local, *window):
+            raise Deferred(_window_end(now_local, *window))
     language = documents.language(tenant)
     subject, body = notifications.render(language, payload.get("key") or event.topic,
                                          payload.get("values") or {}, payload.get("body") or "")
@@ -88,6 +165,13 @@ async def dispatch(session: AsyncSession, *, limit: int = 50, handler=None,
             continue
         try:
             await handler(session, event)
+        except Suppressed as exc:
+            event.status, event.last_error = "suppressed", str(exc)[:400]
+            dead += 1
+        except Deferred as exc:
+            # Not an attempt: the recipient's quiet hours end later, so the message waits rather than fails.
+            event.status, event.available_at = "retrying", exc.until.astimezone(UTC)
+            deferred += 1
         except email_provider.NotConfigured as exc:
             # Retrying cannot fix a tenant that has not configured email: say so and stop.
             event.status, event.last_error = "dead", str(exc)[:400]
