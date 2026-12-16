@@ -1,5 +1,5 @@
 const ar = {
-  app: { name: "ProcureAI", tagline: "منصة المشتريات الذكية", by: "من Mantiq Technologies" },
+  app: { name: "ProcureAI", tagline: "منصة المشتريات الذكي", by: "من Mantiq Technologies" },
   nav: {
     primary: "التنقل الرئيسي",
     open: "فتح القائمة",
