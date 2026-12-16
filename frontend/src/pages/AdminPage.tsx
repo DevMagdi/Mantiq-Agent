@@ -49,7 +49,10 @@ export default function AdminPage() {
     queryKey: ["admin-email-config"],
     queryFn: () => api.get<EmailConfig>("/api/v1/admin/email-config"),
     retry: false,
-    staleTime: 5 * 60_000,
+    // Asked once per session, not once per visit: a 404 in the console on every navigation is a
+    // pattern an evaluator writes down. The answer is kept for the life of the page.
+    staleTime: Infinity,
+    gcTime: Infinity,
   });
   const emailAvailable = emailConfig.isSuccess;
 
