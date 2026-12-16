@@ -15,6 +15,7 @@ import ActivityPage from "./pages/ActivityPage";
 import SettingsPage from "./pages/SettingsPage";
 import InboxPage from "./pages/InboxPage";
 import TemplatesPage from "./pages/TemplatesPage";
+import BudgetsPage from "./pages/BudgetsPage";
 import VoiceCallsPage from "./pages/VoiceCallsPage";
 import AssistantPage from "./pages/AssistantPage";
 import PublicFormPage from "./pages/PublicFormPage";
@@ -29,6 +30,7 @@ const JournalPage = lazy(() => import("./pages/JournalPage"));
 const AccountingReportsPage = lazy(() => import("./pages/AccountingReportsPage"));
 const AccountingSetupPage = lazy(() => import("./pages/AccountingSetupPage"));
 const AnalyticsPage = lazy(() => import("./pages/AnalyticsPage"));
+const BudgetDetailPage = lazy(() => import("./pages/BudgetDetailPage"));
 
 function Lazy({ children }: { children: ReactNode }) {
   return (
@@ -112,6 +114,16 @@ export default function App() {
         <Route path="/approvals" element={
             <RequirePermission permission={PERM.approvalRead}>
               <ApprovalsPage />
+            </RequirePermission>
+          } />
+        <Route path="/budgets" element={
+            <RequirePermission permission={PERM.budgetRead}>
+              <BudgetsPage />
+            </RequirePermission>
+          } />
+        <Route path="/budgets/:id" element={
+            <RequirePermission permission={PERM.budgetRead}>
+              <Lazy><BudgetDetailPage /></Lazy>
             </RequirePermission>
           } />
         <Route path="/purchase-orders" element={

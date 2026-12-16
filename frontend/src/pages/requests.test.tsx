@@ -74,6 +74,19 @@ describe("clarification flow", () => {
   beforeEach(() => {
     apiMock.post.mockReset();
     apiMock.get.mockReset();
+    // The drawer now carries the budget coding step: answer its two reads so the clarification
+    // assertions below stay about clarifications.
+    apiMock.get.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/v1/requests/")) {
+        return {
+          pr_id: "pr1", code: "PR-2026-00009", status: "clarifying", total_estimate: "410000",
+          currency: "EGP", cost_center_id: null, cost_center_code: null, cost_center_name: "",
+          cost_center_name_ar: "", category_code: null, category_name: "", category_name_ar: "",
+          coded: false, locked: false, budget: null,
+        };
+      }
+      return { cost_centers: [], categories: [] };
+    });
   });
 
   it("blocks submit while a clarification is still open and says why", () => {

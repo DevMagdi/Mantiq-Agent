@@ -175,7 +175,15 @@ async def _budget_view(session, budget: Budget, sums: dict[str, Decimal]) -> dic
         "created_at": budget.created_at,
         **scope,
         "state": _state_view(budget, committed, consumed),
+        # The override action is offered only when the service can honour it: a button that posts to
+        # a route nothing serves is worse than no button.
+        "overrides_available": _overrides_available(),
     }
+
+
+def _overrides_available() -> bool:
+    """Whether the budget service exposes the grant primitive yet (it lands separately)."""
+    return hasattr(budget_service, "grant_override")
 
 
 def _entry_view(entry: BudgetLedgerEntry) -> dict:

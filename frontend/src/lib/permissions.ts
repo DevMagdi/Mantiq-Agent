@@ -17,6 +17,10 @@ export const PERM = {
   approvalRead: "approval:read",
   approvalDecide: "approval:decide",
   auditRead: "audit:read",
+  // commitment control
+  budgetRead: "budget:read",
+  budgetWrite: "budget:write",
+  budgetOverride: "budget:override",
   // post-award
   poRead: "po:read",
   poUpdate: "po:update",

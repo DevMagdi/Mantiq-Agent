@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { PageHeading } from "@/components/Shell";
 import { DataTable } from "@/components/DataTable";
+import { BudgetCoding } from "@/components/BudgetCoding";
 import { Badge, Card, cn, Drawer, EmptyState, ErrorState, LoadingBlock, Progress, Spinner, StatusChip, useToast } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { date, money, num, percent, relative } from "@/lib/format";
@@ -339,6 +340,8 @@ export function RequestDetail({ request, onChanged }: { request: PurchaseRequest
           <p className="text-xs text-ink-muted">{request.source}</p>
         </div>
       </div>
+
+      <BudgetCoding prId={request.id} onChanged={onChanged} />
 
       {questions.length > 0 ? (
         <section className="space-y-2">

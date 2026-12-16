@@ -10,6 +10,7 @@ import {
   CheckSquare,
   ClipboardList,
   Factory,
+  Wallet,
   LayoutDashboard,
   PackageCheck,
   Settings,
@@ -48,6 +49,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: "/rfqs", key: "rfqs", icon: Factory, permission: PERM.rfqRead },
       { to: "/approvals", key: "approvals", icon: CheckSquare, permission: PERM.approvalRead },
+      { to: "/budgets", key: "budgets", icon: Wallet, permission: PERM.budgetRead },
     ],
   },
   {
