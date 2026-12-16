@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BadgeCheck, Coins, ShieldCheck, UserPlus, Users } from "lucide-react";
+import { BadgeCheck, Coins, Mail, ShieldCheck, UserPlus, Users } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PageHeading } from "@/components/Shell";
@@ -12,7 +12,9 @@ import { date, money } from "@/lib/format";
 import { useAuth } from "@/lib/session";
 import { PERM } from "@/lib/permissions";
 import type { AppLang } from "@/i18n";
-import type { AdminUser, ApprovalLimitRow, PermissionInfo, RoleCatalogueItem, ScopeOptions } from "@/lib/types";
+import type {
+  AdminUser, ApprovalLimitRow, EmailConfig, EmailTestResult, PermissionInfo, RoleCatalogueItem, ScopeOptions,
+} from "@/lib/types";
 
 const CURRENCIES = ["EGP", "USD", "EUR", "SAR", "AED", "KWD", "QAR", "GBP"];
 
@@ -41,6 +43,7 @@ export default function AdminPage() {
     { value: "users", label: t("admin.tabs.users") },
     { value: "roles", label: t("admin.tabs.roles") },
     { value: "limits", label: t("admin.tabs.limits") },
+    { value: "email", label: t("admin.tabs.email") },
   ];
 
   return (
@@ -56,6 +59,9 @@ export default function AdminPage() {
         </TabPanel>
         <TabPanel value="limits">
           {can(PERM.adminLimits) ? <LimitsPanel lang={lang} /> : <EmptyState title={t("admin.forbidden")} />}
+        </TabPanel>
+        <TabPanel value="email">
+          {can(PERM.settingsRead) ? <EmailPanel /> : <EmptyState title={t("admin.forbidden")} />}
         </TabPanel>
       </Tabs>
     </div>
@@ -513,6 +519,256 @@ function LimitsPanel({ lang }: { lang: AppLang }) {
         <BadgeCheck className="size-3.5 text-gold" aria-hidden />
         {t("admin.limits.enforced")}
       </p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ email */
+
+type EmailForm = {
+  host: string;
+  port: string;
+  from_address: string;
+  from_name: string;
+  reply_to: string;
+  username: string;
+  auth_type: "password" | "oauth2";
+  use_tls: boolean;
+  oauth_tenant_id: string;
+  oauth_client_id: string;
+  enabled: boolean;
+};
+
+function formFrom(config: EmailConfig): EmailForm {
+  return {
+    host: config.host ?? "",
+    port: String(config.port ?? 587),
+    from_address: config.from_address ?? "",
+    from_name: config.from_name ?? "",
+    reply_to: config.reply_to ?? "",
+    username: config.username ?? "",
+    auth_type: config.auth_type === "oauth2" ? "oauth2" : "password",
+    use_tls: config.use_tls ?? true,
+    oauth_tenant_id: config.oauth_tenant_id ?? "",
+    oauth_client_id: config.oauth_client_id ?? "",
+    enabled: config.enabled ?? true,
+  };
+}
+
+/**
+ * What the mail server actually said, kept as text on the screen.
+ *
+ * A refused send is not a generic failure: `email_provider_refused` carries the provider's own
+ * words in `detail`, and an admin fixing a sender needs those words, not "something went wrong".
+ */
+function emailErrorText(error: unknown): string {
+  const shaped = error as { code?: string; details?: { detail?: string }; message?: string };
+  const detail = shaped?.details?.detail ?? shaped?.message ?? "";
+  const code = shaped?.code && shaped.code !== "error" ? `${shaped.code}: ` : "";
+  return `${code}${detail}`.trim();
+}
+
+/**
+ * Tenant email sender: the configuration the dispatcher sends with, and a real test send.
+ *
+ * The secret is write-only end to end — the API reports `secret_set` and nothing else, so this
+ * screen shows whether a secret exists, never its value, and an empty box means "keep the stored
+ * one" rather than "clear it".
+ */
+function EmailPanel() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const { can } = useAuth();
+  const [form, setForm] = useState<EmailForm | null>(null);
+  const [secret, setSecret] = useState("");
+  const [testTo, setTestTo] = useState("");
+  const [testResult, setTestResult] = useState<EmailTestResult | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
+
+  const config = useQuery({
+    queryKey: ["admin-email-config"],
+    queryFn: () => api.get<EmailConfig>("/api/v1/admin/email-config"),
+  });
+
+  if (config.data && !form) setForm(formFrom(config.data));
+  const current = form ?? (config.data ? formFrom(config.data) : null);
+  const editable = can(PERM.settingsUpdate);
+  const configured = config.data?.configured ?? false;
+
+  const set = <K extends keyof EmailForm>(key: K, value: EmailForm[K]) =>
+    setForm((prev) => ({ ...(prev ?? (config.data ? formFrom(config.data) : null)) as EmailForm, [key]: value }));
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.put<EmailConfig>("/api/v1/admin/email-config", {
+        host: current?.host ?? "",
+        port: Number(current?.port ?? 587),
+        from_address: current?.from_address ?? "",
+        from_name: current?.from_name ?? "",
+        reply_to: current?.reply_to ?? "",
+        username: current?.username ?? "",
+        auth_type: current?.auth_type ?? "password",
+        // Empty means "keep the stored secret"; the value never travels back to us.
+        secret,
+        use_tls: current?.use_tls ?? true,
+        oauth_tenant_id: current?.oauth_tenant_id ?? "",
+        oauth_client_id: current?.oauth_client_id ?? "",
+        enabled: current?.enabled ?? true,
+      }),
+    onSuccess: async (saved) => {
+      setForm(formFrom(saved));
+      setSecret("");
+      await queryClient.invalidateQueries({ queryKey: ["admin-email-config"] });
+      toast.push(t("admin.email.saved"), "ok");
+    },
+    onError: (error) => toast.push(emailErrorText(error), "danger"),
+  });
+
+  const test = useMutation({
+    mutationFn: () => api.post<EmailTestResult>("/api/v1/admin/email-config/test", { to: testTo.trim() || null }),
+    onSuccess: (result) => {
+      setTestResult(result);
+      setTestError(null);
+    },
+    onError: (error) => {
+      setTestResult(null);
+      setTestError(emailErrorText(error));
+    },
+  });
+
+  if (config.isLoading) return <LoadingBlock rows={4} />;
+  if (config.isError) return <ErrorState message={t("common.error")} onRetry={() => void config.refetch()} />;
+  if (!current) return <EmptyState title={t("admin.email.notConfigured")} />;
+
+  const testBlockedReason = !configured ? t("admin.email.notConfigured") : !can(PERM.settingsUpdate) ? t("admin.forbidden") : null;
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader title={t("admin.email.title")} subtitle={t("admin.email.subtitle")} />
+        <div className="grid gap-3 px-4 py-4 sm:grid-cols-2 xl:grid-cols-3">
+          <div>
+            <label className="label" htmlFor="email-host">{t("admin.email.host")}</label>
+            <input id="email-host" className="input" dir="ltr" value={current.host} disabled={!editable}
+                   onChange={(event) => set("host", event.target.value)} />
+          </div>
+          <div>
+            <label className="label" htmlFor="email-port">{t("admin.email.port")}</label>
+            <input id="email-port" className="input tabular" dir="ltr" inputMode="numeric" value={current.port}
+                   disabled={!editable} onChange={(event) => set("port", event.target.value)} />
+          </div>
+          <div>
+            <label className="label" htmlFor="email-from">{t("admin.email.fromAddress")}</label>
+            <input id="email-from" className="input" dir="ltr" type="email" value={current.from_address}
+                   disabled={!editable} onChange={(event) => set("from_address", event.target.value)} />
+          </div>
+          <div>
+            <label className="label" htmlFor="email-from-name">{t("admin.email.fromName")}</label>
+            <input id="email-from-name" className="input" value={current.from_name} disabled={!editable}
+                   onChange={(event) => set("from_name", event.target.value)} />
+          </div>
+          <div>
+            <label className="label" htmlFor="email-reply-to">{t("admin.email.replyTo")}</label>
+            <input id="email-reply-to" className="input" dir="ltr" type="email" value={current.reply_to}
+                   disabled={!editable} onChange={(event) => set("reply_to", event.target.value)} />
+          </div>
+          <div>
+            <label className="label" htmlFor="email-username">{t("admin.email.username")}</label>
+            <input id="email-username" className="input" dir="ltr" value={current.username} disabled={!editable}
+                   onChange={(event) => set("username", event.target.value)} />
+          </div>
+          <div>
+            <label className="label" htmlFor="email-auth">{t("admin.email.authType")}</label>
+            <select id="email-auth" className="input" value={current.auth_type} disabled={!editable}
+                    onChange={(event) => set("auth_type", event.target.value as EmailForm["auth_type"])}>
+              <option value="password">{t("admin.email.authPassword")}</option>
+              <option value="oauth2">{t("admin.email.authOauth2")}</option>
+            </select>
+          </div>
+          <div>
+            <label className="label" htmlFor="email-secret">{t("admin.email.secret")}</label>
+            <input id="email-secret" className="input" dir="ltr" type="password" autoComplete="new-password"
+                   value={secret} disabled={!editable} placeholder={config.data?.secret_set ? t("admin.email.secretSet") : t("admin.email.secretEmpty")}
+                   onChange={(event) => setSecret(event.target.value)} />
+            <p className="mt-1 text-2xs text-ink-muted">{t("admin.email.secretHint")}</p>
+          </div>
+          <div>
+            <label className="label" htmlFor="email-oauth-tenant">{t("admin.email.oauthTenant")}</label>
+            <input id="email-oauth-tenant" className="input" dir="ltr" value={current.oauth_tenant_id}
+                   disabled={!editable || current.auth_type !== "oauth2"}
+                   onChange={(event) => set("oauth_tenant_id", event.target.value)} />
+          </div>
+          <div>
+            <label className="label" htmlFor="email-oauth-client">{t("admin.email.oauthClient")}</label>
+            <input id="email-oauth-client" className="input" dir="ltr" value={current.oauth_client_id}
+                   disabled={!editable || current.auth_type !== "oauth2"}
+                   onChange={(event) => set("oauth_client_id", event.target.value)} />
+          </div>
+          <label className="flex items-center gap-2 self-end text-sm">
+            <input type="checkbox" checked={current.use_tls} disabled={!editable}
+                   onChange={(event) => set("use_tls", event.target.checked)} />
+            {t("admin.email.useTls")}
+          </label>
+          <label className="flex items-center gap-2 self-end text-sm">
+            <input type="checkbox" checked={current.enabled} disabled={!editable}
+                   onChange={(event) => set("enabled", event.target.checked)} />
+            {t("admin.email.enabled")}
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3">
+          <Badge tone={configured ? "ok" : "warn"}>
+            {configured ? t("admin.email.configured") : t("admin.email.notConfigured")}
+          </Badge>
+          {config.data?.updated_at ? (
+            <span className="text-2xs text-ink-muted">{t("admin.email.updated")} {date(config.data.updated_at)}</span>
+          ) : null}
+          <span className="flex-1" />
+          <button type="button" className="btn-primary" disabled={!editable || save.isPending}
+                  onClick={() => save.mutate()}>
+            {save.isPending ? <Spinner /> : <BadgeCheck className="size-4" aria-hidden />}
+            {t("common.save")}
+          </button>
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader title={t("admin.email.testTitle")} subtitle={t("admin.email.testSubtitle")} />
+        <div className="grid gap-3 px-4 py-4 sm:grid-cols-2">
+          <div>
+            <label className="label" htmlFor="email-test-to">{t("admin.email.testTo")}</label>
+            <input id="email-test-to" className="input" dir="ltr" type="email" value={testTo}
+                   placeholder={t("admin.email.testToHint")} onChange={(event) => setTestTo(event.target.value)} />
+          </div>
+          <div className="flex items-end">
+            <button type="button" className="btn-secondary" disabled={testBlockedReason !== null || test.isPending}
+                    onClick={() => test.mutate()} title={testBlockedReason ?? undefined}>
+              {test.isPending ? <Spinner /> : <Mail className="size-4" aria-hidden />}
+              {t("admin.email.testSend")}
+            </button>
+          </div>
+        </div>
+        {testBlockedReason ? (
+          <p className="border-t border-line px-4 py-3 text-sm text-[color:var(--danger-ink)]">{testBlockedReason}</p>
+        ) : null}
+        {testError ? (
+          <p role="alert" className="border-t border-line px-4 py-3 text-sm text-[color:var(--danger-ink)]">
+            {t("admin.email.testRefused")}: {testError}
+          </p>
+        ) : null}
+        {testResult ? (
+          <dl className="grid gap-2 border-t border-line px-4 py-3 text-sm sm:grid-cols-2">
+            <div><dt className="text-2xs text-ink-muted">{t("admin.email.resultTo")}</dt><dd dir="ltr">{testResult.to}</dd></div>
+            <div><dt className="text-2xs text-ink-muted">{t("admin.email.resultFrom")}</dt><dd dir="ltr">{testResult.from}</dd></div>
+            <div><dt className="text-2xs text-ink-muted">{t("admin.email.resultHost")}</dt><dd dir="ltr">{testResult.host}</dd></div>
+            <div><dt className="text-2xs text-ink-muted">{t("admin.email.resultMessageId")}</dt><dd dir="ltr" className="break-all">{testResult.message_id}</dd></div>
+            <div className="sm:col-span-2">
+              <dt className="text-2xs text-ink-muted">{t("admin.email.resultProvider")}</dt>
+              <dd dir="ltr" className="break-words">{testResult.provider_response || "—"}</dd>
+            </div>
+          </dl>
+        ) : null}
+      </Card>
     </div>
   );
 }
