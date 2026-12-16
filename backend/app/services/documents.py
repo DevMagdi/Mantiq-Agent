@@ -188,6 +188,46 @@ def prepare_sheet(sheet, tenant, widths: list[int] | None = None) -> None:  # no
     sheet.page_setup.orientation = "landscape"
 
 
+def _measure(text: str, size: float) -> float:
+    """The drawn width of a line, measured through the same shaper the page uses."""
+    from app.services.pdf_fonts import layout
+
+    return sum(width for _, _, width in layout(str(text), size))
+
+
+def _table_widths(columns: list[str], rows: list[list[str]], usable: float,
+                  padding: float = 12.0) -> list[float]:
+    """Column widths that fit the page and fit their content.
+
+    Every column gets what its widest cell needs plus padding. If that overflows the page, the columns
+    are scaled down proportionally but never below a floor, and the description column absorbs the
+    remainder — a money column keeps enough room for its widest amount, because that is the number a
+    reader must be able to read in full.
+    """
+    count = max(len(columns), 1)
+    if count == 1:
+        return [usable]
+    natural = []
+    for index, name in enumerate(columns):
+        widest = _measure(name, 7.5)
+        for row in rows:
+            if index < len(row):
+                widest = max(widest, _measure(row[index], 8.5))
+        natural.append(widest + padding)
+    total = sum(natural)
+    if total <= usable:
+        # Give the spare room to the first (description) column.
+        natural[0] += usable - total
+        return natural
+    # Too wide: the description column shrinks first, the rest keep their measured width.
+    others = sum(natural[1:])
+    first = max(usable - others, usable * 0.22)
+    if first + others <= usable:
+        return [first] + natural[1:]
+    scale = (usable - first) / others
+    return [first] + [width * scale for width in natural[1:]]
+
+
 def render_table_pdf(*, tenant, title_key: str, code: str, meta: list[tuple[str, str]],
                      columns: list[str], rows: list[list[str]], total: tuple[str, str] | None = None,
                      notes: list[str] | None = None) -> bytes:
@@ -250,13 +290,11 @@ def render_table_pdf(*, tenant, title_key: str, code: str, meta: list[tuple[str,
     y -= 1.5 * mm
     hr(y)
 
-    # Column layout: the first column takes the larger share, the rest divide what is left. In an
-    # Arabic table the first column is the rightmost one, so each column's right edge is measured from
-    # the right margin; in an English one it is measured from the left.
+    # Column layout is measured from the content, not guessed from a fraction: a money column that is
+    # too narrow truncates the most important number on the line ("2,050,000.00 E..."), and a truncated
+    # amount is worse than a wrapped one because it silently changes the figure the reader sees.
     count = max(len(columns), 1)
-    first_width = usable * (0.38 if count > 3 else 0.46 if count > 2 else 0.6)
-    widths = [first_width] + [(usable - first_width) / (count - 1)] * (count - 1) if count > 1 \
-        else [usable]
+    widths = _table_widths(columns, rows, usable)
     if is_rtl(tenant):
         column_edges = [right - sum(widths[:index]) for index in range(count)]
     else:

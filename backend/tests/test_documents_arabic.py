@@ -167,3 +167,19 @@ def test_every_error_code_used_in_the_code_has_a_message_in_both_languages():
     assert not missing, f"these client-facing codes have no message: {missing}"
     for key, entry in messages.MESSAGES.items():
         assert entry.get("ar") and entry.get("en"), key
+
+
+def test_a_money_column_is_wide_enough_for_its_widest_amount():
+    """The defect: a large line total printed as '2,050,000.00 E...' — a truncated number lies."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+
+    from app.services.documents import _measure, _table_widths
+
+    usable = A4[0] - 36 * mm
+    columns = ["الوصف", "الكمية", "الوحدة", "سعر الوحدة", "إجمالي البند"]
+    rows = [["حديد تسليح 16 مم عالي المقاومة", "410", "طن", "5,000.00 EGP", "2,050,000.00 EGP"]]
+    widths = _table_widths(columns, rows, usable)
+    for index, cell in enumerate(rows[0]):
+        assert widths[index] >= _measure(cell, 8.5), (index, cell, widths[index])
+    assert sum(widths) <= usable + 0.5, sum(widths)
