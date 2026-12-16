@@ -9,7 +9,7 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from app.api.deps import Context, require
@@ -238,6 +238,10 @@ async def close_purchase_order(po_id: str, ctx: Context = Depends(require("po:up
 
 # ------------------------------------------------------------------ goods receipts
 class ReceiptLineIn(BaseModel):
+    # An unknown field is a 422, not a silent zero: a client sending `quantity` instead of
+    # `received_qty` used to book a receipt of nothing and see a success.
+    model_config = ConfigDict(extra="forbid")
+
     line_no: int = Field(ge=1)
     received_qty: str
     accepted_qty: str | None = None

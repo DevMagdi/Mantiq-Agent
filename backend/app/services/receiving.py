@@ -88,6 +88,12 @@ async def mark_in_transit(session: AsyncSession, tenant: Tenant, po: PurchaseOrd
             "expected_at": expected_at.isoformat() if expected_at else None}
 
 
+RECEIPT_LINE_FIELDS = frozenset({
+    "line_no", "received_qty", "accepted_qty", "rejected_qty", "description", "uom", "condition",
+    "note",
+})
+
+
 def _validate_lines(ordered: list[dict], lines: list[dict],
                     already_received: dict[int, Decimal] | None = None) -> tuple[list[dict], list[dict]]:
     """Normalise submitted receipt lines and collect blocking/notice issues.
@@ -103,6 +109,14 @@ def _validate_lines(ordered: list[dict], lines: list[dict],
     issues: list[dict] = []
     seen: set[int] = set()
     for raw in lines:
+        # A misspelt or wrong field name must never be silently ignored: `quantity` instead of
+        # `received_qty` used to book a receipt of zero while the caller saw a success.
+        unknown = sorted(set(raw) - RECEIPT_LINE_FIELDS)
+        if unknown:
+            issues.append({"code": "UNKNOWN_FIELD", "line_no": int(raw.get("line_no") or 0),
+                           "message": (f"Unknown field(s) {', '.join(unknown)} on a receipt line. "
+                                       "Use received_qty (what arrived), accepted_qty and rejected_qty.")})
+            continue
         line_no = int(raw.get("line_no") or 0)
         if line_no not in by_line:
             issues.append({"code": "UNKNOWN_LINE", "line_no": line_no,
@@ -349,6 +363,31 @@ async def confirm_receipt(session: AsyncSession, tenant: Tenant, receipt: GoodsR
                                "manifest": package.manifest_hash, "automatic": True})
         except Exception:  # noqa: BLE001 - a package failure must never undo a physical confirmation
             log.exception("could not assemble the audit package for %s", po.code)
+    if decision == "reject":
+        # Refused at inspection: the delivery consumed budget when it arrived, so that spend has to
+        # come back. Without this a rejected delivery holds money against the budget for ever.
+        from app.services import budget as budget_service
+
+        pr = None
+        if po.rfq_id:
+            rfq_row = (await session.execute(
+                select(RFQ).where(RFQ.id == po.rfq_id))).scalar_one_or_none()
+            if rfq_row and rfq_row.pr_id:
+                pr = (await session.execute(
+                    select(PurchaseRequisition).where(
+                        PurchaseRequisition.id == rfq_row.pr_id))).scalar_one_or_none()
+        if pr is not None:
+            reversed_ = await budget_service.reverse_document_consumption(
+                session, tenant, cost_center_id=pr.cost_center_id, category_code=pr.category_code,
+                ref_type="receipt", ref_id=receipt.id, actor_id=confirmed_by,
+                reason=f"receipt {receipt.code} rejected at inspection",
+            )
+            if reversed_.get("budget_id"):
+                await audit(session, tenant_id=tenant.id, action="budget.reversed_on_reject",
+                            actor_id=confirmed_by, entity_type="budget",
+                            entity_id=reversed_["budget_id"],
+                            after={"receipt_id": receipt.id, "po_id": po.id,
+                                   "reversal": reversed_})
     await p2p.touch(session, tenant.id, po, actor_id=confirmed_by, source="requester_confirmation")
     return {"ok": True, "receipt_id": receipt.id, "status": receipt.status, "po_status": po.status}
 

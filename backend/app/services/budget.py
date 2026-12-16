@@ -33,8 +33,9 @@ log = logging.getLogger("procureai.budget")
 COMMIT = "commit"
 CONSUME = "consume"
 RELEASE = "release"
+REVERSAL = "reversal"
 ADJUST = "adjust"
-KINDS = frozenset({COMMIT, CONSUME, RELEASE, ADJUST})
+KINDS = frozenset({COMMIT, CONSUME, RELEASE, REVERSAL, ADJUST})
 
 
 class BudgetError(RuntimeError):
@@ -118,9 +119,11 @@ async def budget_state(session: AsyncSession, tenant_id: str, budget_id: str) ->
     budget = (await session.execute(
         select(Budget).where(Budget.id == budget_id, Budget.tenant_id == tenant_id)
     )).scalar_one()
+    # A reversal undoes a consumption (goods refused at inspection): the spend goes back to being a
+    # commitment, so it is added back to committed and taken off consumed.
     committed = await _sum(session, budget_id, COMMIT) - await _sum(session, budget_id, CONSUME) \
-        - await _sum(session, budget_id, RELEASE)
-    consumed = await _sum(session, budget_id, CONSUME)
+        - await _sum(session, budget_id, RELEASE) + await _sum(session, budget_id, REVERSAL)
+    consumed = await _sum(session, budget_id, CONSUME) - await _sum(session, budget_id, REVERSAL)
     committed = max(committed, Decimal("0"))
     return {
         "budget_id": budget.id,
@@ -276,7 +279,7 @@ async def release_document(session: AsyncSession, tenant: Tenant, *, cost_center
         return {"released": False, "reason": "no budget for this scope"}
     await _lock(session, tenant.id, budget.id)
     committed = await _sum(session, budget.id, COMMIT) - await _sum(session, budget.id, CONSUME) \
-        - await _sum(session, budget.id, RELEASE)
+        - await _sum(session, budget.id, RELEASE) + await _sum(session, budget.id, REVERSAL)
     rows = list((await session.execute(
         select(BudgetLedgerEntry).where(BudgetLedgerEntry.budget_id == budget.id,
                                         BudgetLedgerEntry.ref_type == ref_type,
@@ -284,7 +287,7 @@ async def release_document(session: AsyncSession, tenant: Tenant, *, cost_center
     )).scalars().all())
     held = Decimal("0")
     for row in rows:
-        if row.kind == COMMIT:
+        if row.kind in {COMMIT, REVERSAL}:
             held += row.amount_base
         elif row.kind in {CONSUME, RELEASE}:
             held -= row.amount_base
@@ -298,6 +301,71 @@ async def release_document(session: AsyncSession, tenant: Tenant, *, cost_center
                          reason=reason or f"released on cancellation of {ref_type} {ref_id}")
     return {"released": True, "budget_id": budget.id, "entry_id": entry.id,
             "amount": str(held), "state": jsonable(await budget_state(session, tenant.id, budget.id))}
+
+
+async def reverse_consumption(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
+                              ref_type: str, ref_id: str, currency: str | None = None,
+                              actor_type: str = "system", actor_id: str | None = None,
+                              reason: str = "") -> BudgetLedgerEntry:
+    """Undo a consumption: goods that were received and then refused at inspection.
+
+    The spend returns to being a commitment on the same document, so the money is still held against
+    the budget (the order has not been cancelled) but it is no longer spent. Idempotent per
+    (reversal, ref_type, ref_id), and it can never reverse more than was actually consumed.
+    """
+    await _lock(session, tenant.id, budget.id)
+    existing = await _existing(session, budget.id, kind=REVERSAL, ref_type=ref_type, ref_id=ref_id)
+    if existing:
+        return existing
+    state = await budget_state(session, tenant.id, budget.id)
+    requested = numbers.money(amount * await get_fx_rate(
+        session, (currency or budget.currency).upper()[:3], budget.currency, tenant_id=tenant.id))
+    if requested > state["consumed"]:
+        raise BudgetError(
+            f"cannot reverse {requested} {budget.currency} on budget {budget.code}: only "
+            f"{state['consumed']} has been consumed"
+        )
+    return await _entry(session, tenant, budget, kind=REVERSAL, amount=amount,
+                        currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
+                        actor_type=actor_type, actor_id=actor_id, reason=reason)
+
+
+async def reverse_document_consumption(session: AsyncSession, tenant: Tenant, *,
+                                       cost_center_id: str | None, category_code: str | None,
+                                       ref_type: str, ref_id: str, actor_id: str | None = None,
+                                       reason: str = "") -> dict:
+    """Reverse whatever a document still has consumed, and nothing more.
+
+    Called when a delivery is refused at inspection: the receipt stands as a record of what arrived,
+    but the money it consumed is no longer spent. Silent when the document is not budgeted or has
+    nothing consumed.
+    """
+    budget = await resolve_for(session, tenant, cost_center_id=cost_center_id,
+                               category_code=category_code)
+    if not budget:
+        return {"reversed": False, "reason": "no budget for this scope"}
+    await _lock(session, tenant.id, budget.id)
+    rows = list((await session.execute(
+        select(BudgetLedgerEntry).where(BudgetLedgerEntry.budget_id == budget.id,
+                                        BudgetLedgerEntry.ref_type == ref_type,
+                                        BudgetLedgerEntry.ref_id == ref_id)
+    )).scalars().all())
+    spent = Decimal("0")
+    for row in rows:
+        if row.kind == CONSUME:
+            spent += row.amount_base
+        elif row.kind == REVERSAL:
+            spent -= row.amount_base
+    spent = numbers.money(spent)
+    if spent <= 0:
+        return {"reversed": False, "budget_id": budget.id, "amount": "0",
+                "reason": "nothing consumed on this reference"}
+    entry = await reverse_consumption(session, tenant, budget, amount=spent,
+                                      currency=budget.currency, ref_type=ref_type, ref_id=ref_id,
+                                      actor_type="user" if actor_id else "system", actor_id=actor_id,
+                                      reason=reason or f"reversed on rejection of {ref_type} {ref_id}")
+    return {"reversed": True, "budget_id": budget.id, "entry_id": entry.id, "amount": str(spent),
+            "state": jsonable(await budget_state(session, tenant.id, budget.id))}
 
 
 async def grant_override(session: AsyncSession, tenant: Tenant, budget: Budget, *, ref_type: str,

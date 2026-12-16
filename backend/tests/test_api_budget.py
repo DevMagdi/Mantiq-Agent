@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy import select
 
 from app.db.models.entities import (
+    AuditLog,
     Budget,
     BudgetLedgerEntry,
     PurchaseOrder,
@@ -401,3 +402,137 @@ async def test_the_ledger_drill_down_names_the_document_behind_each_movement():
     assert rows[0]["ref_type"] == "receipt" and rows[0]["ref_id"] == "gr-drill"
     assert rows[1]["ref_type"] == "requisition" and rows[1]["ref_id"] == "pr-drill"
     assert all(row["created_at"] for row in rows)
+
+
+async def test_rejecting_a_delivery_returns_the_consumed_budget(client, requester, buyer):
+    """Goods can arrive and then be refused at inspection: the spend must go back, not stay spent."""
+    from app.db.models.entities import RFQ, GoodsReceipt, Offer
+    from app.services import po as po_service
+    from app.services import receiving as receiving_service
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="100000")
+        await session.commit()
+        budget_id, category = budget.id, budget.category_code
+
+    pr_id = await _requisition(client, requester, total="1000")
+    await _code_to_budget(pr_id, category=category, total="1000")
+    assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
+                              headers=requester["headers"])).status_code == 200
+    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+                                  params={"page_size": 1})).json()["items"]
+    rfq_id = (await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+        "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
+    })).json()["id"]
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    supplier_id = detail["suppliers"][0]["supplier_id"]
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+                      json={"supplier_id": supplier_id, "unit_price": "1000", "lead_time_days": 10})
+    offer_id = next(o["id"] for o in (await client.get(f"/api/v1/rfqs/{rfq_id}",
+                                                       headers=buyer["headers"])).json()["offers"]
+                    if o["supplier_id"] == supplier_id)
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq_row = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
+        offer_row = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
+        po = await po_service.create_po_for_offer(session, tenant, rfq_row, offer_row, created_by=None)
+        await session.commit()
+        po_id, po_lines, po_amount = po.id, list(po.lines), po.amount
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        po_row = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()
+        created = await receiving_service.create_receipt(
+            session, tenant, po_row, received_by=None,
+            lines=[{"line_no": index + 1, "received_qty": line["quantity"],
+                    "accepted_qty": line["quantity"]} for index, line in enumerate(po_lines)])
+        await session.commit()
+    assert created.get("ok") is True, created
+    receipt_id = created["receipt_id"]
+
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
+    assert state["consumed"] == po_amount, state
+    assert state["committed"] == Decimal("0"), state
+
+    # The requester refuses what arrived at inspection.
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        receipt = (await session.execute(
+            select(GoodsReceipt).where(GoodsReceipt.id == receipt_id))).scalar_one()
+        rejected = await receiving_service.confirm_receipt(
+            session, tenant, receipt, confirmed_by=None, decision="reject",
+            comment="Wrong grade, supplier is collecting it.", checks={})
+        await session.commit()
+    assert rejected.get("ok") is True, rejected
+
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
+    assert state["consumed"] == Decimal("0"), state
+    assert state["committed"] == po_amount, state
+    assert state["available"] == state["amount"] - state["committed"] - state["consumed"]
+
+    entries = await _ledger(budget_id)
+    reversals = [entry for entry in entries if entry.kind == "reversal"]
+    assert reversals, [entry.kind for entry in entries]
+    assert reversals[0].ref_type == "receipt" and reversals[0].ref_id == receipt_id
+
+    async with SessionLocal() as session:
+        trail = (await session.execute(
+            select(AuditLog).where(AuditLog.entity_id == budget_id))).scalars().all()
+    assert any(row.action == "budget.reversed_on_reject" for row in trail), [row.action for row in trail]
+
+
+async def test_a_receipt_line_with_an_unknown_field_is_refused_loudly(client, requester, buyer):
+    """`quantity` instead of `received_qty` must not be silently ignored: the numbers must not lie."""
+    from app.db.models.entities import RFQ, Offer
+    from app.services import po as po_service
+    from app.services import receiving as receiving_service
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="100000")
+        await session.commit()
+        category = budget.category_code
+
+    pr_id = await _requisition(client, requester, total="1000")
+    await _code_to_budget(pr_id, category=category, total="1000")
+    assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
+                              headers=requester["headers"])).status_code == 200
+    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+                                  params={"page_size": 1})).json()["items"]
+    rfq_id = (await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+        "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
+    })).json()["id"]
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    supplier_id = detail["suppliers"][0]["supplier_id"]
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+                      json={"supplier_id": supplier_id, "unit_price": "1000", "lead_time_days": 10})
+    offer_id = next(o["id"] for o in (await client.get(f"/api/v1/rfqs/{rfq_id}",
+                                                       headers=buyer["headers"])).json()["offers"]
+                    if o["supplier_id"] == supplier_id)
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq_row = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
+        offer_row = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
+        po = await po_service.create_po_for_offer(session, tenant, rfq_row, offer_row, created_by=None)
+        await session.commit()
+        po_id = po.id
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        po_row = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()
+        result = await receiving_service.create_receipt(
+            session, tenant, po_row, received_by=None,
+            lines=[{"line_no": 1, "quantity": "5"}])
+    assert result["ok"] is False, result
+    codes = [issue["code"] for issue in result["issues"]]
+    assert "UNKNOWN_FIELD" in codes, result
+    assert "received_qty" in result["error"], result["error"]
