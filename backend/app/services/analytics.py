@@ -227,8 +227,26 @@ async def report_excel(session: AsyncSession, tenant: Tenant) -> bytes:
     documents.prepare_sheet(sheet, tenant, widths=[38, 22])
     summary = await kpis(session, tenant)
     sheet.append([documents.label("metric", tenant), documents.label("value", tenant)])
+
+    def metric_label(key: str) -> str:
+        entry = documents.LABELS.get(f"metric_{key}")
+        return entry[documents.language(tenant)] if entry else key.replace("_", " ")
+
+    def metric_value(key: str, value) -> str:  # noqa: ANN001
+        # A metric that is itself a small structure must not print as a Python dict in a customer
+        # report: the savings figure arrived as {'initial': ..., 'savings': ...}.
+        if isinstance(value, dict):
+            for candidate in ("savings", "value", "amount", "total", "initial"):
+                if candidate in value:
+                    return documents.money(value[candidate], tenant)
+            return " / ".join(f"{k}: {v}" for k, v in value.items())
+        if isinstance(value, (int, float)) or (isinstance(value, str) and value.replace(".", "", 1)
+                                               .replace("-", "", 1).isdigit()):
+            return str(value)
+        return str(value)
+
     for key, value in summary.items():
-        sheet.append([key, str(value)])
+        sheet.append([metric_label(key), metric_value(key, value)])
     spend = await spend_breakdown(session, tenant)
     for name, rows in [("spend_by_category", spend["by_category"]),
                        ("spend_by_supplier", spend["by_supplier"]),
