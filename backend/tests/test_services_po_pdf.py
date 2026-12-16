@@ -114,15 +114,19 @@ def test_a_latin_line_keeps_helvetica_and_is_drawn_verbatim():
 # ------------------------------------------------------------------ ordering
 def test_mixed_arabic_lines_are_ordered_right_to_left_with_ascii_left_intact():
     runs = pdf_fonts.display_runs("حديد تسليح 16 مم")
-    assert runs == [("مم", True), ("16 ", False), ("حديد تسليح ", True)], runs
+    # Spaces are their own neutral runs now: a space that travelled inside a run landed on the wrong
+    # side once the runs were mirrored, which glued "16" to "مم".
+    assert runs == [("مم", True), (" ", False), ("16", False), (" ", False),
+                    ("حديد تسليح", True)], runs
     assert pdf_fonts.paragraph_is_rtl("حديد تسليح 16 مم") is True
     assert pdf_fonts.paragraph_is_rtl("Cement 50 kg") is False
     assert pdf_fonts.display_runs("Cement 50 kg") == [("Cement 50 kg", False)]
 
     # Each run gets the font its script needs, and the widths are measured per run.
     layout = pdf_fonts.layout("حديد تسليح 16 مم", 9)
+    # Arabic, the neutral space, the digits, the neutral space, Arabic again.
     assert [font for _, font, _ in layout] == [
-        pdf_fonts.ARABIC_FONT, "Helvetica", pdf_fonts.ARABIC_FONT,
+        pdf_fonts.ARABIC_FONT, "Helvetica", "Helvetica", "Helvetica", pdf_fonts.ARABIC_FONT,
     ]
     assert all(width > 0 for _, _, width in layout)
 
@@ -131,8 +135,8 @@ def test_the_problematic_case_of_a_mirrored_price_is_kept_out_of_the_arabic_run(
     """"حديد 20,500 جنيه" must not hand the digits to the RTL shaper."""
     runs = pdf_fonts.display_runs("حديد 20,500 جنيه")
     numbers = [run for run, is_arabic in runs if not is_arabic]
-    assert "20,500 " in numbers
-    assert all("20,500" in run for run in numbers)
+    assert "20,500" in numbers, numbers
+    assert all(run.strip() == "" or "20,500" in run for run in numbers), numbers
 
 
 # ------------------------------------------------------------------ honesty when the font is absent

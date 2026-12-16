@@ -73,6 +73,8 @@ def display_runs(text: str) -> list[tuple[str, bool]]:
     if not text:
         return [("", False)]
     paragraph_rtl = paragraph_is_rtl(text)
+    # Runs are grouped the way HarfBuzz needs them: a neutral (space or punctuation) stays with the
+    # run it follows, so an Arabic phrase shapes as one buffer and keeps its letter joins.
     runs: list[tuple[str, bool]] = []
     for char in text:
         kind = _is_arabic(char)
@@ -82,7 +84,19 @@ def display_runs(text: str) -> list[tuple[str, bool]]:
             runs.append((char, kind))
     if paragraph_rtl:
         runs.reverse()
-    return runs
+    # A neutral that sat between two runs of opposite direction ends up on the wrong side once the
+    # runs are reversed, which is how "50 كجم" printed as "50كجم" and a label printed glued to its
+    # value. Strip the edges and put one space back between the runs.
+    cleaned = [(run.strip(), is_arabic) for run, is_arabic in runs]
+    cleaned = [(run, is_arabic) for run, is_arabic in cleaned if run]
+    if len(cleaned) > 1:
+        spaced: list[tuple[str, bool]] = []
+        for index, (run, is_arabic) in enumerate(cleaned):
+            if index:
+                spaced.append((" ", False))
+            spaced.append((run, is_arabic))
+        return spaced
+    return cleaned
 
 
 def paragraph_is_rtl(text: str) -> bool:

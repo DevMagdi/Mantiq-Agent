@@ -141,13 +141,24 @@ async def _harden_budget(session: AsyncSession, tenant: Tenant, rfq: RFQ, po: Pu
 
 
 def render_po_html(tenant: Tenant, rfq: RFQ, supplier: Supplier, po: PurchaseOrder) -> str:
+    """The order as printable HTML, written entirely in the tenant's language."""
+    from app.services import documents
+
+    def L(key: str) -> str:
+        return documents.label(key, tenant)
+
+    arabic = documents.is_rtl(tenant)
+    supplier_name = (getattr(supplier, "name_ar", None) if arabic else None) or supplier.name
+    place = ", ".join(part for part in (getattr(supplier, "city", None),
+                                        getattr(supplier, "country", None)) if part)
     rows = "".join(
         f"<tr><td>{line['description']}</td><td style='text-align:end'>{line['quantity']} {line['uom']}</td>"
-        f"<td style='text-align:end'>{numbers.fmt_amount(Decimal(line['unit_price']), po.currency, 'en')}</td>"
-        f"<td style='text-align:end'>{numbers.fmt_amount(Decimal(line['line_total']), po.currency, 'en')}</td></tr>"
+        f"<td style='text-align:end'>{documents.money(line['unit_price'], tenant, po.currency)}</td>"
+        f"<td style='text-align:end'>{documents.money(line['line_total'], tenant, po.currency)}</td></tr>"
         for line in po.lines
     )
-    return f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+    return f"""<!doctype html><html lang="{documents.language(tenant)}" dir="{'rtl' if arabic else 'ltr'}">
+<head><meta charset="utf-8">
 <title>{po.code}</title>
 <style>
  body{{font-family:'IBM Plex Sans Arabic',Arial,sans-serif;color:#16283f;margin:32px}}
@@ -159,18 +170,30 @@ def render_po_html(tenant: Tenant, rfq: RFQ, supplier: Supplier, po: PurchaseOrd
  .totals{{margin-top:16px;font-size:16px;font-weight:700}}
  .muted{{color:#7a8494;font-size:12px}}
 </style></head><body>
-<div class="brand">MANTIQ <span class="muted">PROCUREMENT INTELLIGENCE</span></div>
-<h1 style="font-size:22px">Purchase Order / أمر شراء — <span class="gold">{po.code}</span></h1>
-<p class="muted">Tenant: {tenant.name} · RFQ: {rfq.code} · Issued: {po.issued_at.strftime('%Y-%m-%d') if po.issued_at else ''}</p>
-<p><strong>Supplier:</strong> {supplier.name} ({supplier.name_ar or supplier.name}) · {supplier.city}, {supplier.country}</p>
-<p><strong>Delivery:</strong> {rfq.incoterm} — {rfq.delivery_location or 'Buyer premises'} · <strong>Payment:</strong> {rfq.payment_terms}</p>
-<table><thead><tr><th>Description / البيان</th><th style="text-align:end">Qty</th>
-<th style="text-align:end">Unit price</th><th style="text-align:end">Total</th></tr></thead>
+<div class="brand">{L("brand")}</div>
+<h1 style="font-size:22px">{L("purchase_order")} — <span class="gold">{po.code}</span></h1>
+<p class="muted">{L("tenant_label")}: {tenant.name} · {L("rfq_label")}: {rfq.code} ·
+ {L("issued")}: {po.issued_at.strftime('%Y-%m-%d') if po.issued_at else ''}</p>
+<p><strong>{L("supplier_label")}:</strong> {supplier_name}{f" · {place}" if place else ""}</p>
+<p><strong>{L("delivery_label")}:</strong> {rfq.incoterm} —
+ {rfq.delivery_location or L("buyer_premises")} · <strong>{L("payment_label")}:</strong>
+ {rfq.payment_terms}</p>
+<table><thead><tr><th>{L("description")}</th><th style="text-align:end">{L("quantity")}</th>
+<th style="text-align:end">{L("unit_price")}</th><th style="text-align:end">{L("line_total")}</th>
+</tr></thead>
 <tbody>{rows}</tbody></table>
-<p class="totals">Total: <span class="gold">{numbers.fmt_amount(po.amount, po.currency, 'en')}</span></p>
-<p class="muted">Issued after human approval. This document is not a payment instruction.
-ProcureAI never sends a binding contract without human approval.</p>
+<p class="totals">{L("total")}: <span class="gold">{documents.money(po.amount, tenant, po.currency)}</span></p>
+<p class="muted">{L("tax_note")} {L("approval_note")}</p>
 </body></html>"""
+
+
+class _DefaultTenant:
+    """What a document uses when the caller holds only the PO row: Arabic, the product's first language."""
+
+    def __init__(self, currency: str) -> None:
+        self.locale = "ar"
+        self.currency = currency
+        self.name = ""
 
 
 def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None) -> bytes:
@@ -194,8 +217,16 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
     from reportlab.lib.units import mm
     from reportlab.pdfgen import canvas
 
+    from app.services import documents
     from app.services.numbers import parse_decimal, plain
     from app.services.pdf_fonts import layout, paragraph_is_rtl, shaped
+
+    # Every string on the page comes from the document vocabulary, in the tenant's language. A PO with
+    # no tenant still renders (Arabic, the product's first language), never a half-translated page.
+    doc_tenant = tenant or _DefaultTenant(po.currency)
+
+    def L(key: str) -> str:
+        return documents.label(key, doc_tenant)
 
     NAVY, GOLD, GRAY, LINE = HexColor("#16283f"), HexColor("#a8841a"), HexColor("#7a8494"), HexColor("#d9dce2")
 
@@ -262,35 +293,40 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
         pdf.line(left, y, right, y)
 
     def table_header(y: float) -> float:
-        draw_mixed("Description · البيان", y, 7.5, bold=True, color=GRAY, end=desc_end)
-        draw_mixed("Qty · الكمية", y, 7.5, bold=True, color=GRAY, end=qty_end)
-        draw_mixed("Price · السعر", y, 7.5, bold=True, color=GRAY, end=unit_end)
-        draw_mixed("Total · الإجمالي", y, 7.5, bold=True, color=GRAY, end=total_end)
+        draw_mixed(L("description"), y, 7.5, bold=True, color=GRAY, end=desc_end)
+        draw_mixed(L("quantity"), y, 7.5, bold=True, color=GRAY, end=qty_end)
+        draw_mixed(L("unit_price"), y, 7.5, bold=True, color=GRAY, end=unit_end)
+        draw_mixed(L("line_total"), y, 7.5, bold=True, color=GRAY, end=total_end)
         hr(y - 2 * mm)
         return y - 6 * mm
 
     # ---------------------------------------------------------------- header
-    pdf.setTitle(f"Purchase Order {po.code}")
+    pdf.setTitle(f"{L('purchase_order')} {po.code}")
     pdf.setAuthor("ProcureAI")
-    pdf.setSubject("Purchase order")
-    draw_mixed("MANTIQ — PROCUREMENT INTELLIGENCE", height - 19 * mm, 10.5, bold=True)
-    draw_mixed("أمر شراء", height - 20 * mm, 17, bold=True, color=GOLD, anchor="right")
-    hr(height - 24 * mm, color=GOLD, width_pt=1.1)
-    draw_mixed("PURCHASE ORDER", height - 32 * mm, 8, color=GRAY)
-    draw_mixed(po.code, height - 42 * mm, 19, bold=True)
+    pdf.setSubject(L("purchase_order"))
+    # The wordmark and the document title are two lines, not two strings on one line: drawn at the
+    # same height they collide, which is what the first render showed.
+    draw_mixed(L("brand"), height - 15 * mm, 9.5, bold=True)
+    draw_mixed(L("purchase_order"), height - 22 * mm, 16, bold=True, color=GOLD, anchor="right")
+    hr(height - 26 * mm, color=GOLD, width_pt=1.1)
+    # The document type is already the gold title; printing it a second time above the number was
+    # visible on the English render.
+    draw_mixed(po.code, height - 38 * mm, 19, bold=True)
     if issued_text:
-        draw_mixed(f"Issued · تاريخ الإصدار: {issued_text}", height - 31.5 * mm, 8.5,
+        draw_mixed(f"{L('issued')}: {issued_text}", height - 31.5 * mm, 8.5,
                    color=GRAY, anchor="right")
 
     # ---------------------------------------------------------------- meta block (only what is true)
     meta_y = height - 52 * mm
     if tenant is not None and getattr(tenant, "name", None):
-        draw_mixed(f"Tenant · المنشأة: {tenant.name}", meta_y, 8.5)
+        draw_mixed(f"{L('tenant_label')}: {tenant.name}", meta_y, 8.5)
         meta_y -= 4.6 * mm
     if supplier is not None and getattr(supplier, "name", None):
-        line = f"Supplier · المورد: {supplier.name}"
-        if getattr(supplier, "name_ar", None):
-            line += f" — {supplier.name_ar}"
+        # One name, not the same name twice: the Arabic name when the document is Arabic and the row
+        # actually carries one, otherwise the name it has.
+        name = (getattr(supplier, "name_ar", None) if documents.is_rtl(doc_tenant) else None) \
+            or supplier.name
+        line = f"{L('supplier_label')}: {name}"
         city = getattr(supplier, "city", None)
         country = getattr(supplier, "country", None)
         if city or country:
@@ -299,16 +335,19 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
         meta_y -= 4.6 * mm
     rfq_bits = []
     if rfq is not None and getattr(rfq, "code", None):
-        rfq_bits.append(f"RFQ · طلب عرض: {rfq.code}")
+        rfq_bits.append(f"{L('rfq_label')}: {rfq.code}")
     incoterm = getattr(rfq, "incoterm", None) if rfq is not None else None
     delivery = getattr(rfq, "delivery_location", None) if rfq is not None else None
     payment = getattr(rfq, "payment_terms", None) if rfq is not None else None
     if incoterm or delivery:
-        rfq_bits.append(f"Delivery · التسليم: {' — '.join(p for p in (incoterm, delivery or 'Buyer premises') if p)}")
+        rfq_bits.append(f"{L('delivery_label')}: "
+                        f"{' — '.join(p for p in (incoterm, delivery or L('buyer_premises')) if p)}")
     if payment:
-        rfq_bits.append(f"Payment · الدفع: {payment}")
-    if rfq_bits:
-        draw_mixed("  ·  ".join(rfq_bits), meta_y, 8.5)
+        rfq_bits.append(f"{L('payment_label')}: {payment}")
+    # One pair per line: a separator run between two scripts lands on the wrong side when the line is
+    # mirrored, so the pieces are not joined into one string.
+    for bit in rfq_bits:
+        draw_mixed(bit, meta_y, 8.5)
         meta_y -= 4.6 * mm
     meta_y -= 1.5 * mm
     hr(meta_y)
@@ -331,16 +370,13 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
     hr(y - 1 * mm)
 
     # ---------------------------------------------------------------- totals
-    total_text = f"Total · الإجمالي   {num(po.amount)} {po.currency}"
+    total_text = f"{L('total')}: {num(po.amount)} {po.currency}"
     draw_mixed(total_text, y - 8 * mm, 12.5, bold=True, color=NAVY, anchor="right")
-    draw_mixed("Included taxes are stated on the supplier invoice, not on this order.",
-               y - 13 * mm, 6.5, color=GRAY, anchor="right")
+    draw_mixed(L("tax_note"), y - 13 * mm, 6.5, color=GRAY, anchor="right")
 
     # ---------------------------------------------------------------- footer
     hr(16 * mm)
-    draw_mixed("Generated by ProcureAI after human approval. Not a payment instruction.",
-               11 * mm, 6.5, color=GRAY)
-    draw_mixed("ليست تعليمات دفع", 11 * mm, 6.5, color=GRAY, anchor="right")
+    draw_mixed(L("approval_note"), 11 * mm, 6.5, color=GRAY)
     pdf.showPage()
     pdf.save()
     return buffer.getvalue()
