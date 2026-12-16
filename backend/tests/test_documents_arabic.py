@@ -185,3 +185,20 @@ def test_a_money_column_is_wide_enough_for_its_widest_amount():
     for index, cell in enumerate(rows[0]):
         assert widths[index] >= _measure(cell, 8.5) + 4 * mm, (index, cell, widths[index])
     assert sum(widths) <= usable + 0.5, sum(widths)
+
+
+def test_the_product_name_is_the_one_the_user_chose():
+    """'ذكاء المشتريات' is the wrong name for the product: 'المشتريات الذكي' is the user's word."""
+    from app.services import documents
+    from app.services.po import render_po_html
+
+    wrong = "ذكاء المشتريات"
+    for key, entry in documents.LABELS.items():
+        assert wrong not in entry.get("ar", ""), key
+    tenant = _tenant("ar")
+    html = render_po_html(tenant, __import__("types").SimpleNamespace(
+        code="RFQ-2026-00003", incoterm="DAP", delivery_location="Cairo", payment_terms="Net 30"),
+        __import__("types").SimpleNamespace(name="Delta", name_ar="الدلتا", city="Cairo",
+                                            city_ar="القاهرة", country="EG"), _po())
+    assert wrong not in html, "the wrong product name is still printed on the document"
+    assert "المشتريات الذكي" in html, "the document does not carry the product name"
