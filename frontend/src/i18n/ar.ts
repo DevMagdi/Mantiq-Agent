@@ -1,5 +1,5 @@
 const ar = {
-  app: { name: "ProcureAI", tagline: "منصة المشتريات الذكي", by: "من Mantiq Technologies" },
+  app: { name: "المشتريات الذكي", tagline: "منصة المشتريات الذكي", by: "من Mantiq Technologies", loading: "جارٍ تحميل المشتريات الذكي…" },
   nav: {
     primary: "التنقل الرئيسي",
     open: "فتح القائمة",
@@ -476,7 +476,7 @@ const ar = {
       override: "سبب التجاوز",
       overrideHint: "مطلوب فقط عند عدم نظافة المطابقة، ويُسجَّل في سجل التدقيق.",
       approveTitle: "اعتماد الفاتورة للسداد",
-      approveHint: "ProcureAI لا يدفع أبداً. الاعتماد يسمح فقط بتحويل لاحق.",
+      approveHint: "المشتريات الذكي لا يدفع أبداً. الاعتماد يسمح فقط بتحويل لاحق.",
       mismatchTitle: "الفاتورة لا تطابق الاستلام",
       issues: "المشكلات",
       noIssues: "كل بند مطابق في الكمية والسعر.",
@@ -506,7 +506,7 @@ const ar = {
       dueDate: "تاريخ الاستحقاق",
       amountDue: "المبلغ المستحق",
       recordTitle: "تسجيل سداد",
-      recordHint: "قيد محاسبي لتحويل تم في البنك أو ERP. لا تتحرك أي أموال داخل ProcureAI.",
+      recordHint: "قيد محاسبي لتحويل تم في البنك أو ERP. لا تتحرك أي أموال داخل المشتريات الذكي.",
       reference: "مرجع التحويل / الشيك",
       paidAt: "تاريخ السداد",
       submit: "تسجيل السداد",

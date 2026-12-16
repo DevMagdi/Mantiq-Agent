@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Shell } from "./components/Shell";
 import { RequirePermission } from "./components/Guard";
 import { PERM } from "./lib/permissions";
+import i18n from "./i18n";
 import { useAuth } from "./lib/session";
 import LoginPage from "./pages/LoginPage";
 import DashboardPage from "./pages/DashboardPage";
@@ -69,7 +70,7 @@ function Protected({ children }: { children: ReactNode }) {
       <div className="flex min-h-screen items-center justify-center bg-surface">
         <div className="flex items-center gap-3 text-sm text-ink-muted">
           <span className="size-4 animate-spin rounded-full border-2 border-line border-t-gold" />
-          Loading ProcureAI…
+          {i18n.t("app.loading")}
         </div>
       </div>
     );

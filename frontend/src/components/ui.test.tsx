@@ -8,7 +8,8 @@ import { Badge, EmptyState, ErrorState, Kpi, Progress, StatusChip } from "./ui";
 describe("design-system primitives", () => {
   it("renders the Mantiq brand lockup with the product name", () => {
     render(<Brand />);
-    expect(screen.getByText("ProcureAI")).toBeTruthy();
+    expect(screen.getByText("المشتريات الذكي")).toBeTruthy();
+    expect(screen.queryByText("ProcureAI")).toBeNull();
     expect(document.querySelector("svg")).toBeTruthy();
   });
 

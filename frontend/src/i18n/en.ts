@@ -1,7 +1,7 @@
 import type ar from "./ar";
 
 const en: typeof ar = {
-  app: { name: "ProcureAI", tagline: "Smart Procurement platform", by: "by Mantiq Technologies" },
+  app: { name: "Smart Procurement", tagline: "Smart Procurement platform", by: "by Mantiq Technologies", loading: "Loading Smart Procurement…" },
   nav: {
     primary: "Primary navigation",
     open: "Open navigation",
@@ -472,7 +472,7 @@ const en: typeof ar = {
       override: "Override reason",
       overrideHint: "Required only when the match is not clean. It is written to the audit trail.",
       approveTitle: "Approve invoice for payment",
-      approveHint: "ProcureAI never pays. Approval only authorises a future transfer.",
+      approveHint: "Smart Procurement never pays. Approval only authorises a future transfer.",
       mismatchTitle: "This invoice does not match the delivery",
       issues: "Issues",
       noIssues: "Every line matches quantity and price.",
@@ -502,7 +502,7 @@ const en: typeof ar = {
       dueDate: "Due date",
       amountDue: "Amount due",
       recordTitle: "Record a payment",
-      recordHint: "Bookkeeping for a transfer executed in the bank or ERP. No money moves inside ProcureAI.",
+      recordHint: "Bookkeeping for a transfer executed in the bank or ERP. No money moves inside Smart Procurement.",
       reference: "Bank / cheque reference",
       paidAt: "Paid on",
       submit: "Record payment",
