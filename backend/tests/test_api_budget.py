@@ -234,3 +234,72 @@ async def test_a_goods_receipt_turns_the_commitment_into_actual_spend(client, re
     assert state["consumed"] > 0
     assert state["committed"] >= 0
     assert state["available"] == state["amount"] - state["committed"] - state["consumed"]
+
+
+async def test_an_override_lets_one_document_exceed_the_cap_and_records_who_and_why():
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="1000")
+        await session.commit()
+        budget_id = budget.id
+        row = (await session.execute(select(Budget).where(Budget.id == budget_id))).scalar_one()
+
+        decision = await budget_service.override_commit(
+            session, tenant, row, amount=Decimal("5000"), ref_type="requisition",
+            ref_id="pr-override", reason="emergency safety stock for the shutdown", actor_id="user-1",
+        )
+        await session.commit()
+
+    assert decision["overridden"] is True
+    assert decision["reason"].startswith("emergency safety stock")
+    entries = await _ledger(budget_id)
+    assert entries[0].reason.startswith("OVERRIDE:")
+    assert entries[0].actor_id == "user-1"
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
+    assert state["available"] < 0, "an override may go past the cap, but only on the record"
+
+
+async def test_an_override_without_a_reason_is_refused():
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="1000")
+        await session.commit()
+        row = (await session.execute(select(Budget).where(Budget.id == budget.id))).scalar_one()
+        with pytest.raises(budget_service.BudgetError):
+            await budget_service.override_commit(
+                session, tenant, row, amount=Decimal("5000"), ref_type="requisition",
+                ref_id="pr-no-reason", reason="   ", actor_id="user-1",
+            )
+
+
+async def test_cancelling_the_request_releases_the_reservation(client, requester, buyer, admin):
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="10000")
+        await session.commit()
+        budget_id, category = budget.id, budget.category_code
+
+    pr_id = await _requisition(client, requester, total="2000")
+    await _code_to_budget(pr_id, category=category, total="2000")
+    assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
+                              headers=requester["headers"])).status_code == 200
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
+    assert state["committed"] > 0
+
+    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+                                  params={"page_size": 1})).json()["items"]
+    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+        "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
+    })
+    rfq_id = rfq.json()["id"]
+    closed = await client.post(f"/api/v1/rfqs/{rfq_id}/close", headers=admin["headers"])
+    assert closed.status_code == 200, closed.text
+
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
+    assert state["committed"] == Decimal("0"), state
+    assert state["available"] == Decimal("10000")
+    entries = await _ledger(budget_id)
+    assert any(entry.kind == "release" for entry in entries)

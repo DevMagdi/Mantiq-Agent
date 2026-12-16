@@ -279,8 +279,25 @@ async def reminders(rfq_id: str, ctx: Context = Depends(require("rfq:send"))):
 async def close(rfq_id: str, ctx: Context = Depends(require("rfq:cancel"))):
     rfq = await _tenant_rfq(ctx, rfq_id)
     await close_rfq(ctx.session, rfq, ctx.user_id, "manual")
+    # Commitment control: a cancelled request must not keep holding a reservation.
+    from app.db.models.entities import PurchaseRequisition
+    from app.services import budget as budget_service
+
+    released = None
+    # Closed or cancelled: either way the request is no longer buying, so its reservation goes back.
+    if rfq.status in {"cancelled", "closed"} and rfq.pr_id:
+        pr = (await ctx.session.execute(
+            select(PurchaseRequisition).where(PurchaseRequisition.id == rfq.pr_id))).scalar_one_or_none()
+        if pr:
+            released = await budget_service.release_document(
+                ctx.session, ctx.tenant, cost_center_id=pr.cost_center_id,
+                category_code=pr.category_code, ref_type="requisition", ref_id=pr.id,
+                actor_id=ctx.user_id, reason=f"requisition released by cancelling {rfq.code}")
+            await audit(ctx.session, tenant_id=ctx.tenant_id, action="budget.released_on_cancel",
+                        actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="purchase_requisition",
+                        entity_id=pr.id, after=released)
     await ctx.session.commit()
-    return {"ok": True, "status": rfq.status}
+    return {"ok": True, "status": rfq.status, "budget_release": released}
 
 
 # ------------------------------------------------------------------ templates

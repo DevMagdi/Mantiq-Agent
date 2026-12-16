@@ -241,6 +241,71 @@ async def release(session: AsyncSession, tenant: Tenant, budget: Budget, *, amou
                         actor_type=actor_type, actor_id=actor_id, reason=reason)
 
 
+async def release_document(session: AsyncSession, tenant: Tenant, *, cost_center_id: str | None,
+                            category_code: str | None, ref_type: str, ref_id: str,
+                            actor_id: str | None = None, reason: str = "") -> dict:
+    """Give back whatever a cancelled document still holds, and nothing more.
+
+    Cancelling a requisition or an order must not leave a reservation behind that blocks the next
+    purchase. The amount released is what the ledger says that reference still has open, so a
+    half-consumed order only returns the remainder. Silent when the document is not budgeted.
+    """
+    budget = await resolve_for(session, tenant, cost_center_id=cost_center_id,
+                               category_code=category_code)
+    if not budget:
+        return {"released": False, "reason": "no budget for this scope"}
+    await _lock(session, tenant.id, budget.id)
+    committed = await _sum(session, budget.id, COMMIT) - await _sum(session, budget.id, CONSUME) \
+        - await _sum(session, budget.id, RELEASE)
+    rows = list((await session.execute(
+        select(BudgetLedgerEntry).where(BudgetLedgerEntry.budget_id == budget.id,
+                                        BudgetLedgerEntry.ref_type == ref_type,
+                                        BudgetLedgerEntry.ref_id == ref_id)
+    )).scalars().all())
+    held = Decimal("0")
+    for row in rows:
+        if row.kind == COMMIT:
+            held += row.amount_base
+        elif row.kind in {CONSUME, RELEASE}:
+            held -= row.amount_base
+    held = numbers.money(min(max(held, Decimal("0")), max(committed, Decimal("0"))))
+    if held <= 0:
+        return {"released": False, "budget_id": budget.id, "amount": "0",
+                "reason": "nothing open on this reference"}
+    entry = await _entry(session, tenant, budget, kind=RELEASE, amount=held,
+                         currency=budget.currency, ref_type=ref_type, ref_id=ref_id,
+                         actor_type="user" if actor_id else "system", actor_id=actor_id,
+                         reason=reason or f"released on cancellation of {ref_type} {ref_id}")
+    return {"released": True, "budget_id": budget.id, "entry_id": entry.id,
+            "amount": str(held), "state": jsonable(await budget_state(session, tenant.id, budget.id))}
+
+
+async def override_commit(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
+                          ref_type: str, ref_id: str, reason: str, actor_id: str,
+                          currency: str | None = None) -> dict:
+    """Let one document exceed the cap, on a named person's authority and with a stated reason.
+
+    This is the only path that may take a budget past its cap. The movement carries the override
+    reason on the ledger entry itself and the decision comes back to the caller to audit and report.
+    An empty reason is refused: an override nobody can explain is not an override.
+    """
+    if not (reason or "").strip():
+        raise BudgetError("a budget override needs a reason")
+    await _lock(session, tenant.id, budget.id)
+    before = await budget_state(session, tenant.id, budget.id)
+    entry = await _entry(session, tenant, budget, kind=COMMIT, amount=amount,
+                         currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
+                         actor_type="user", actor_id=actor_id,
+                         reason=f"OVERRIDE: {reason.strip()}")
+    after = await budget_state(session, tenant.id, budget.id)
+    log.warning("budget %s overridden by %s for %s %s: %s", budget.code, actor_id, ref_type, ref_id,
+                reason.strip()[:200])
+    return {"overridden": True, "budget_id": budget.id, "entry_id": entry.id,
+            "before": jsonable(before), "after": jsonable(after),
+            "requested": str(numbers.money(amount)), "reason": reason.strip()[:400],
+            "actor_id": actor_id}
+
+
 async def check_and_commit(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
                            ref_type: str, ref_id: str, currency: str | None = None,
                            actor_type: str = "system", actor_id: str | None = None,

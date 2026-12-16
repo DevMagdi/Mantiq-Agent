@@ -19,7 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.entities import (
     RFQ,
+    BudgetLedgerEntry,
     PurchaseOrder,
+    PurchaseRequisition,
     Supplier,
     SupplierInvoice,
     SupplierLedgerEntry,
@@ -246,8 +248,53 @@ async def create_invoice(session: AsyncSession, tenant: Tenant, po: PurchaseOrde
                      title_ar=f"الفاتورة {invoice.number} لا تطابق أمر الشراء {po.code}",
                      body="; ".join(issue["message"] for issue in match["issues"][:3]),
                      link=f"/purchase-orders/{po.id}", severity="warning")
+    await _consume_budget_variance(session, tenant, po, invoice, received_by)
     return {"ok": True, "invoice_id": invoice.id, "number": invoice.number, "status": invoice.status,
             "match": match}
+
+
+async def _consume_budget_variance(session: AsyncSession, tenant: Tenant, po: PurchaseOrder,
+                                   invoice: SupplierInvoice, actor_id: str | None) -> None:
+    """Book the difference between what the receipts consumed and what the invoice says.
+
+    The goods arriving is the moment the money is spent, so a receipt has already consumed the
+    ordered value. An invoice above that is a price variance and is consumed here; an invoice below
+    it is a credit that needs its own adjustment document, which this build does not have, so it is
+    logged rather than silently swallowed. Silent when the order's requisition is not budgeted.
+    """
+    from app.services import budget as budget_service
+
+    if not po.rfq_id:
+        return
+    rfq_row = (await session.execute(select(RFQ).where(RFQ.id == po.rfq_id))).scalar_one_or_none()
+    if not rfq_row or not rfq_row.pr_id:
+        return
+    pr = (await session.execute(
+        select(PurchaseRequisition).where(PurchaseRequisition.id == rfq_row.pr_id))).scalar_one_or_none()
+    if not pr:
+        return
+    budget = await budget_service.resolve_for(session, tenant, cost_center_id=pr.cost_center_id,
+                                              category_code=pr.category_code)
+    if not budget:
+        return
+    consumed = (await session.execute(
+        select(func.coalesce(func.sum(BudgetLedgerEntry.amount_base), 0))
+        .where(BudgetLedgerEntry.budget_id == budget.id, BudgetLedgerEntry.kind == "consume")
+    )).scalar_one()
+    invoiced = numbers.money(invoice.total)
+    already = numbers.money(consumed)
+    if invoiced <= already:
+        if invoiced < already:
+            log.info("invoice %s is below the consumed value (%s < %s); a credit note is needed",
+                     invoice.number, invoiced, already)
+        return
+    try:
+        await budget_service.consume(session, tenant, budget, amount=invoiced - already,
+                                     currency=invoice.currency, ref_type="invoice",
+                                     ref_id=invoice.id, actor_type="user", actor_id=actor_id,
+                                     reason=f"invoice {invoice.number} variance over {po.code}")
+    except budget_service.BudgetError as exc:
+        log.warning("budget variance for invoice %s not booked: %s", invoice.number, exc)
 
 
 def suggest_payment(*, invoice: SupplierInvoice, po: PurchaseOrder, supplier: Supplier | None,
