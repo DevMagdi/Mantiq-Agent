@@ -202,3 +202,22 @@ def test_the_product_name_is_the_one_the_user_chose():
                                             city_ar="القاهرة", country="EG"), _po())
     assert wrong not in html, "the wrong product name is still printed on the document"
     assert "المشتريات الذكي" in html, "the document does not carry the product name"
+
+
+def test_neither_the_old_arabic_nor_the_old_english_product_name_can_come_back():
+    """The product is "المشتريات الذكي" / "Smart Procurement". Both old names must stay gone."""
+    import pathlib
+
+    from app.services import documents
+
+    old = ("ذكاء المشتريات", "Procurement Intelligence", "PROCUREMENT INTELLIGENCE")
+    for key, entry in documents.LABELS.items():
+        for language in ("ar", "en"):
+            for phrase in old:
+                assert phrase not in entry.get(language, ""), (key, language, phrase)
+    assert documents.label("brand", _tenant("ar")) == "منطق — المشتريات الذكي"
+    assert documents.label("brand", _tenant("en")) == "MANTIQ — Smart Procurement"
+    # The email footer carries the brand too.
+    messaging = (pathlib.Path(__file__).resolve().parents[1] / "app/services/messaging.py").read_text()
+    for phrase in old:
+        assert phrase not in messaging, phrase

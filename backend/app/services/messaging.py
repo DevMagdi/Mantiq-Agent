@@ -335,7 +335,7 @@ def _html(body: str) -> str:
     return (
         "<div style=\"font-family:'IBM Plex Sans Arabic',Arial,sans-serif;color:#16283f;line-height:1.65\">"
         f"{paragraphs}<hr style=\"border:none;border-top:1px solid #d9dce2\"/>"
-        "<p style=\"color:#7a8494;font-size:12px\">MANTIQ · PROCUREMENT INTELLIGENCE</p></div>"
+        "<p style=\"color:#7a8494;font-size:12px\">MANTIQ · Smart Procurement</p></div>"
     )
 
 
