@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "claude-sonnet-4-5"
     llm_base_url: str = ""
+    # Per-attempt HTTP timeout for every LLM call. A slow self-hosted model and a throttled gateway
+    # need different patience, and a request must never hang for minutes on a hard-coded value.
+    llm_timeout_seconds: float = 90.0
     search_provider: str = "fake"  # fake | serpapi | brave
     search_api_key: str = ""
     email_provider: str = "fake"  # fake | smtp

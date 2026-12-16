@@ -35,7 +35,7 @@ from app.db.models.entities import (
     Tenant,
     WebFormToken,
 )
-from app.services import numbers
+from app.services import extraction_guard, numbers
 from app.services.common import get_fx_rate, meter, notify, notify_role
 from app.services.messaging import ensure_thread
 from app.services.suppliers import contact_pii, rate_from_outcomes
@@ -80,7 +80,16 @@ FIELD_LABELS = {
     "validity_days": ("Validity (days)", "صلاحية العرض (أيام)"),
     "payment_terms": ("Payment terms", "شروط السداد"), "incoterm": ("Incoterm", "شرط التسليم"),
     "delivery_terms": ("Delivery terms", "شروط التسليم"), "notes": ("Notes", "ملاحظات"),
+    "currency_candidates": ("Currencies in the reply", "العملات المذكورة"),
 }
+
+#: Issues raised by the containment rules below. Each one forces a human decision.
+INVENTED_PRICE = "INVENTED_PRICE"
+INVENTED_QUANTITY = "INVENTED_QUANTITY"
+INVENTED_MOQ = "INVENTED_MOQ"
+CURRENCY_AMBIGUOUS = "CURRENCY_AMBIGUOUS"
+MULTIPLE_OFFERS = "MULTIPLE_OFFERS"
+NO_OFFER_CONTENT = "NO_OFFER_CONTENT"
 
 
 # ------------------------------------------------------------------ file routing
@@ -409,9 +418,78 @@ async def extract_offer(
             merged[name] = {**field, "confidence": 0.55,
                             "disagreement": existing["disagreement"]}
 
+    # --- containment: the model may corroborate a number, never invent one ----------------
+    # A field is kept only when its number is traceable to the supplier's own text in the right
+    # context (a price next to a currency, a quantity next to a unit). Anything else is dropped,
+    # recorded as rejected evidence and routed to a human: a signature block's phone number must
+    # never become a quantity, and a hallucinated 10.50 must never become an offer.
+    rejected: list[dict] = []
+    guard_issues: list[str] = []
+    for name, grounded, code in (
+        ("unit_price", extraction_guard.price_is_grounded, INVENTED_PRICE),
+        ("quantity", extraction_guard.quantity_is_grounded, INVENTED_QUANTITY),
+        ("moq", extraction_guard.quantity_is_grounded, INVENTED_MOQ),
+    ):
+        field = merged.get(name)
+        if not field:
+            continue
+        value = numbers.parse_decimal(field.get("value"))
+        if value is not None and grounded(value, scan.cleaned):
+            continue
+        rejected.append({"name": name, **field})
+        merged.pop(name, None)
+        guard_issues.append(code)
+
+    # Two currencies in one reply is an ambiguity a human has to resolve. The field keeps the value
+    # the deterministic parser read, but at 0.3 confidence with every candidate recorded, and no
+    # offer is built from it (see `_build_offer`): taking "the first one" turned a USD 430 quote into
+    # a 21,000 figure that would have entered the comparison with the wrong currency attached.
+    currencies = extraction_guard.currencies_mentioned(scan.cleaned)
+    if len(currencies) > 1:
+        guard_issues.append(CURRENCY_AMBIGUOUS)
+        label_en, label_ar = FIELD_LABELS["currency"]
+        existing_currency = merged.get("currency") or {}
+        merged["currency"] = {
+            "value": str(existing_currency.get("value") or currencies[0]),
+            "label": label_en, "label_ar": label_ar, "confidence": 0.3,
+            "is_low_confidence": True, "source_span": ", ".join(currencies),
+        }
+        candidates_en, candidates_ar = FIELD_LABELS["currency_candidates"]
+        merged["currency_candidates"] = {
+            "value": ",".join(currencies), "label": candidates_en, "label_ar": candidates_ar,
+            "confidence": 0.9, "source_span": ", ".join(currencies),
+        }
+
+    # Two distinct offers in one reply are both surfaced; silently keeping the first one is a
+    # wrong award waiting to happen.
+    alternatives = extraction_guard.distinct_offers(scan.cleaned)
+    if len(alternatives) > 1:
+        guard_issues.append(MULTIPLE_OFFERS)
+        for index, alternative in enumerate(alternatives[1:], start=2):
+            merged[f"offer_{index}_unit_price"] = {
+                "value": str(alternative["unit_price"]),
+                "label": f"Alternative offer {index}: unit price",
+                "label_ar": f"عرض بديل {index}: سعر الوحدة",
+                "confidence": 0.4, "is_low_confidence": True,
+                "source_span": str(alternative["span"])[:240],
+            }
+            if alternative.get("lead_time_days"):
+                merged[f"offer_{index}_lead_time_days"] = {
+                    "value": str(alternative["lead_time_days"]),
+                    "label": f"Alternative offer {index}: lead time (days)",
+                    "label_ar": f"عرض بديل {index}: مدة التوريد (أيام)",
+                    "confidence": 0.4, "is_low_confidence": True,
+                    "source_span": str(alternative["span"])[:240],
+                }
+
+    # No price and no quantity is not an offer: store the message, flag it, create nothing.
+    if "unit_price" not in merged and "quantity" not in merged:
+        guard_issues.append(NO_OFFER_CONTENT)
+
     context = await price_context_for(session, tenant.id, rfq_lines)
     issues, field_names = validate_fields(merged, rfq_lines=rfq_lines, text=scan.cleaned,
                                           price_context=context)
+    issues = [*guard_issues, *issues]
     if scan.flagged:
         issues.append("PROMPT_INJECTION_SUSPECTED")
 
@@ -431,6 +509,21 @@ async def extract_offer(
             confidence=Decimal(str(round(float(field.get("confidence", 0.5)), 4))),
             source_span=str(field.get("source_span", ""))[:2000],
             is_low_confidence=float(field.get("confidence", 0)) < LOW_CONFIDENCE,
+        ))
+
+    # What the model claimed but the text does not support stays visible as evidence, at zero
+    # confidence and under a name no downstream step reads as a value.
+    for item in rejected:
+        label_en = FIELD_LABELS.get(item["name"], (item["name"],))[0]
+        session.add(ExtractedField(
+            tenant_id=tenant.id, extraction_id=extraction.id,
+            field_name=f"rejected_{item['name']}",
+            label=f"Rejected {label_en.lower()} (not in the supplier text)",
+            value=str(item.get("value", ""))[:400],
+            value_numeric=numbers.parse_decimal(item.get("value")),
+            currency=merged.get("currency", {}).get("value"),
+            confidence=Decimal("0"), source_span=str(item.get("source_span", ""))[:2000],
+            is_low_confidence=True,
         ))
 
     extraction.confidence = Decimal(str(overall))
@@ -457,8 +550,14 @@ async def extract_offer(
 async def _build_offer(session: AsyncSession, tenant: Tenant, *, rfq: RFQ, supplier: Supplier,
                        fields: dict, rfq_lines: list[RFQLine], extraction: ExtractionResult,
                        llm_lines: list[dict], payload: ExtractionPayload) -> Offer | None:
+    # No price, no offer. The caller has already dropped any number the supplier text does not
+    # support, so reaching this point with no price means the reply genuinely quoted nothing.
     unit_price = numbers.parse_decimal(fields.get("unit_price", {}).get("value"))
     if unit_price is None:
+        return None
+    # An ambiguous currency has no defensible offer to compare: the same number would be a plausible
+    # amount in either currency. A human resolves the currency first.
+    if CURRENCY_AMBIGUOUS in (extraction.issues or []):
         return None
     currency = (fields.get("currency", {}).get("value") or rfq.currency)[:3].upper()
     lead_days = numbers.parse_decimal(fields.get("lead_time_days", {}).get("value"))

@@ -17,6 +17,10 @@ log = logging.getLogger("procureai.llm.providers")
 ANTHROPIC_DEFAULT_BASE = "https://api.anthropic.com"
 OPENAI_DEFAULT_BASE = "https://api.openai.com/v1"
 
+#: Fallback per-attempt timeout. The application always passes `LLM_TIMEOUT_SECONDS`; this value
+#: keeps a directly constructed provider (a CLI probe, a script) from hanging forever.
+DEFAULT_TIMEOUT_SECONDS = 90.0
+
 #: A model endpoint that is momentarily overloaded must not turn into a failed RFQ. Only the
 #: statuses that mean "try again" are retried; a 400/401 is a configuration bug and fails at once.
 RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504, 529})
@@ -53,11 +57,12 @@ class AnthropicProvider:
     name = "anthropic"
 
     def __init__(self, api_key: str, model: str, base_url: str = ANTHROPIC_DEFAULT_BASE,
-                 max_retries: int = 2) -> None:
+                 max_retries: int = 2, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
         self.api_key = api_key
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.max_retries = max_retries
+        self.timeout = timeout
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
         if not self.api_key:
@@ -82,7 +87,7 @@ class AnthropicProvider:
             payload.setdefault("tools", []).extend(request.tools)
 
         started = time.perf_counter()
-        async with httpx.AsyncClient(timeout=90) as client:
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
             resp = await _post_with_retries(
                 client,
                 f"{self.base_url}/v1/messages",
@@ -127,11 +132,12 @@ class OpenAICompatibleProvider:
     name = "openai_compatible"
 
     def __init__(self, api_key: str, model: str, base_url: str = OPENAI_DEFAULT_BASE,
-                 max_retries: int = 2) -> None:
+                 max_retries: int = 2, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
         self.api_key = api_key
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.max_retries = max_retries
+        self.timeout = timeout
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
         if not self.base_url:
@@ -156,7 +162,7 @@ class OpenAICompatibleProvider:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        async with httpx.AsyncClient(timeout=90) as client:
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
             resp = await _post_with_retries(
                 client, f"{self.base_url}/chat/completions", headers=headers, payload=payload,
                 max_retries=self.max_retries, label="LLM endpoint",
@@ -178,18 +184,21 @@ class OpenAICompatibleProvider:
         )
 
 
-def env_configured_provider(provider: str, model: str, api_key: str, base_url: str):
+def env_configured_provider(provider: str, model: str, api_key: str, base_url: str,
+                            timeout: float = DEFAULT_TIMEOUT_SECONDS):
     """Build a real provider from environment values; None when the selection is not real."""
     if provider == "anthropic" and api_key:
         # A gateway in front of Anthropic (LiteLLM, Azure-style proxy) is expressed with LLM_BASE_URL.
-        return AnthropicProvider(api_key, model, base_url or ANTHROPIC_DEFAULT_BASE)
+        return AnthropicProvider(api_key, model, base_url or ANTHROPIC_DEFAULT_BASE, timeout=timeout)
     if provider in {"openai", "openai_compatible", "self_hosted"}:
-        return OpenAICompatibleProvider(api_key, model, base_url or OPENAI_DEFAULT_BASE)
+        return OpenAICompatibleProvider(api_key, model, base_url or OPENAI_DEFAULT_BASE, timeout=timeout)
     return None
 
 
 def provider_from_env() -> Any:
     """Compatibility entry point that reads the process environment directly (CLI scripts)."""
     provider = os.getenv("LLM_PROVIDER", "fake")
+    timeout = float(os.getenv("LLM_TIMEOUT_SECONDS", str(DEFAULT_TIMEOUT_SECONDS)))
     return env_configured_provider(provider, os.getenv("LLM_MODEL", "claude-sonnet-4-5"),
-                                   os.getenv("LLM_API_KEY", ""), os.getenv("LLM_BASE_URL", ""))
+                                   os.getenv("LLM_API_KEY", ""), os.getenv("LLM_BASE_URL", ""),
+                                   timeout=timeout)

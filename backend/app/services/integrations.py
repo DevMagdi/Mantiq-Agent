@@ -399,10 +399,12 @@ def build_from(kind: str, provider_key: str, config: dict, secrets: dict) -> Any
     if kind == "llm":
         from app.agents.llm.providers import AnthropicProvider, OpenAICompatibleProvider
 
+        timeout = float(value("timeout_seconds") or settings.llm_timeout_seconds)
         if provider_key == "anthropic":
             return AnthropicProvider(value("api_key"), value("model"), value("base_url") or
-                                     "https://api.anthropic.com")
-        return OpenAICompatibleProvider(value("api_key"), value("model"), value("base_url"))
+                                     "https://api.anthropic.com", timeout=timeout)
+        return OpenAICompatibleProvider(value("api_key"), value("model"), value("base_url"),
+                                        timeout=timeout)
     if kind == "email":
         return SmtpEmailProvider(value("host"), int(value("port", "587") or 587), value("user"),
                                  value("password"), value("from_address"),

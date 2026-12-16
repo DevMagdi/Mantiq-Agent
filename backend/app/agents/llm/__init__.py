@@ -46,14 +46,16 @@ def default_provider() -> Any:
                 "LLM_PROVIDER=anthropic requires LLM_MODEL", problems=["llm: missing LLM_MODEL"]
             )
         return AnthropicProvider(settings.llm_api_key, settings.llm_model,
-                                 settings.llm_base_url or ANTHROPIC_DEFAULT_BASE)
+                                 settings.llm_base_url or ANTHROPIC_DEFAULT_BASE,
+                                 timeout=settings.llm_timeout_seconds)
     if provider in {"openai", "openai_compatible", "self_hosted"}:
         if not settings.llm_api_key or not settings.llm_base_url:
             raise ProviderNotConfigured(
                 f"LLM_PROVIDER={provider} requires LLM_API_KEY and LLM_BASE_URL",
                 problems=["llm: missing LLM_API_KEY/LLM_BASE_URL"],
             )
-        return OpenAICompatibleProvider(settings.llm_api_key, settings.llm_model, settings.llm_base_url)
+        return OpenAICompatibleProvider(settings.llm_api_key, settings.llm_model,
+                                        settings.llm_base_url, timeout=settings.llm_timeout_seconds)
     if settings.strict_providers:
         raise ProviderNotConfigured(
             f"LLM_PROVIDER={settings.llm_provider or 'fake'} is a fake and APP_ENV={settings.app_env} "
@@ -89,9 +91,10 @@ async def provider_for_tenant(session: AsyncSession, tenant: Tenant) -> Any:
     if config:
         key = await decrypt_text(session, tenant, config.api_key_enc, config.key_id) if config.api_key_enc else ""
         if config.provider == "anthropic" and key:
-            provider = AnthropicProvider(key, config.model)
+            provider = AnthropicProvider(key, config.model, timeout=settings.llm_timeout_seconds)
         elif config.provider in {"openai_compatible", "self_hosted"}:
-            provider = OpenAICompatibleProvider(key, config.model, config.base_url)
+            provider = OpenAICompatibleProvider(key, config.model, config.base_url,
+                                                timeout=settings.llm_timeout_seconds)
         elif config.provider == "fake":
             if settings.strict_providers:
                 raise ProviderNotConfigured(

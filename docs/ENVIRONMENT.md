@@ -105,6 +105,7 @@ never reaches the extraction pipeline.
 | `LLM_PROVIDER` | yes in prod | `anthropic` \| `openai_compatible` (OpenAI, vLLM, Ollama, LM Studio, any `/v1/chat/completions`) \| `fake` (dev/test). |
 | `LLM_MODEL` | yes (strict) | Exact model id, e.g. `claude-sonnet-4-5-20250929` or `gpt-4.1`. Required at boot in staging/production — the startup check refuses to run without one. Never hard-coded. |
 | `LLM_API_KEY` | yes (strict) | Anthropic key or bearer token. In strict mode a self-hosted endpoint without auth is not accepted; set any non-empty bearer token instead. |
+| `LLM_TIMEOUT_SECONDS` | no (90) | Per-attempt HTTP timeout for every LLM call, in seconds. A slow self-hosted model needs more patience than a hosted API; nothing is retried after a timeout, the caller degrades to the deterministic path. |
 | `LLM_BASE_URL` | for self-hosted/proxy | Anthropic: a gateway in front of `/v1/messages` (default `https://api.anthropic.com`). OpenAI-compatible: **include the version segment**, e.g. `https://api.openai.com/v1` or `http://vllm:8000/v1`. |
 
 Per-tenant overrides (provider, model, base URL, encrypted key, monthly token budget) are managed in

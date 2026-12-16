@@ -658,3 +658,22 @@ enterprise-grade direction, and recorded here. Format: **decision — why — co
     and the console is pristine on the login path — which is what the browser suite asserts
     (`trackConsoleErrors`), and why the whole 29→28-spec suite went green without touching a single
     assertion's meaning.
+
+136. **A number the model returns must exist in the supplier's text, in context.** The local-model
+    bench turned a signature block into an offer: the model invented a price and read a quantity out
+    of a phone number. Extraction now drops any `unit_price`/`quantity`/`moq` whose value is not
+    traceable to the reply *in the right context* — a price next to a currency or price word, a
+    quantity next to a quantity word or unit (`app/services/extraction_guard.py`) — records the
+    rejected claim at zero confidence for the human, and creates no offer when neither a price nor a
+    quantity survives. Two currencies in one reply raise `CURRENCY_AMBIGUOUS` instead of silently
+    taking the first, and two offer-shaped prices raise `MULTIPLE_OFFERS` with the alternatives kept
+    as their own fields. Context, not bare presence: "100" is in every phone number.
+137. **The counter-offer envelope has a floor as well as a ceiling.** Walk-away capped the top; a
+    proposal at a tenth of the target still passed as `draft_ok` (bench: 10.50 against a 20,000
+    target). A proposal below `floor_ratio` (default 50%) of the target now blocks with
+    `BLOCK_BELOW_TARGET_FLOOR` — it is a typo, a unit mix-up or an injection, not a negotiation move.
+    Per-policy override via `PolicySpec.floor_ratio`; a zero target disables the rule.
+138. **The LLM timeout is configuration.** `LLM_TIMEOUT_SECONDS` (default 90) replaces the hard-coded
+    `httpx.AsyncClient(timeout=90)` in both providers; a tenant integration may override it with
+    `timeout_seconds`. Retries do not apply to a timeout: the caller degrades to the deterministic
+    parser and the extraction is flagged `LLM_UNAVAILABLE`.

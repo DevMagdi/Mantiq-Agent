@@ -19,6 +19,7 @@ SIGN_INTENT = "BLOCK_SIGN_INTENT"
 SPEC_CHANGE = "BLOCK_SPEC_CHANGE"
 ROUND_LIMIT = "BLOCK_ROUND_LIMIT"
 ABOVE_WALKAWAY = "BLOCK_ABOVE_WALKAWAY"
+BELOW_FLOOR = "BLOCK_BELOW_TARGET_FLOOR"
 INVALID_PRICE = "BLOCK_INVALID_PRICE"
 CONCESSION_NOT_ALLOWED = "BLOCK_CONCESSION_NOT_ALLOWED"
 COMPETITOR_DISCLOSURE = "BLOCK_COMPETITOR_DISCLOSURE"
@@ -47,6 +48,11 @@ ALLOWED_CONCESSIONS = {"volume", "payment_terms", "lead_time", "packaging", "war
                        "freight", "nothing"}
 MODES = {"draft_only", "semi_auto", "auto"}
 
+#: How far below the target a counter-offer may go before it is refused instead of drafted. A
+#: proposal under half the target is a typo, a unit mix-up or an injection — never a negotiation
+#: move — so it needs a human, not a draft. Policies can relax it per row via `floor_ratio`.
+DEFAULT_FLOOR_RATIO = Decimal("0.5")
+
 
 @dataclass(frozen=True)
 class PolicySpec:
@@ -58,6 +64,7 @@ class PolicySpec:
     value_threshold: Decimal = Decimal("0")
     currency: str = "EGP"
     tone: str = "professional"
+    floor_ratio: Decimal = DEFAULT_FLOOR_RATIO
 
     @classmethod
     def from_row(cls, row) -> PolicySpec:  # noqa: ANN001 - ORM row duck-typed
@@ -171,15 +178,21 @@ def evaluate_outgoing(draft: Draft, policy: PolicySpec, ctx: PolicyContext) -> D
     if ctx.round_no > policy.max_rounds:
         block(ROUND_LIMIT, f"Round {ctx.round_no} exceeds the maximum of {policy.max_rounds} rounds.")
 
-    # 5) price envelope — walk-away is absolute, target only produces a warning.
+    # 5) price envelope — walk-away is absolute, target only produces a warning, and a proposal
+    # far *below* the target is refused: it is the other half of the same guard.
     price = draft.proposed_price
     if price is not None:
         normalized = numbers.money(price)
+        floor = (policy.target_price * policy.floor_ratio) if policy.target_price > 0 else Decimal("0")
         if normalized <= 0:
             block(INVALID_PRICE, "Proposed price must be greater than zero.")
         elif policy.walkaway_price > 0 and normalized > policy.walkaway_price:
             block(ABOVE_WALKAWAY,
                   f"Proposed price {normalized} exceeds the walk-away price {policy.walkaway_price}.")
+        elif floor > 0 and normalized < floor:
+            block(BELOW_FLOOR,
+                  f"Proposed price {normalized} is below {policy.floor_ratio:.0%} of the target "
+                  f"{policy.target_price} (floor {numbers.money(floor)}); a human must set the price.")
         elif policy.target_price > 0 and normalized > policy.target_price:
             warnings.append(WARN_ABOVE_TARGET)
             reasons.append(f"Proposed price {normalized} is above the target {policy.target_price}.")
