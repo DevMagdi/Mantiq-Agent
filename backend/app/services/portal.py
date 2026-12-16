@@ -25,7 +25,7 @@ from app.db.models.entities import (
     SupplierPortalToken,
     WebFormToken,
 )
-from app.services import documents, numbers
+from app.services import documents, messages, numbers
 from app.services.suppliers import contact_pii
 
 log = logging.getLogger(__name__)
@@ -55,15 +55,15 @@ async def form_token_for(session: AsyncSession, tenant_id: str, rfq_id: str, sup
 async def _load_form(session: AsyncSession, token: str) -> tuple[WebFormToken, RFQ, Supplier]:
     row = (await session.execute(select(WebFormToken).where(WebFormToken.token == token))).scalar_one_or_none()
     if not row:
-        raise NotFound("This quotation link is not valid.")
+        raise NotFound(_msg("portal.link_invalid"), code="portal.link_invalid")
     if row.expires_at and row.expires_at < datetime.now(UTC):
-        raise ValidationFailed("This quotation link has expired.")
+        raise ValidationFailed(_msg("portal.link_expired"), code="portal.link_expired")
     rfq = (await session.execute(select(RFQ).where(RFQ.id == row.rfq_id))).scalar_one_or_none()
     supplier = (await session.execute(select(Supplier).where(Supplier.id == row.supplier_id))).scalar_one_or_none()
     if not rfq or not supplier:
-        raise NotFound("This quotation link is no longer available.")
+        raise NotFound(_msg("portal.link_unavailable"), code="portal.link_unavailable")
     if rfq.status in {"closed", "cancelled"}:
-        raise ValidationFailed("This request for quotation is closed.")
+        raise ValidationFailed(_msg("portal.rfq_closed"), code="portal.rfq_closed")
     return row, rfq, supplier
 
 
@@ -116,10 +116,11 @@ async def submit_form(session: AsyncSession, token: str, payload: dict) -> dict:
     row, rfq, supplier = await _load_form(session, token)
     currency = (payload.get("currency") or rfq.currency or "EGP").upper()
     if currency not in numbers.SUPPORTED_CURRENCIES:
-        raise ValidationFailed(f"Unsupported currency {currency}.")
+        raise ValidationFailed(_msg("portal.currency_unsupported", tenant), code="portal.currency_unsupported",
+                                   extra={"currency": currency})
     lines_payload = payload.get("lines") or []
     if not isinstance(lines_payload, list) or not lines_payload:
-        raise ValidationFailed("Submit at least one priced line.")
+        raise ValidationFailed(_msg("portal.no_priced_lines", tenant), code="portal.no_priced_lines")
     cleaned: list[dict] = []
     for line in lines_payload:
         price = numbers.parse_decimal(str(line.get("unit_price", "")))
@@ -127,7 +128,7 @@ async def submit_form(session: AsyncSession, token: str, payload: dict) -> dict:
             continue
         cleaned.append({**line, "unit_price": str(numbers.money(price))})
     if not cleaned:
-        raise ValidationFailed("At least one line must have a positive unit price.")
+        raise ValidationFailed(_msg("portal.no_positive_price", tenant), code="portal.no_positive_price")
 
     body = _quote_text(rfq, supplier, cleaned, payload)
     from app.db.models.entities import Tenant
@@ -175,7 +176,7 @@ async def _load_portal(session: AsyncSession, token: str) -> tuple[SupplierPorta
         select(SupplierPortalToken).where(SupplierPortalToken.token == token)
     )).scalar_one_or_none()
     if not row:
-        raise NotFound("This portal link is not valid.")
+        raise NotFound(_msg("portal.profile_invalid", tenant), code="portal.profile_invalid")
     if row.expires_at and row.expires_at < datetime.now(UTC):
         raise ValidationFailed("This portal link has expired.")
     supplier = (await session.execute(select(Supplier).where(Supplier.id == row.supplier_id))).scalar_one_or_none()
@@ -208,6 +209,13 @@ async def portal_view(session: AsyncSession, token: str) -> dict:
         # prose in the API response.
         "message": documents.label("portal_profile_message", tenant),
     }
+
+
+def _msg(key: str, tenant=None) -> str:  # noqa: ANN001
+    """The sentence for a supplier-facing failure, in the tenant's language, from the catalogue."""
+    # A token that has not resolved to a tenant yet still gets a sentence, in Arabic: the product's
+    # first language, and never English prose inside an Arabic portal.
+    return messages.render(key, documents.language(tenant) if tenant is not None else "ar")
 
 
 def _mask(value: str) -> str:

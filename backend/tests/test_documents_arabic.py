@@ -139,3 +139,31 @@ async def test_the_supplier_portal_message_is_in_the_tenant_language():
         await session.rollback()
     message = view["message"]
     assert not LATIN.search(message), message
+
+
+def test_a_client_message_renders_in_both_languages_and_falls_back_to_its_key():
+    from app.services import messages
+
+    arabic = messages.render("portal.link_expired", "ar")
+    english = messages.render("portal.link_expired", "en")
+    assert not LATIN.search(arabic), arabic
+    assert english == "This quotation link has expired.", english
+    # A key with no translation renders as itself: a visible gap, never English prose.
+    assert messages.render("portal.not_a_key", "ar") == "portal.not_a_key"
+
+
+def test_every_error_code_used_in_the_code_has_a_message_in_both_languages():
+    """The failure this prevents: the next code ships as an untranslated token in a customer's face."""
+    import pathlib
+    import re
+
+    from app.services import messages
+
+    root = pathlib.Path(__file__).resolve().parents[1] / "app"
+    used = set()
+    for path in root.rglob("*.py"):
+        used |= set(re.findall(r'code="([a-z0-9_.]+)"', path.read_text()))
+    missing = sorted(key for key in used if key.startswith(("portal.", "invoice.")) and key not in messages.MESSAGES)
+    assert not missing, f"these client-facing codes have no message: {missing}"
+    for key, entry in messages.MESSAGES.items():
+        assert entry.get("ar") and entry.get("en"), key
