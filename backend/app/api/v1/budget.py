@@ -1,0 +1,524 @@
+"""Budget control surface: the envelopes, their derived state, the ledger drill-down and coding.
+
+The rules this module keeps:
+
+* the budget row holds the cap only. Committed, consumed and available are read from the append-only
+  ledger every time (`app.services.budget.budget_state`), never stored, so no number on this surface
+  can drift from the entries that justify it;
+* money crosses the wire as decimal strings (API.md §Conventions). Percentages are the only floats
+  here, because they are a display ratio and not an amount;
+* a refusal is never a bare 409: every budget refusal carries the budget code, the amount that was
+  requested and what is available, plus a stable ``code`` the Arabic UI translates instead of
+  printing an English sentence;
+* the requisition coding step (cost centre + category) lives here rather than in ``intake.py`` so the
+  budget feature owns the one place a document is charged to an envelope.
+
+The override (granting one document permission to exceed the cap, with a reason and an author) is
+deliberately absent until the service exposes it: a grant nothing consults at submit time would be a
+fake feature, so the endpoint arrives with the service function that enforces it.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
+
+from app.api.deps import Context, require
+from app.core.audit import audit
+from app.core.config import settings
+from app.core.errors import Conflict, NotFound, ValidationFailed
+from app.db.models.entities import (
+    Budget,
+    BudgetLedgerEntry,
+    Category,
+    CostCenter,
+    PurchaseRequisition,
+)
+from app.services import budget as budget_service
+from app.services import numbers
+
+log = logging.getLogger("procureai.api.budget")
+router = APIRouter(tags=["budget"])
+
+MAX_PAGE_SIZE = 200
+LEDGER_KINDS = ("commit", "consume", "release", "adjust")
+BUDGET_STATUSES = ("active", "closed")
+
+
+# ------------------------------------------------------------------ errors
+def _refuse(message: str, *, code: str, status: int = 422, **extra) -> ValidationFailed:
+    """A budget refusal the UI can translate: the code is the contract, the message is a fallback."""
+    error = ValidationFailed(message, extra={"code": code, **extra})
+    error.status_code = status
+    return error
+
+
+def _service_error(exc: budget_service.BudgetError) -> ValidationFailed:
+    """Map a service rule violation onto a translatable code instead of leaking its prose."""
+    text = str(exc)
+    if "already covers that scope" in text:
+        code = "budget_overlap"
+    elif "period_end must be after" in text:
+        code = "budget_invalid_period"
+    elif "cannot be negative" in text:
+        code = "budget_negative_amount"
+    else:
+        code = "budget_rule"
+    return _refuse(text, code=code)
+
+
+# ------------------------------------------------------------------ shapes
+def _pct(part: Decimal, whole: Decimal) -> float:
+    if whole is None or whole == 0:
+        return 0.0
+    return float((Decimal(part) / Decimal(whole) * 100).quantize(Decimal("0.01")))
+
+
+def _state_view(budget: Budget, committed: Decimal, consumed: Decimal) -> dict:
+    """The three numbers and the ratios derived from them. One place, so list and detail agree."""
+    cap = numbers.money(budget.amount)
+    committed = numbers.money(committed)
+    consumed = numbers.money(consumed)
+    available = numbers.money(cap - committed - consumed)
+    return {
+        "budget_id": budget.id,
+        "code": budget.code,
+        "currency": budget.currency,
+        "cap": str(cap),
+        "committed": str(committed),
+        "consumed": str(consumed),
+        "available": str(available),
+        "pct_committed": _pct(committed, cap),
+        "pct_consumed": _pct(consumed, cap),
+        "pct_available": _pct(max(available, Decimal("0")), cap),
+        "pct_used": _pct(committed + consumed, cap),
+        "over_cap": available < 0,
+        "enforcement_enabled": bool(settings.budget_enforcement_enabled),
+    }
+
+
+async def _sums(session, budget_ids: list[str]) -> dict[str, dict[str, Decimal]]:
+    """Committed / consumed per budget in one grouped pass.
+
+    The formula is the service's (`commit - consume - release`, floored at zero), batched so a list of
+    25 envelopes does not cost 100 queries. `test_api_budget_routes` asserts it equals
+    `budget_state` for the same budget, so the two cannot drift apart unnoticed.
+    """
+    totals: dict[str, dict[str, Decimal]] = {
+        budget_id: {"commit": Decimal("0"), "consume": Decimal("0"), "release": Decimal("0")}
+        for budget_id in budget_ids
+    }
+    if not budget_ids:
+        return totals
+    rows = (await session.execute(
+        select(BudgetLedgerEntry.budget_id, BudgetLedgerEntry.kind,
+               func.coalesce(func.sum(BudgetLedgerEntry.amount_base), 0))
+        .where(BudgetLedgerEntry.budget_id.in_(budget_ids))
+        .group_by(BudgetLedgerEntry.budget_id, BudgetLedgerEntry.kind)
+    )).all()
+    for budget_id, kind, total in rows:
+        if kind in totals.get(budget_id, {}):
+            totals[budget_id][kind] = numbers.money(total)
+    return totals
+
+
+def _derived(budget: Budget, sums: dict[str, Decimal]) -> tuple[Decimal, Decimal]:
+    committed = sums["commit"] - sums["consume"] - sums["release"]
+    return max(committed, Decimal("0")), sums["consume"]
+
+
+async def _scope(session, tenant_id: str, cost_center_id: str | None,
+                 category_code: str | None) -> dict:
+    """Human labels for the scope. A budget stores ids/codes, the screen shows names in both languages."""
+    centre = None
+    if cost_center_id:
+        centre = (await session.execute(
+            select(CostCenter).where(CostCenter.tenant_id == tenant_id,
+                                     or_(CostCenter.id == cost_center_id,
+                                         CostCenter.code == cost_center_id))
+        )).scalars().first()
+    category = None
+    if category_code:
+        category = (await session.execute(
+            select(Category).where(Category.tenant_id == tenant_id, Category.code == category_code)
+        )).scalars().first()
+    return {
+        "cost_center_id": cost_center_id,
+        "cost_center_code": centre.code if centre else cost_center_id,
+        "cost_center_name": centre.name if centre else "",
+        "cost_center_name_ar": (centre.name_ar if centre else "") or "",
+        "category_code": category_code,
+        "category_name": category.name if category else "",
+        "category_name_ar": (category.name_ar if category else "") or "",
+    }
+
+
+async def _budget_view(session, budget: Budget, sums: dict[str, Decimal]) -> dict:
+    committed, consumed = _derived(budget, sums)
+    scope = await _scope(session, budget.tenant_id, budget.cost_center_id, budget.category_code)
+    return {
+        "id": budget.id,
+        "code": budget.code,
+        "name": budget.name,
+        "name_ar": budget.name_ar,
+        "status": budget.status,
+        "period_start": budget.period_start,
+        "period_end": budget.period_end,
+        "amount": str(numbers.money(budget.amount)),
+        "currency": budget.currency,
+        "notes": budget.notes,
+        "created_at": budget.created_at,
+        **scope,
+        "state": _state_view(budget, committed, consumed),
+    }
+
+
+def _entry_view(entry: BudgetLedgerEntry) -> dict:
+    return {
+        "id": entry.id,
+        "kind": entry.kind,
+        "amount": str(numbers.money(entry.amount)),
+        "currency": entry.currency,
+        "rate_to_base": str(entry.rate_to_base),
+        "amount_base": str(numbers.money(entry.amount_base)),
+        "ref_type": entry.ref_type,
+        "ref_id": entry.ref_id,
+        "actor_type": entry.actor_type,
+        "actor_id": entry.actor_id,
+        "reason": entry.reason,
+        "created_at": entry.created_at,
+    }
+
+
+async def _tenant_budget(ctx: Context, budget_id: str) -> Budget:
+    budget = (await ctx.session.execute(
+        select(Budget).where(Budget.id == budget_id, Budget.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if not budget:
+        raise NotFound("Budget not found.")
+    return budget
+
+
+# ------------------------------------------------------------------ reads
+@router.get("/budgets", summary="List budgets with their derived state")
+async def list_budgets(ctx: Context = Depends(require("budget:read")),
+                       status: str | None = None, cost_center_id: str | None = None,
+                       category_code: str | None = None, q: str | None = None,
+                       period: Literal["active", "all"] = "all",
+                       page: int = 1, page_size: int = 25):
+    filters = [Budget.tenant_id == ctx.tenant_id, Budget.deleted_at.is_(None)]
+    if status:
+        filters.append(Budget.status == status)
+    if cost_center_id:
+        filters.append(Budget.cost_center_id == cost_center_id)
+    if category_code:
+        filters.append(Budget.category_code == category_code)
+    if q:
+        needle = f"%{q.strip()}%"
+        filters.append(or_(Budget.code.ilike(needle), Budget.name.ilike(needle),
+                           Budget.name_ar.ilike(needle)))
+    if period == "active":
+        now = datetime.now(UTC)
+        filters += [Budget.period_start <= now, Budget.period_end >= now]
+
+    total = (await ctx.session.execute(
+        select(func.count()).select_from(Budget).where(*filters)
+    )).scalar_one()
+    page_size = min(max(page_size, 1), MAX_PAGE_SIZE)
+    page = max(page, 1)
+    rows = list((await ctx.session.execute(
+        select(Budget).where(*filters).order_by(Budget.period_start.desc(), Budget.code)
+        .limit(page_size).offset((page - 1) * page_size)
+    )).scalars().all())
+    sums = await _sums(ctx.session, [row.id for row in rows])
+    items = [await _budget_view(ctx.session, row, sums[row.id]) for row in rows]
+    return {"items": items, "total": int(total), "page": page, "page_size": page_size}
+
+
+@router.get("/budgets/scope-options", summary="Cost centres and categories a requisition can be coded to")
+async def scope_options(ctx: Context = Depends(require("pr:read"))):
+    centres = list((await ctx.session.execute(
+        select(CostCenter).where(CostCenter.tenant_id == ctx.tenant_id, CostCenter.is_active.is_(True))
+        .order_by(CostCenter.code)
+    )).scalars().all())
+    categories = list((await ctx.session.execute(
+        select(Category).where(Category.tenant_id == ctx.tenant_id).order_by(Category.code)
+    )).scalars().all())
+    return {
+        "cost_centers": [{"id": row.id, "code": row.code, "name": row.name,
+                          "name_ar": row.name_ar} for row in centres],
+        "categories": [{"code": row.code, "name": row.name, "name_ar": row.name_ar}
+                       for row in categories],
+    }
+
+
+@router.get("/budgets/{budget_id}", summary="Budget detail with its scope labels and state")
+async def get_budget(budget_id: str, ctx: Context = Depends(require("budget:read"))):
+    budget = await _tenant_budget(ctx, budget_id)
+    sums = await _sums(ctx.session, [budget.id])
+    view = await _budget_view(ctx.session, budget, sums[budget.id])
+    entries = (await ctx.session.execute(
+        select(func.count()).select_from(BudgetLedgerEntry)
+        .where(BudgetLedgerEntry.budget_id == budget.id)
+    )).scalar_one()
+    view["ledger_entries"] = int(entries)
+    view["last_movement_at"] = (await ctx.session.execute(
+        select(func.max(BudgetLedgerEntry.created_at)).where(BudgetLedgerEntry.budget_id == budget.id)
+    )).scalar_one()
+    return view
+
+
+@router.get("/budgets/{budget_id}/state", summary="Cap, committed, consumed, available and the ratios")
+async def budget_state(budget_id: str, ctx: Context = Depends(require("budget:read"))):
+    budget = await _tenant_budget(ctx, budget_id)
+    state = await budget_service.budget_state(ctx.session, ctx.tenant_id, budget.id)
+    view = _state_view(budget, Decimal(state["committed"]), Decimal(state["consumed"]))
+    # The service is the source of truth for the numbers; the view adds the ratios and the flag.
+    view["cap"] = str(numbers.money(Decimal(state["amount"])))
+    view["available"] = str(numbers.money(Decimal(state["available"])))
+    return view
+
+
+@router.get("/budgets/{budget_id}/ledger", summary="Ledger drill-down: filtered, paginated, append-only")
+async def budget_ledger(budget_id: str, ctx: Context = Depends(require("budget:read")),
+                        kind: str | None = None, ref_type: str | None = None,
+                        ref_id: str | None = None, q: str | None = None,
+                        date_from: datetime | None = None, date_to: datetime | None = None,
+                        page: int = 1, page_size: int = 50):
+    budget = await _tenant_budget(ctx, budget_id)
+    filters = [BudgetLedgerEntry.budget_id == budget.id]
+    if kind:
+        if kind not in LEDGER_KINDS:
+            raise _refuse(f"Unknown ledger kind: {kind}", code="budget_unknown_kind")
+        filters.append(BudgetLedgerEntry.kind == kind)
+    if ref_type:
+        filters.append(BudgetLedgerEntry.ref_type == ref_type)
+    if ref_id:
+        filters.append(BudgetLedgerEntry.ref_id == ref_id)
+    if q:
+        needle = f"%{q.strip()}%"
+        filters.append(or_(BudgetLedgerEntry.reason.ilike(needle),
+                           BudgetLedgerEntry.ref_id.ilike(needle)))
+    if date_from:
+        filters.append(BudgetLedgerEntry.created_at >= date_from)
+    if date_to:
+        filters.append(BudgetLedgerEntry.created_at <= date_to)
+
+    total = (await ctx.session.execute(
+        select(func.count()).select_from(BudgetLedgerEntry).where(*filters)
+    )).scalar_one()
+    totals = (await ctx.session.execute(
+        select(BudgetLedgerEntry.kind, func.coalesce(func.sum(BudgetLedgerEntry.amount_base), 0))
+        .where(*filters).group_by(BudgetLedgerEntry.kind)
+    )).all()
+    page_size = min(max(page_size, 1), MAX_PAGE_SIZE)
+    page = max(page, 1)
+    rows = list((await ctx.session.execute(
+        select(BudgetLedgerEntry).where(*filters)
+        .order_by(BudgetLedgerEntry.created_at.desc(), BudgetLedgerEntry.id)
+        .limit(page_size).offset((page - 1) * page_size)
+    )).scalars().all())
+    return {
+        "items": [_entry_view(entry) for entry in rows],
+        "total": int(total), "page": page, "page_size": page_size,
+        "budget": {"id": budget.id, "code": budget.code, "currency": budget.currency},
+        "totals": {kind_name: str(numbers.money(amount)) for kind_name, amount in totals},
+        "kinds": list(LEDGER_KINDS),
+    }
+
+
+# ------------------------------------------------------------------ writes
+class BudgetIn(BaseModel):
+    code: str = Field(default="", max_length=24)
+    name: str = Field(min_length=2, max_length=160)
+    name_ar: str = Field(default="", max_length=160)
+    period_start: datetime
+    period_end: datetime
+    cost_center_id: str | None = None
+    category_code: str | None = None
+    amount: Decimal
+    currency: str = "EGP"
+    notes: str = ""
+
+
+class BudgetPatch(BaseModel):
+    """Only the fields that cannot rewrite history. Scope, period and currency are fixed at creation."""
+
+    name: str | None = Field(default=None, min_length=2, max_length=160)
+    name_ar: str | None = Field(default=None, max_length=160)
+    amount: Decimal | None = None
+    status: Literal["active", "closed"] | None = None
+    notes: str | None = None
+
+
+def _check_currency(currency: str) -> str:
+    code = (currency or "").upper()[:3]
+    if code not in numbers.SUPPORTED_CURRENCIES:
+        raise _refuse(f"Unsupported currency: {currency}", code="budget_unknown_currency")
+    return code
+
+
+@router.post("/budgets", status_code=201, summary="Create a spending envelope")
+async def create_budget(payload: BudgetIn, ctx: Context = Depends(require("budget:write"))):
+    currency = _check_currency(payload.currency)
+    if payload.amount < 0:
+        raise _refuse("A budget amount cannot be negative.", code="budget_negative_amount")
+    try:
+        budget = await budget_service.create_budget(
+            ctx.session, ctx.tenant, code=payload.code, name=payload.name,
+            name_ar=payload.name_ar, period_start=payload.period_start,
+            period_end=payload.period_end, cost_center_id=payload.cost_center_id or None,
+            category_code=payload.category_code or None, amount=payload.amount,
+            currency=currency, actor_id=ctx.user_id, notes=payload.notes,
+        )
+    except budget_service.BudgetError as exc:
+        raise _service_error(exc) from exc
+    await audit(ctx.session, tenant_id=ctx.tenant_id, action="budget.created", actor_id=ctx.user_id,
+                actor_label=ctx.user.email, entity_type="budget", entity_id=budget.id,
+                after={"code": budget.code, "amount": str(budget.amount), "currency": budget.currency,
+                       "cost_center_id": budget.cost_center_id,
+                       "category_code": budget.category_code},
+                ip=ctx.ip, request_id=ctx.request_id)
+    await ctx.session.commit()
+    sums = await _sums(ctx.session, [budget.id])
+    return await _budget_view(ctx.session, budget, sums[budget.id])
+
+
+@router.patch("/budgets/{budget_id}", summary="Rename, re-cap, close or annotate a budget")
+async def update_budget(budget_id: str, payload: BudgetPatch,
+                        ctx: Context = Depends(require("budget:write"))):
+    # Locked for the duration: the cap is what every concurrent commitment is checked against.
+    budget = (await ctx.session.execute(
+        select(Budget).where(Budget.id == budget_id, Budget.tenant_id == ctx.tenant_id)
+        .with_for_update()
+    )).scalar_one_or_none()
+    if not budget:
+        raise NotFound("Budget not found.")
+    if budget.deleted_at is not None:
+        raise NotFound("Budget not found.")
+    before = {"name": budget.name, "name_ar": budget.name_ar, "amount": str(budget.amount),
+              "status": budget.status, "notes": budget.notes}
+    if payload.amount is not None:
+        if payload.amount < 0:
+            raise _refuse("A budget amount cannot be negative.", code="budget_negative_amount")
+        budget.amount = numbers.money(payload.amount)
+    if payload.name is not None:
+        budget.name = payload.name
+    if payload.name_ar is not None:
+        budget.name_ar = payload.name_ar
+    if payload.status is not None:
+        budget.status = payload.status
+    if payload.notes is not None:
+        budget.notes = payload.notes
+    await audit(ctx.session, tenant_id=ctx.tenant_id, action="budget.updated", actor_id=ctx.user_id,
+                actor_label=ctx.user.email, entity_type="budget", entity_id=budget.id,
+                before=before,
+                after={"name": budget.name, "name_ar": budget.name_ar, "amount": str(budget.amount),
+                       "status": budget.status, "notes": budget.notes},
+                ip=ctx.ip, request_id=ctx.request_id)
+    await ctx.session.commit()
+    sums = await _sums(ctx.session, [budget.id])
+    return await _budget_view(ctx.session, budget, sums[budget.id])
+
+
+# ------------------------------------------------------------------ requisition coding
+class CodingIn(BaseModel):
+    """The scope a requisition is charged to. Null clears the coding (the document leaves budgets)."""
+
+    cost_center_id: str | None = None
+    category_code: str | None = None
+
+
+async def _tenant_pr(ctx: Context, pr_id: str) -> PurchaseRequisition:
+    pr = (await ctx.session.execute(
+        select(PurchaseRequisition).where(PurchaseRequisition.id == pr_id,
+                                          PurchaseRequisition.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if not pr:
+        raise NotFound("Requisition not found.")
+    return pr
+
+
+async def _committed_entry(ctx: Context, pr_id: str) -> str | None:
+    """The commitment this requisition already holds, if any.
+
+    `status` cannot answer this: intake marks a requisition `ready` as soon as its questions are
+    answered, and `submit` uses the same value. The ledger is the only honest record that money has
+    already been committed against the current coding.
+    """
+    return (await ctx.session.execute(
+        select(BudgetLedgerEntry.id).where(
+            BudgetLedgerEntry.tenant_id == ctx.tenant_id,
+            BudgetLedgerEntry.ref_type == "requisition",
+            BudgetLedgerEntry.ref_id == pr_id,
+            BudgetLedgerEntry.kind == budget_service.COMMIT,
+        ).limit(1)
+    )).scalar_one_or_none()
+
+
+async def _coding_view(ctx: Context, pr: PurchaseRequisition) -> dict:
+    scope = await _scope(ctx.session, ctx.tenant_id, pr.cost_center_id, pr.category_code)
+    resolved = await budget_service.resolve_for(
+        ctx.session, ctx.tenant, cost_center_id=pr.cost_center_id,
+        category_code=pr.category_code,
+    )
+    budget_view = None
+    if resolved:
+        sums = await _sums(ctx.session, [resolved.id])
+        budget_view = await _budget_view(ctx.session, resolved, sums[resolved.id])
+    return {
+        "pr_id": pr.id, "code": pr.code, "status": pr.status,
+        "total_estimate": str(numbers.money(pr.total_estimate or 0)), "currency": pr.currency,
+        **scope,
+        "coded": bool(pr.cost_center_id or pr.category_code),
+        "locked": bool(await _committed_entry(ctx, pr.id)),
+        "budget": budget_view,
+    }
+
+
+@router.get("/requests/{pr_id}/coding", summary="The budget coding of a requisition, with the envelope it resolves to")
+async def get_coding(pr_id: str, ctx: Context = Depends(require("pr:read"))):
+    return await _coding_view(ctx, await _tenant_pr(ctx, pr_id))
+
+
+@router.patch("/requests/{pr_id}/coding", summary="Code a requisition to a cost centre and category")
+async def set_coding(pr_id: str, payload: CodingIn, ctx: Context = Depends(require("pr:update"))):
+    pr = await _tenant_pr(ctx, pr_id)
+    if await _committed_entry(ctx, pr.id):
+        # Re-coding would orphan the commitment already recorded against the old scope; the
+        # release/re-commit that would fix it belongs to the intake service, not to this screen.
+        raise _refuse("This requisition is already committed to a budget and cannot be re-coded.",
+                      code="requisition_already_committed", status=409)
+    before = {"cost_center_id": pr.cost_center_id, "category_code": pr.category_code}
+    cost_center_id = (payload.cost_center_id or "").strip() or None
+    category_code = (payload.category_code or "").strip() or None
+    if cost_center_id:
+        known = (await ctx.session.execute(
+            select(CostCenter).where(CostCenter.tenant_id == ctx.tenant_id,
+                                     or_(CostCenter.id == cost_center_id,
+                                         CostCenter.code == cost_center_id))
+        )).scalars().first()
+        if not known:
+            raise _refuse(f"Unknown cost centre: {cost_center_id}", code="budget_unknown_cost_center")
+        cost_center_id = known.id
+    if category_code:
+        known_category = (await ctx.session.execute(
+            select(Category).where(Category.tenant_id == ctx.tenant_id,
+                                   Category.code == category_code)
+        )).scalars().first()
+        if not known_category:
+            raise _refuse(f"Unknown category: {category_code}", code="budget_unknown_category")
+    pr.cost_center_id = cost_center_id
+    pr.category_code = category_code
+    await audit(ctx.session, tenant_id=ctx.tenant_id, action="budget.requisition_coded",
+                actor_id=ctx.user_id, actor_label=ctx.user.email,
+                entity_type="purchase_requisition", entity_id=pr.id, before=before,
+                after={"cost_center_id": cost_center_id, "category_code": category_code},
+                ip=ctx.ip, request_id=ctx.request_id)
+    await ctx.session.commit()
+    return await _coding_view(ctx, pr)
