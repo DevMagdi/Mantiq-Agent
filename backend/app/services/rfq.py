@@ -37,6 +37,10 @@ STAGES = ["draft", "sent", "replied", "negotiating", "closed"]
 TERMINAL = {"closed", "cancelled", "expired"}
 
 
+#: An RFQ in one of these states is still live; everything else is finished.
+OPEN_RFQ_STATUSES = ("draft", "sent", "replied", "negotiating")
+
+
 def append_stage(rfq: RFQ, stage: str, actor: str = "system") -> None:
     history = list(rfq.stage_history or [])
     if history and history[-1].get("stage") == stage:
@@ -61,13 +65,37 @@ async def create_rfq_from_pr(
     title: str | None = None,
     scoring_weights: dict | None = None,
     deadline: datetime | None = None,
+    supersede: bool = False,
 ) -> RFQ:
+    # One live RFQ per requisition. The requisition row is locked first, so two buyers creating at the same
+    # moment queue up and the second one sees the first one's RFQ instead of creating a twin.
+    from app.core.errors import Conflict
+    from app.services.common import lock_for_update
+
+    await lock_for_update(session, PurchaseRequisition, pr.id, tenant_id=tenant.id)
+    open_rfqs = list((await session.execute(
+        select(RFQ).where(RFQ.tenant_id == tenant.id, RFQ.pr_id == pr.id, RFQ.status.in_(OPEN_RFQ_STATUSES))
+        .order_by(RFQ.created_at)
+    )).scalars().all())
+    if open_rfqs and not supersede:
+        raise Conflict(f"Requisition {pr.code} already has an open RFQ ({open_rfqs[0].code}). Cancel it or issue "
+                       f"a replacement that supersedes it.", code="rfq_already_open",
+                       extra={"open_rfq_id": open_rfqs[0].id, "open_rfq_code": open_rfqs[0].code})
     pr_lines = list((await session.execute(
         select(PRLine).where(PRLine.pr_id == pr.id).order_by(PRLine.line_no)
     )).scalars().all())
+    new_code = await next_code(session, RFQ, tenant.id, "RFQ")
+    # The old RFQ is cancelled and flushed before the new one is inserted, so the one-open-per-requisition
+    # index never sees two live rows.
+    for old in open_rfqs:
+        append_stage(old, "cancelled", buyer_id or "system")
+        old.closed_at = datetime.now(UTC)
+        old.notes = (old.notes + "\n" if old.notes else "") + f"Superseded by {new_code}."
+    if open_rfqs:
+        await session.flush()
     rfq = RFQ(
         tenant_id=tenant.id,
-        code=await next_code(session, RFQ, tenant.id, "RFQ"),
+        code=new_code,
         title=title or pr.title,
         pr_id=pr.id,
         status="draft",
@@ -81,6 +109,8 @@ async def create_rfq_from_pr(
         scoring_weights=scoring_weights or {},
         stage_history=[{"stage": "draft", "at": datetime.now(UTC).isoformat(), "actor": buyer_id or "system"}],
     )
+    if open_rfqs:
+        rfq.supersedes_id = open_rfqs[0].id
     session.add(rfq)
     await session.flush()
 

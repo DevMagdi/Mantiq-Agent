@@ -334,6 +334,8 @@ class RFQ(Base, UUIDMixin, AuditMixin, TenantMixin):
     closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     stage_history: Mapped[list] = mapped_column(JSONVariant, default=list)
     notes: Mapped[str] = mapped_column(Text, default="")
+    #: The RFQ this one replaced. The replaced RFQ is cancelled, never deleted, so the audit trail keeps both.
+    supersedes_id: Mapped[str | None] = mapped_column(String(36))
 
 
 class RFQLine(Base, UUIDMixin, AuditMixin, TenantMixin):

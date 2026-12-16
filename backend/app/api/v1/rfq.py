@@ -104,6 +104,9 @@ class CreateRfqIn(BaseModel):
     channel: str = Field("email", pattern="^(email|whatsapp|web_form|phone)$")
     title: str | None = None
     scoring_weights: dict[str, float] | None = None
+    #: Replace the open RFQ on this requisition: it is cancelled (kept for the audit trail) and this one
+    #: records that it supersedes it. Without it, a second live RFQ on one requisition is refused.
+    supersede: bool = False
 
 
 @router.post("/rfqs", status_code=201, summary="Create an RFQ from a requisition")
@@ -128,10 +131,10 @@ async def create_rfq(payload: CreateRfqIn, ctx: Context = Depends(require("rfq:c
                                    buyer_id=ctx.user_id, deadline_days=payload.deadline_days,
                                    incoterm=payload.incoterm, payment_terms=payload.payment_terms,
                                    mode=payload.mode, channel=payload.channel, title=payload.title,
-                                   scoring_weights=payload.scoring_weights)
+                                   scoring_weights=payload.scoring_weights, supersede=payload.supersede)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="rfq.created", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="rfq", entity_id=rfq.id,
-                after={"code": rfq.code, "suppliers": len(supplier_rows)}, ip=ctx.ip,
+                after={"code": rfq.code, "suppliers": len(supplier_rows), "supersedes": rfq.supersedes_id}, ip=ctx.ip,
                 request_id=ctx.request_id)
     await ctx.session.commit()
     return {"id": rfq.id, "code": rfq.code, "status": rfq.status}
