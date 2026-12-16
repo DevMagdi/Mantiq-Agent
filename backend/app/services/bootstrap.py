@@ -205,6 +205,16 @@ async def seed_tenant_defaults(session: AsyncSession, tenant: Tenant) -> dict:
         return await _seed_remaining(session, tenant, created)
 
     created["accounting"] = True
+    created.update(await seed_accounting_defaults(session, tenant))
+
+    return await _seed_remaining(session, tenant, created)
+
+
+async def seed_accounting_defaults(session: AsyncSession, tenant: Tenant) -> dict:
+    """The tenant's chart of accounts and the default cost centre. Idempotent, and the one place that
+    creates them: tenant creation (CLI, demo seed) and the backfill for tenants created before accounting
+    was switched on both call this. It does not look at ACCOUNTING_ENABLED; callers decide."""
+    created = {"accounts": 0, "cost_centers": 0}
     from app.services.accounting import ACCOUNTS, UNALLOCATED_CENTER, ensure_account, ensure_cost_center
 
     for code, name, name_ar, kind, normal, control in ACCOUNTS:
@@ -223,8 +233,8 @@ async def seed_tenant_defaults(session: AsyncSession, tenant: Tenant) -> dict:
                                  name_ar="غير موزّع",
                                  description="Default dimension until a real cost centre is chosen.")
         created["cost_centers"] += 1
-
-    return await _seed_remaining(session, tenant, created)
+    await session.flush()
+    return created
 
 
 async def _seed_remaining(session: AsyncSession, tenant: Tenant, created: dict) -> dict:

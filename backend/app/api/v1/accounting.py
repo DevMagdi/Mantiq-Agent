@@ -557,6 +557,21 @@ async def po_lifecycle(po_id: str, ctx: Context = Depends(require("po:read"))):
     return lifecycle
 
 
+@router.post("/accounting/provision", summary="Create the standard chart of accounts and CC-000 if missing")
+async def provision(ctx: Context = Depends(require("accounting:write"))):
+    """Idempotent. A tenant created before accounting was switched on has no chart; this gives it the
+    same one new tenants get, and never touches an existing account."""
+    from app.services.bootstrap import seed_accounting_defaults
+
+    created = await seed_accounting_defaults(ctx.session, ctx.tenant)
+    if created["accounts"] or created["cost_centers"]:
+        await audit(ctx.session, tenant_id=ctx.tenant_id, action="accounting.provisioned", actor_id=ctx.user_id,
+                    actor_label=ctx.user.email, entity_type="tenant", entity_id=ctx.tenant_id, after=created,
+                    ip=ctx.ip, request_id=ctx.request_id)
+    await ctx.session.commit()
+    return created
+
+
 @router.get("/accounting/coverage", summary="Is the tenant's accounting set up?")
 async def coverage(ctx: Context = Depends(require("accounting:read"))):
     """Answers the question the UI needs first: are there accounts and cost centres to post to?"""

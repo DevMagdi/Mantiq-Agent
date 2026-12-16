@@ -82,6 +82,29 @@ def create_tenant(name: str, slug: str, plan: str = "growth", locale: str = "ar"
     typer.echo(json.dumps(_run(_inner()), indent=2))
 
 
+@app.command("provision-accounting")
+def provision_accounting(tenant_slug: str = typer.Argument("", help="Tenant slug; omit with --all"),
+                         all_tenants: bool = typer.Option(False, "--all", help="Every customer tenant")):
+    """Give tenants the standard chart of accounts and CC-000 (idempotent; for tenants created before
+    accounting was switched on)."""
+    from app.services.bootstrap import seed_accounting_defaults
+
+    async def _inner():
+        async with SessionLocal() as session:
+            query = select(Tenant).where(Tenant.kind == "customer")
+            if not all_tenants:
+                if not tenant_slug:
+                    raise typer.BadParameter("Give a tenant slug or --all.")
+                query = query.where(Tenant.slug == tenant_slug)
+            out = {}
+            for tenant in (await session.execute(query)).scalars().all():
+                out[tenant.slug] = await seed_accounting_defaults(session, tenant)
+            await session.commit()
+            return out
+
+    typer.echo(json.dumps(_run(_inner()), indent=2))
+
+
 @app.command("create-user")
 def create_user(
     tenant_slug: str,
