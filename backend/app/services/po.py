@@ -93,6 +93,38 @@ async def _harden_budget(session: AsyncSession, tenant: Tenant, rfq: RFQ, po: Pu
         ref_type="purchase_order", ref_id=po.id, actor_type="user", actor_id=created_by,
         reason=f"PO {po.code}",
     )
+    if not decision["allowed"]:
+        # A refused commitment is never swallowed: issuing an order whose money is held by nothing is
+        # the worst of the possible outcomes, because the ledger then says the spend is uncommitted.
+        # The one way past the refusal is the grant the need itself was approved on, and only up to
+        # the ceiling that grant named.
+        inherited = await budget_service.find_override(session, tenant, budget,
+                                                       ref_type="requisition", ref_id=pr.id)
+        if inherited:
+            granted = numbers.parse_decimal(inherited["amount"]) or Decimal("0")
+            granted_rate = await budget_service.get_fx_rate(
+                session, inherited["currency"], budget.currency, tenant_id=tenant.id)
+            ceiling = numbers.money(granted * granted_rate)
+            if ceiling >= numbers.money(po.amount * await budget_service.get_fx_rate(
+                    session, po.currency, budget.currency, tenant_id=tenant.id)):
+                decision = await budget_service.override_commit(
+                    session, tenant, budget, amount=po.amount, ref_type="purchase_order",
+                    ref_id=po.id, currency=po.currency, actor_id=inherited["granted_by"],
+                    reason=f"within the requisition grant ({granted} {inherited['currency']}): "
+                           f"{inherited['reason']}",
+                )
+            else:
+                raise budget_service.BudgetExceeded(
+                    f"Order {po.code} for {po.amount} {po.currency} exceeds the grant on "
+                    f"requisition {pr.code} ({ceiling} {budget.currency}) by "
+                    f"{numbers.money(numbers.money(po.amount) - ceiling)}: it needs its own grant."
+                )
+        else:
+            raise budget_service.BudgetExceeded(
+                f"Order {po.code} for {po.amount} {po.currency} cannot be committed: budget "
+                f"{budget.code} has {decision['state']['available']} {budget.currency} available and "
+                f"is short {decision['shortfall']}. A budget override with a reason is required."
+            )
     # The reservation on the requisition is now carried by the order, not both.
     if pr.total_estimate and pr.total_estimate > 0:
         try:
@@ -104,7 +136,8 @@ async def _harden_budget(session: AsyncSession, tenant: Tenant, rfq: RFQ, po: Pu
     await audit(session, tenant_id=tenant.id, action="budget.po_committed", actor_id=created_by,
                 entity_type="budget", entity_id=budget.id,
                 after={"po_id": po.id, "decision": budget_service.jsonable(decision),
-                       "enforced": decision["enforced"]})
+                       "enforced": decision.get("enforced", True),
+                       "inherited_grant": decision.get("overridden", False)})
 
 
 def render_po_html(tenant: Tenant, rfq: RFQ, supplier: Supplier, po: PurchaseOrder) -> str:

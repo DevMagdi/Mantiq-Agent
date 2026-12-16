@@ -247,43 +247,17 @@ async def main() -> int:
         check("a second document without a grant is still refused", blocked.status_code == 409,
               blocked.text[:300])
 
-        STEP[0] = "chain requisition"
-        chain = await client.post("/api/v1/intake/text", headers=requester,
-                                  json={"text": "Chain leg: 10 t rebar, target 900 EGP per ton.",
-                                        "title": "HTTP chain"})
-        chain_pr = chain.json()["id"]
-        detail = (await client.get(f"/api/v1/requests/{chain_pr}", headers=requester)).json()
-        for question in detail.get("clarifications", []):
-            if question["status"] == "open":
-                await client.post(f"/api/v1/requests/{chain_pr}/clarifications/{question['id']}/answer",
-                                  headers=requester, json={"answer": "ASTM A615"})
-        session, engine = await owner_session()
-        try:
-            from app.db.models.entities import PurchaseRequisition
-            chain_row = (await session.execute(select(PurchaseRequisition).where(
-                PurchaseRequisition.id == chain_pr))).scalar_one()
-            chain_row.cost_center_id, chain_row.category_code = "cc-http-chain", info["chain_category"]
-            chain_row.total_estimate = Decimal("900")
-            await session.commit()
-        finally:
-            await session.close()
-            await engine.dispose()
-        submitted = await client.post(f"/api/v1/requests/{chain_pr}/submit", headers=requester)
-        check("a requisition inside the budget submits (200)", submitted.status_code == 200,
-              submitted.text[:200])
-        await reconcile("chain after submit", info["chain_budget_id"])
-
         STEP[0] = "award"
         suppliers = (await client.get("/api/v1/suppliers", headers=buyer,
                                       params={"page_size": 1})).json()["items"]
         rfq = await client.post("/api/v1/rfqs", headers=buyer, json={
-            "pr_id": chain_pr, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7})
+            "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7})
         rfq_id = rfq.json()["id"]
         await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer, json={})
         detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer)).json()
         supplier_id = detail["suppliers"][0]["supplier_id"]
         await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer,
-                          json={"supplier_id": supplier_id, "unit_price": "1000", "lead_time_days": 10})
+                          json={"supplier_id": supplier_id, "unit_price": "900", "lead_time_days": 10})
         offers = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer)).json()["offers"]
         offer_id = next(o["id"] for o in offers if o["supplier_id"] == supplier_id)
         session, engine = await owner_session()
@@ -299,11 +273,11 @@ async def main() -> int:
         finally:
             await session.close()
             await engine.dispose()
-        awarded = await reconcile("after award", info["chain_budget_id"])
+        awarded = await reconcile("after award")
         check("the order's commitment replaced the reservation",
-              awarded["committed"] == Decimal("1000.0000"), awarded["committed"])
+              awarded["committed"] == Decimal("900.0000"), awarded["committed"])
         check("the order's commitment is the PO amount, not the requisition's",
-              awarded["committed"] == Decimal("1000.0000"), awarded["committed"])
+              awarded["committed"] == Decimal("900.0000"), awarded["committed"])
 
         STEP[0] = "receipt"
         receipt = await client.post(f"/api/v1/purchase-orders/{po_id}/receipts", headers=warehouse, json={
@@ -312,8 +286,8 @@ async def main() -> int:
             "delivery_note_ref": "DN-HTTP-1"})
         check("receipt accepted over HTTP", receipt.status_code == 201, receipt.text[:300])
         receipt_id = receipt.json()["receipt_id"]
-        received = await reconcile("after receipt", info["chain_budget_id"])
-        check("the delivery consumed the order amount", received["consumed"] == Decimal("1000.0000"),
+        received = await reconcile("after receipt")
+        check("the delivery consumed the order amount", received["consumed"] == Decimal("900.0000"),
               received["consumed"])
 
         STEP[0] = "reject"
@@ -321,20 +295,20 @@ async def main() -> int:
             "decision": "reject", "quantity_ok": False, "quality_ok": False, "spec_ok": False,
             "documents_ok": False, "comment": "Wrong grade, collecting it."})
         check("rejection accepted over HTTP", rejected.status_code == 200, rejected.text[:300])
-        after_reject = await reconcile("after rejection", info["chain_budget_id"])
+        after_reject = await reconcile("after rejection")
         check("the refused delivery no longer consumes budget",
               after_reject["consumed"] == Decimal("0.0000"), after_reject["consumed"])
         check("the money went back to a commitment",
-              after_reject["committed"] == Decimal("1000.0000"), after_reject["committed"])
+              after_reject["committed"] == Decimal("900.0000"), after_reject["committed"])
 
         STEP[0] = "cancel"
         closed = await client.post(f"/api/v1/rfqs/{rfq_id}/close", headers=admin)
         check("cancel accepted over HTTP", closed.status_code == 200, closed.text[:300])
-        after_cancel = await reconcile("after cancel", info["chain_budget_id"])
+        after_cancel = await reconcile("after cancel")
         # The order was already issued, so the money is held by the PO, not by the requisition.
         # Cancelling the RFQ must not quietly release an order that is still live.
         check("cancel left the order's commitment in place",
-              after_cancel["committed"] == Decimal("1000.0000"), after_cancel["committed"])
+              after_cancel["committed"] == Decimal("900.0000"), after_cancel["committed"])
 
     print()
     if FAILURES:

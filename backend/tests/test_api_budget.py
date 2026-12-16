@@ -536,3 +536,141 @@ async def test_a_receipt_line_with_an_unknown_field_is_refused_loudly(client, re
     codes = [issue["code"] for issue in result["issues"]]
     assert "UNKNOWN_FIELD" in codes, result
     assert "received_qty" in result["error"], result["error"]
+
+
+async def _chain_fixture(client, requester, buyer, monkeypatch, *, budget_amount: str,
+                         requisition: str, unit_price: str, grant: str | None):
+    """A requisition coded to a budget, a dispatched RFQ with one offer, ready to award."""
+    from app.core.config import settings
+    from app.db.models.entities import RFQ, Offer
+    from app.services import po as po_service
+
+    monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount=budget_amount, cost_center_id="cc-chain")
+        await session.commit()
+        budget_id, category = budget.id, budget.category_code
+
+    pr_id = await _requisition(client, requester, total=requisition)
+    await _code_to_budget(pr_id, cost_center_id="cc-chain", category=category, total=requisition)
+    if grant:
+        # The grant is what lets the over-cap need through at submit time, so it comes first.
+        async with SessionLocal() as session:
+            tenant = await _tenant(session)
+            row = (await session.execute(select(Budget).where(Budget.id == budget_id))).scalar_one()
+            await budget_service.grant_override(
+                session, tenant, row, ref_type="requisition", ref_id=pr_id,
+                amount=Decimal(grant), reason="approved for the shutdown", granted_by="checker")
+            await session.commit()
+    submitted = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
+    assert submitted.status_code == 200, submitted.text
+
+    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+                                  params={"page_size": 1})).json()["items"]
+    rfq_id = (await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+        "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
+    })).json()["id"]
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    supplier_id = detail["suppliers"][0]["supplier_id"]
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+                      json={"supplier_id": supplier_id, "unit_price": unit_price,
+                            "lead_time_days": 10})
+    offer_id = next(o["id"] for o in (await client.get(f"/api/v1/rfqs/{rfq_id}",
+                                                       headers=buyer["headers"])).json()["offers"]
+                    if o["supplier_id"] == supplier_id)
+    return {"budget_id": budget_id, "pr_id": pr_id, "rfq_id": rfq_id, "offer_id": offer_id,
+            "po_service": po_service, "RFQ": RFQ, "Offer": Offer}
+
+
+async def _award(fixture):
+    from app.db.models.entities import RFQ, Offer
+    from app.services import po as po_service
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq_row = (await session.execute(select(RFQ).where(RFQ.id == fixture["rfq_id"]))).scalar_one()
+        offer_row = (await session.execute(
+            select(Offer).where(Offer.id == fixture["offer_id"]))).scalar_one()
+        po = await po_service.create_po_for_offer(session, tenant, rfq_row, offer_row, created_by=None)
+        await session.commit()
+        return po.id, po.amount
+
+
+async def test_an_order_inside_the_requisition_grant_is_awarded(client, requester, buyer,
+                                                                  monkeypatch):
+    """The grant approves a purchase, not a document: an order under its ceiling needs no second grant."""
+    fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="1000",
+                                   requisition="1200", unit_price="800", grant="1200")
+    po_id, amount = await _award(fixture)
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id,
+                                                  fixture["budget_id"])
+    assert amount == Decimal("800.00"), amount
+    assert state["committed"] == amount, state
+    entries = await _ledger(fixture["budget_id"])
+    po_entries = [entry for entry in entries if entry.ref_type == "purchase_order"]
+    assert po_entries and "within the requisition grant" in po_entries[0].reason, po_entries
+
+
+async def test_an_order_exactly_at_the_grant_ceiling_is_awarded(client, requester, buyer,
+                                                                  monkeypatch):
+    fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="1000",
+                                   requisition="1200", unit_price="1200", grant="1200")
+    po_id, amount = await _award(fixture)
+    assert amount == Decimal("1200.00"), amount
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id,
+                                                  fixture["budget_id"])
+    assert state["committed"] == amount, state
+
+
+async def test_an_order_above_the_grant_ceiling_is_refused_with_the_gap(client, requester,
+                                                                      buyer, monkeypatch):
+    fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="1000",
+                                   requisition="1200", unit_price="1500", grant="1200")
+    with pytest.raises(budget_service.BudgetExceeded) as raised:
+        await _award(fixture)
+    message = str(raised.value)
+    assert "exceeds the grant" in message and "needs its own grant" in message, message
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id,
+                                                  fixture["budget_id"])
+    assert state["committed"] == Decimal("1200.0000"), state  # only the requisition is held
+    entries = await _ledger(fixture["budget_id"])
+    assert not [entry for entry in entries if entry.ref_type == "purchase_order"], \
+        [entry.kind for entry in entries]
+
+
+async def test_an_award_with_no_grant_and_no_room_fails_loudly(client, requester, buyer,
+                                                            monkeypatch):
+    """The silent swallow: the order used to be issued with no commitment at all."""
+    fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="1000",
+                                   requisition="900", unit_price="1000", grant=None)
+    with pytest.raises(budget_service.BudgetExceeded) as raised:
+        await _award(fixture)
+    message = str(raised.value)
+    assert "cannot be committed" in message and "short" in message, message
+    entries = await _ledger(fixture["budget_id"])
+    assert not [entry for entry in entries if entry.ref_type == "purchase_order"], \
+        [entry.kind for entry in entries]
+
+
+async def test_cancelling_the_rfq_after_the_order_holds_the_money_releases_nothing(
+        client, requester, buyer, admin, monkeypatch):
+    """The order holds the money; cancelling the request must not quietly free it."""
+    fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
+                                   requisition="1000", unit_price="1000", grant=None)
+    po_id, amount = await _award(fixture)
+    async with SessionLocal() as session:
+        before = await budget_service.budget_state(session, (await _tenant(session)).id,
+                                                   fixture["budget_id"])
+    assert before["committed"] == amount, before
+    closed = await client.post(f"/api/v1/rfqs/{fixture['rfq_id']}/close", headers=admin["headers"])
+    assert closed.status_code == 200, closed.text
+    async with SessionLocal() as session:
+        after = await budget_service.budget_state(session, (await _tenant(session)).id,
+                                                  fixture["budget_id"])
+    assert after["committed"] == amount, after
+    assert after["available"] == before["available"], (before, after)
