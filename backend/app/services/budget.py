@@ -133,6 +133,25 @@ async def budget_state(session: AsyncSession, tenant_id: str, budget_id: str) ->
     }
 
 
+async def budget_ledger(session: AsyncSession, tenant_id: str, budget_id: str,
+                        *, limit: int = 200) -> list[dict]:
+    """Every movement against a budget, newest first: the drill-down behind the three numbers.
+
+    Each row names the document that caused it (`ref_type`, `ref_id`), so a screen can link straight
+    to the requisition, order, receipt or invoice instead of showing an unexplained total.
+    """
+    rows = list((await session.execute(
+        select(BudgetLedgerEntry).where(BudgetLedgerEntry.budget_id == budget_id,
+                                        BudgetLedgerEntry.tenant_id == tenant_id)
+        .order_by(BudgetLedgerEntry.created_at.desc()).limit(max(1, min(limit, 1000)))
+    )).scalars().all())
+    return [{"id": row.id, "kind": row.kind, "amount": str(numbers.money(row.amount)),
+             "currency": row.currency, "amount_base": str(numbers.money(row.amount_base)),
+             "rate_to_base": str(row.rate_to_base), "ref_type": row.ref_type, "ref_id": row.ref_id,
+             "actor_type": row.actor_type, "actor_id": row.actor_id, "reason": row.reason,
+             "created_at": row.created_at.isoformat() if row.created_at else None} for row in rows]
+
+
 async def _lock(session: AsyncSession, tenant_id: str, budget_id: str) -> Budget:
     """Lock the budget row so two documents cannot both pass the availability check."""
     return (await session.execute(

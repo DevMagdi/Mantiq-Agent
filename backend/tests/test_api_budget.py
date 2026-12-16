@@ -383,3 +383,21 @@ async def test_the_grant_is_looked_up_before_the_refusal(monkeypatch):
             session, tenant, row, amount=Decimal("900"), ref_type="requisition", ref_id="pr-nogrant")
         assert denied["allowed"] is False
         assert "shortfall" in denied
+
+
+async def test_the_ledger_drill_down_names_the_document_behind_each_movement():
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="10000")
+        await budget_service.commit(session, tenant, budget, amount=Decimal("3000"),
+                                    ref_type="requisition", ref_id="pr-drill", reason="award")
+        await budget_service.consume(session, tenant, budget, amount=Decimal("3000"),
+                                     ref_type="receipt", ref_id="gr-drill", reason="delivered")
+        await session.commit()
+        budget_id = budget.id
+    async with SessionLocal() as session:
+        rows = await budget_service.budget_ledger(session, (await _tenant(session)).id, budget_id)
+    assert [row["kind"] for row in rows] == ["consume", "commit"], "newest first"
+    assert rows[0]["ref_type"] == "receipt" and rows[0]["ref_id"] == "gr-drill"
+    assert rows[1]["ref_type"] == "requisition" and rows[1]["ref_id"] == "pr-drill"
+    assert all(row["created_at"] for row in rows)
