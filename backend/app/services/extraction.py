@@ -648,9 +648,23 @@ async def match_inbound(session: AsyncSession, tenant: Tenant, inbound: InboundM
                 return rfq, supplier
     code_match = re.search(r"RFQ-\d{4}-\d{5}", text, re.IGNORECASE)
     if code_match:
-        rfq = (await session.execute(
+        candidates = list((await session.execute(
             select(RFQ).where(RFQ.tenant_id == tenant.id, RFQ.code == code_match.group(0).upper())
-        )).scalar_one_or_none()
+            .order_by(RFQ.created_at.desc())
+        )).scalars().all())
+        # Historical data may hold two RFQs with one code. Never raise on that: prefer the one this sender
+        # was invited to and that is still open, then any open one, then the newest.
+        rfq = None
+        if candidates:
+            supplier = await match_supplier(session, tenant, inbound.sender)
+            invited: set[str] = set()
+            if supplier:
+                invited = set((await session.execute(
+                    select(RFQSupplier.rfq_id).where(RFQSupplier.supplier_id == supplier.id,
+                                                     RFQSupplier.rfq_id.in_([c.id for c in candidates]))
+                )).scalars().all())
+            ranked = sorted(candidates, key=lambda c: (c.id not in invited, c.status in {"closed", "cancelled"}))
+            rfq = ranked[0]
         if rfq:
             supplier = await match_supplier(session, tenant, inbound.sender)
             if supplier:

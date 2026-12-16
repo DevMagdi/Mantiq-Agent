@@ -405,7 +405,10 @@ async def record_payment(invoice_id: str, payload: PaymentIn, ctx: Context = Dep
                                             method=payload.method, reference=payload.reference,
                                             paid_at=payload.paid_at, actor_id=ctx.user_id, note=payload.note)
     if not result.get("ok"):
-        raise ValidationFailed(result.get("error", "Cannot record this payment."))
+        raise ValidationFailed(result.get("error", "Cannot record this payment."),
+                               code=result.get("code") or "validation_failed")
+    if result.get("idempotent_replay"):
+        return result  # the same payment reference again: nothing new to audit or commit
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="payment.recorded", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="supplier_invoice", entity_id=invoice.id,
                 after={"amount": payload.amount, "method": payload.method, "status": result["status"]},

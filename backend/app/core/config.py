@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     db_statement_timeout_ms: int = 15000
     redis_url: str = "redis://localhost:6379/0"
     tenant_rls_enabled: bool = True
-    demo_seed_on_start: bool = True
+    demo_seed_on_start: bool = False
 
     # --- bootstrap (Section 5) ---
     bootstrap_on_start: bool = True

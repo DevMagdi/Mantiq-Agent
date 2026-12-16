@@ -5,7 +5,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import registry
@@ -27,11 +27,34 @@ log = logging.getLogger("procureai.services")
 
 # ------------------------------------------------------------------ codes
 async def next_code(session: AsyncSession, model, tenant_id: str, prefix: str) -> str:  # noqa: ANN001
+    """Allocate the next document code for a tenant.
+
+    Codes were `count + 1`, so two requests running at the same moment read the same count and issued the
+    same code (the five-tenant trial produced two RFQs both called RFQ-2026-00002). On PostgreSQL the
+    allocation now takes a transaction-scoped advisory lock per (tenant, table): the second request waits
+    until the first has committed, then counts again. The loop below also skips a code that already exists,
+    so historical duplicates or deleted rows can never cause a repeat. The unique indexes added in
+    migration 0020 are the backstop.
+    """
+    bind = session.get_bind()
+    if bind.dialect.name == "postgresql":
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"{tenant_id}:{model.__tablename__}"},
+        )
     year = datetime.now(UTC).year
     count = (await session.execute(
         select(func.count()).select_from(model).where(model.tenant_id == tenant_id)
     )).scalar_one()
-    return f"{prefix}-{year}-{count + 1:05d}"
+    code_column = model.code if hasattr(model, "code") else model.number
+    while True:
+        code = f"{prefix}-{year}-{count + 1:05d}"
+        taken = (await session.execute(
+            select(func.count()).select_from(model).where(model.tenant_id == tenant_id, code_column == code)
+        )).scalar_one()
+        if not taken:
+            return code
+        count += 1
 
 
 def paginate(page: int = 1, page_size: int = 25) -> tuple[int, int]:

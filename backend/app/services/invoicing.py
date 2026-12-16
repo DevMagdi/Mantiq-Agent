@@ -392,6 +392,27 @@ async def record_payment(session: AsyncSession, tenant: Tenant, invoice: Supplie
     locked = await lock_for_update(session, SupplierInvoice, invoice.id, tenant_id=tenant.id)
     if locked is not None:
         invoice = locked
+    # Idempotency: a payment reference is unique per tenant. Posting it again (a retry, a double click, a
+    # replayed webhook) returns the first result and records nothing. The same reference used for a
+    # different invoice or a different amount is refused, because that is a different payment.
+    reference_key = (reference or "").strip()[:120]
+    if reference_key:
+        prior = (await session.execute(
+            select(SupplierLedgerEntry).where(SupplierLedgerEntry.tenant_id == tenant.id,
+                                              SupplierLedgerEntry.kind == "payment",
+                                              SupplierLedgerEntry.reference == reference_key)
+            .order_by(SupplierLedgerEntry.created_at).limit(1)
+        )).scalars().first()
+        if prior is not None:
+            same_invoice = prior.invoice_id == invoice.id
+            same_amount = numbers.money(-prior.amount) == numbers.money(numbers.parse_decimal(amount) or Decimal("0"))
+            if not (same_invoice and same_amount):
+                return {"ok": False, "code": "payment_reference_reused",
+                        "error": f"Payment reference {reference_key} was already used for a different payment."}
+            total_p = numbers.money(numbers.parse_decimal(invoice.total) or Decimal("0"))
+            return {"ok": True, "idempotent_replay": True, "ledger_entry_id": prior.id, "status": invoice.status,
+                    "paid_amount": str(invoice.paid_amount),
+                    "outstanding": str(numbers.money(total_p - numbers.parse_decimal(invoice.paid_amount)))}
     if invoice.status not in PAYABLE_STATUSES:
         return {"ok": False, "error": f"Invoice {invoice.number} is {invoice.status}; approve it before recording a payment."}
     total = numbers.money(numbers.parse_decimal(invoice.total) or Decimal("0"))
