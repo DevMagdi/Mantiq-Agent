@@ -219,25 +219,32 @@ async def savings_by_buyer(session: AsyncSession, tenant: Tenant) -> list[dict]:
 async def report_excel(session: AsyncSession, tenant: Tenant) -> bytes:
     import openpyxl
 
+    from app.services import documents
+
     workbook = openpyxl.Workbook()
     sheet = workbook.active
-    sheet.title = "Savings"
+    sheet.title = documents.label("savings", tenant)[:28]
+    documents.prepare_sheet(sheet, tenant, widths=[38, 22])
     summary = await kpis(session, tenant)
-    sheet.append(["Metric", "Value"])
+    sheet.append([documents.label("metric", tenant), documents.label("value", tenant)])
     for key, value in summary.items():
         sheet.append([key, str(value)])
     spend = await spend_breakdown(session, tenant)
-    for name, rows in [("Spend by category", spend["by_category"]), ("Spend by supplier", spend["by_supplier"]),
-                       ("Spend by plant", spend["by_plant"])]:
-        ws = workbook.create_sheet(name[:28])
-        ws.append([name, "Amount"])
+    for name, rows in [("spend_by_category", spend["by_category"]),
+                       ("spend_by_supplier", spend["by_supplier"]),
+                       ("spend_by_plant", spend["by_plant"])]:
+        ws = workbook.create_sheet(documents.label(name, tenant)[:28])
+        documents.prepare_sheet(ws, tenant, widths=[38, 22])
+        ws.append([documents.label(name, tenant), documents.label("amount", tenant)])
         for row in rows:
-            ws.append([row["label"], row["value"]])
+            ws.append([row["label"], documents.money(row["value"], tenant)])
     trends = await price_trends(session, tenant.id)
-    ws = workbook.create_sheet("Price trends")
-    ws.append(["Period", "Average unit price", "Samples"])
+    ws = workbook.create_sheet(documents.label("price_trends", tenant)[:28])
+    documents.prepare_sheet(ws, tenant, widths=[22, 22, 14])
+    ws.append([documents.label("period", tenant), documents.label("average_unit_price", tenant),
+               documents.label("samples", tenant)])
     for row in trends:
-        ws.append([row["period"], row["avg_price"], row["samples"]])
+        ws.append([row["period"], documents.money(row["avg_price"], tenant), row["samples"]])
     buffer = __import__("io").BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()

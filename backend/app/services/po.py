@@ -346,17 +346,37 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
     return buffer.getvalue()
 
 
-def po_excel(po: PurchaseOrder) -> bytes:
+def po_excel(po: PurchaseOrder, tenant: Tenant | None = None) -> bytes:
+    """The order as a spreadsheet, in the tenant's language, right-to-left when that language is Arabic.
+
+    Headers, the total and the number format come from `app.services.documents`, so the sheet reads
+    the same way as the PDF and the screen. English is not lost: an English tenant gets English
+    headers and a left-to-right sheet.
+    """
     import openpyxl
+
+    from app.services import documents
 
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     sheet.title = po.code
-    sheet.append([f"Purchase Order {po.code}", "", "", "", ""])
-    sheet.append(["Description", "Quantity", "UOM", "Unit price", "Line total"])
+    documents.prepare_sheet(sheet, tenant, widths=[46, 12, 10, 16, 16])
+    heading = documents.title("purchase_order", tenant, po.code) if tenant else f"Purchase Order {po.code}"
+    sheet.append([heading, "", "", "", ""])
+    if tenant is not None:
+        sheet.append([documents.label("supplier", tenant), po.supplier_id, "", "", ""])
+        sheet.append([documents.label("date", tenant), documents.date(po.issued_at, tenant), "", "", ""])
+    sheet.append([documents.label("description", tenant), documents.label("quantity", tenant),
+                  documents.label("uom", tenant), documents.label("unit_price", tenant),
+                  documents.label("line_total", tenant)])
     for line in po.lines:
-        sheet.append([line["description"], line["quantity"], line["uom"], line["unit_price"], line["line_total"]])
-    sheet.append(["Total", "", "", "", str(po.amount)])
+        sheet.append([line["description"], line["quantity"], line["uom"],
+                      documents.money(line["unit_price"], tenant, po.currency) if tenant
+                      else line["unit_price"],
+                      documents.money(line["line_total"], tenant, po.currency) if tenant
+                      else line["line_total"]])
+    sheet.append([documents.label("total", tenant), "", "", "",
+                  documents.money(po.amount, tenant, po.currency) if tenant else str(po.amount)])
     buffer = io.BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()

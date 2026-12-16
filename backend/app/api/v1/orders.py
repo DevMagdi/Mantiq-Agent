@@ -438,7 +438,7 @@ async def po_pdf_endpoint(po_id: str, ctx: Context = Depends(require("po:export"
 @router.get("/purchase-orders/{po_id}/excel", summary="Download the PO as Excel")
 async def po_excel_endpoint(po_id: str, ctx: Context = Depends(require("po:export"))):
     po = await _tenant_po(ctx, po_id)
-    return Response(content=po_excel(po), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    return Response(content=po_excel(po, ctx.tenant), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{po.code}.xlsx"'})
 
 

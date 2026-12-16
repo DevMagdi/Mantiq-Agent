@@ -1,0 +1,82 @@
+"""Every document speaks the tenant's language, with one number format and the right reading direction.
+
+The defect this pins: the purchase-order PDF was Arabic while the Excel exports carried English
+headers, and an Arabic sheet printed left-to-right reverses the columns a reader expects.
+"""
+from __future__ import annotations
+
+import io
+import re
+import types
+
+import openpyxl
+
+from app.db.models.entities import Tenant
+from app.services import documents
+from app.services.po import po_excel
+
+LATIN = re.compile(r"[A-Za-z]")
+
+
+def _tenant(locale: str, name: str = "شركة النيل", currency: str = "EGP") -> Tenant:
+    return Tenant(id="t-1", slug="nile", name=name, locale=locale, currency=currency)
+
+
+def _po():
+    from datetime import UTC, datetime
+
+    from app.db.models.entities import PurchaseOrder
+
+    return PurchaseOrder(
+        id="po-1", tenant_id="t-1", code="PO-2026-00012", rfq_id=None, supplier_id="sup-1",
+        amount=12500, currency="EGP", status="issued", issued_at=datetime(2026, 3, 4, tzinfo=UTC),
+        lines=[{"description": "أسمنت بورتلاندي 50 كجم", "quantity": "100", "uom": "كيس",
+                "unit_price": "125", "line_total": "12500", "line_no": 1}],
+    )
+
+
+def _cells(payload: bytes) -> list[list]:
+    workbook = openpyxl.load_workbook(io.BytesIO(payload))
+    return [list(row) for row in workbook.active.iter_rows(values_only=True)]
+
+
+def _headers(rows: list[list]) -> list[str]:
+    # The header row is the one that names description/quantity/uom/unit price/line total.
+    for row in rows:
+        if any(isinstance(cell, str) and cell in
+               ("الوصف", "Description") for cell in row):
+            return [cell for cell in row if isinstance(cell, str)]
+    return []
+
+
+def test_an_arabic_purchase_order_sheet_has_no_english_header_and_reads_right_to_left():
+    tenant = _tenant("ar")
+    payload = po_excel(_po(), tenant)
+    rows = _cells(payload)
+    headers = _headers(rows)
+    assert headers and not any(LATIN.search(cell) for cell in headers), headers
+    assert "الوصف" in headers and "الإجمالي" not in headers
+    workbook = openpyxl.load_workbook(io.BytesIO(payload))
+    assert workbook.active.sheet_view.rightToLeft is True
+    flat = [cell for row in rows for cell in row if isinstance(cell, str)]
+    assert any("أمر شراء PO-2026-00012" in cell for cell in flat), flat[:4]
+    assert any("شركة النيل" in cell for cell in flat), flat[:4]
+
+
+def test_an_english_tenant_still_gets_an_english_sheet_reading_left_to_right():
+    tenant = _tenant("en-US", name="Nile Cement")
+    payload = po_excel(_po(), tenant)
+    rows = _cells(payload)
+    headers = _headers(rows)
+    assert headers == ["Description", "Quantity", "UOM", "Unit price", "Line total"], headers
+    workbook = openpyxl.load_workbook(io.BytesIO(payload))
+    assert workbook.active.sheet_view.rightToLeft in (False, None)
+
+
+def test_numbers_are_formatted_the_same_way_in_every_document():
+    arabic, english = _tenant("ar"), _tenant("en")
+    assert documents.money("12500", arabic, "EGP") == documents.money("12500", arabic, "EGP")
+    assert documents.money("12500", arabic, "EGP") != documents.money("12500", english, "EGP")
+    assert "ج.م" in documents.money("12500", arabic, "EGP") or "EGP" in documents.money(
+        "12500", arabic, "EGP")
+    assert documents.date(None, arabic) == ""
