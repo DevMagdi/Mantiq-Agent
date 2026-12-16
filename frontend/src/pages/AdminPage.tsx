@@ -39,11 +39,25 @@ export default function AdminPage() {
   const { can } = useAuth();
   const [tab, setTab] = useState("users");
 
+  /*
+   * The email tab is a capability, not a fixture: the sender API is not in every build yet, so the
+   * screen asks the service whether it answers before offering the tab. A 404 (or any refusal) keeps
+   * the tab off the screen entirely — an administrator never clicks into a panel that cannot load —
+   * and the tab appears by itself the moment the endpoint ships.
+   */
+  const emailConfig = useQuery({
+    queryKey: ["admin-email-config"],
+    queryFn: () => api.get<EmailConfig>("/api/v1/admin/email-config"),
+    retry: false,
+    staleTime: 5 * 60_000,
+  });
+  const emailAvailable = emailConfig.isSuccess;
+
   const tabs = [
     { value: "users", label: t("admin.tabs.users") },
     { value: "roles", label: t("admin.tabs.roles") },
     { value: "limits", label: t("admin.tabs.limits") },
-    { value: "email", label: t("admin.tabs.email") },
+    ...(emailAvailable ? [{ value: "email", label: t("admin.tabs.email") }] : []),
   ];
 
   return (
@@ -60,9 +74,11 @@ export default function AdminPage() {
         <TabPanel value="limits">
           {can(PERM.adminLimits) ? <LimitsPanel lang={lang} /> : <EmptyState title={t("admin.forbidden")} />}
         </TabPanel>
-        <TabPanel value="email">
-          {can(PERM.settingsRead) ? <EmailPanel /> : <EmptyState title={t("admin.forbidden")} />}
-        </TabPanel>
+        {emailAvailable ? (
+          <TabPanel value="email">
+            {can(PERM.settingsRead) ? <EmailPanel /> : <EmptyState title={t("admin.forbidden")} />}
+          </TabPanel>
+        ) : null}
       </Tabs>
     </div>
   );
