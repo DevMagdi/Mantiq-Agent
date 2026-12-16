@@ -5,36 +5,17 @@ proven at the provider boundary (the AUTH command it emits) because there is no 
 """
 from __future__ import annotations
 
-import asyncore
-import smtpd
-import threading
-
 import pytest
+from smtp_sink import SmtpSink
 
 from app.services import email_provider
 from app.services.email_provider import EmailCredential, EmailError, NotConfigured, SenderConfig
 
 
-class _Sink(smtpd.SMTPServer):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.messages: list[bytes] = []
-
-    def process_message(self, peer, mailfrom, rcpttos, data, **kwargs):  # noqa: ANN001
-        self.messages.append(data)
-        return None
-
-
 @pytest.fixture()
 def smtp_sink():
-    sink = _Sink(("127.0.0.1", 0), None)
-    host, port = sink.socket.getsockname()[:2]
-    thread = threading.Thread(target=asyncore.loop, kwargs={"timeout": 0.2}, daemon=True)
-    thread.start()
-    try:
-        yield sink, host, port
-    finally:
-        sink.close()
+    with SmtpSink() as server:
+        yield server, server.host, server.port
 
 
 def _sender(host: str, port: int) -> SenderConfig:

@@ -1,15 +1,12 @@
 """The outbox consumer: a queued notification leaves the process, and a failure is retried, not lost."""
 from __future__ import annotations
 
-import asyncore
-import smtpd
-import threading
-import uuid
 import email
 from datetime import UTC, datetime
 from email.header import decode_header
 
 import pytest
+from smtp_sink import SmtpSink
 from sqlalchemy import select
 
 from app.db.models.entities import OutboxEvent, Tenant, User
@@ -17,25 +14,10 @@ from app.db.session import SessionLocal
 from app.services import email_config, email_provider, outbox_dispatch
 
 
-class _Sink(smtpd.SMTPServer):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.messages: list[bytes] = []
-
-    def process_message(self, peer, mailfrom, rcpttos, data, **kwargs):  # noqa: ANN001
-        self.messages.append(data)
-        return None
-
-
 @pytest.fixture()
 def sink():
-    server = _Sink(("127.0.0.1", 0), None)
-    host, port = server.socket.getsockname()[:2]
-    threading.Thread(target=asyncore.loop, kwargs={"timeout": 0.2}, daemon=True).start()
-    try:
-        yield server, host, port
-    finally:
-        server.close()
+    with SmtpSink() as server:
+        yield server, server.host, server.port
 
 
 async def _tenant(session, host: str | None = None, port: int = 25):
