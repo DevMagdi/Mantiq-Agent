@@ -24,14 +24,14 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
 from app.api.deps import Context, require
 from app.core.audit import audit
 from app.core.config import settings
-from app.core.errors import Conflict, NotFound, ValidationFailed
+from app.core.errors import NotFound, ValidationFailed
 from app.db.models.entities import (
     Budget,
     BudgetLedgerEntry,
