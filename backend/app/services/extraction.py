@@ -172,30 +172,36 @@ def code_extract(text: str, default_currency: str = "EGP") -> dict:
         add("currency", currency, currency, 0.95)
 
     per_unit = r"(?:/\s*(?:ton|tonne|kg|lb|pcs|pc|piece|unit|m|meter|l|liter|drum|roll|bag)|per\s+(?:ton|tonne|kg|pcs|unit|piece)|للطن|للوحدة|للقطعة|للكيلو|للمتر|للتر)"
+    # One number token, in every shape a supplier writes it: "20,500", "20.4k", "٢١٬٥٠٠", "1.5m".
+    # The multiplier must be attached to the digits and not followed by a letter, so "16mm" and
+    # "20.4 metric tons" are not read as millions. `parse_amount_token` is the same parser the
+    # extraction guard uses, so the authoritative path and the containment rule cannot disagree.
+    token = r"([\d][\d,\.]*(?:[kKmM](?![0-9A-Za-z\u0600-\u06FF]))?)"
     patterns = [
-        rf"([\d][\d,\.]*)\s*(?:EGP|USD|SAR|AED|KWD|QAR|EUR|جنيه|ريال|درهم|دولار|يورو)\s*{per_unit}?",
-        rf"(?:EGP|USD|SAR|AED|KWD|QAR|EUR)\s*([\d][\d,\.]*)\s*{per_unit}?",
-        r"(?:unit\s*price|price|سعر(?:\s*الوحدة|\s*الطن|\s*القطعة)?)\s*[:=]?\s*([\d][\d,\.]*)",
+        rf"{token}\s*(?:EGP|USD|SAR|AED|KWD|QAR|EUR|جنيه|ريال|درهم|دولار|يورو)\s*{per_unit}?",
+        rf"(?:EGP|USD|SAR|AED|KWD|QAR|EUR)\s*{token}\s*{per_unit}?",
+        rf"{token}\s*{per_unit}\s*(?:EGP|USD|SAR|AED|KWD|QAR|EUR)",
+        rf"(?:unit\s*price|price|سعر(?:\s*الوحدة|\s*الطن|\s*القطعة)?)\s*[:=]?\s*{token}",
     ]
     for pattern in patterns:
         match = re.search(pattern, haystack, re.IGNORECASE)
         if match:
-            value = numbers.parse_decimal(match.group(1))
+            value = numbers.parse_amount_token(match.group(1))
             if value and value > 0:
                 add("unit_price", value, match.group(0), 0.95)
                 break
 
-    qty = re.search(r"(?:quantity|qty|الكمية)\s*[:=]?\s*([\d][\d,\.]*)\s*([A-Za-z\u0600-\u06FF]+)?",
+    qty = re.search(rf"(?:quantity|qty|الكمية)\s*[:=]?\s*{token}\s*([A-Za-z\u0600-\u06FF]+)?",
                     haystack, re.IGNORECASE)
     if qty:
-        add("quantity", numbers.parse_decimal(qty.group(1)), qty.group(0), 0.92)
+        add("quantity", numbers.parse_amount_token(qty.group(1)), qty.group(0), 0.92)
         if qty.group(2):
             add("uom", numbers.normalize_uom(qty.group(2)), qty.group(0), 0.85)
 
-    moq = re.search(r"(?:moq|minimum(?:\s*order)?(?:\s*qty)?|أقل\s*كمية)\s*[:=]?\s*([\d][\d,\.]*)",
+    moq = re.search(rf"(?:moq|minimum(?:\s*order)?(?:\s*qty)?|أقل\s*كمية)\s*[:=]?\s*{token}",
                     haystack, re.IGNORECASE)
     if moq:
-        add("moq", numbers.parse_decimal(moq.group(1)), moq.group(0), 0.88)
+        add("moq", numbers.parse_amount_token(moq.group(1)), moq.group(0), 0.88)
 
     lead = re.search(r"(?:lead\s*time|delivery|delivered|التسليم|مدة\s*التوريد)[^0-9]{0,20}([\d][\d,\.]*)\s*"
                      r"(day|days|week|weeks|أيام|يوم|أسبوع|اسبوع)", haystack, re.IGNORECASE)
@@ -512,13 +518,21 @@ async def extract_offer(
         ))
 
     # What the model claimed but the text does not support stays visible as evidence, at zero
-    # confidence and under a name no downstream step reads as a value.
+    # confidence and under a name no downstream step reads as a value. The field itself is left
+    # empty and editable, so the buyer can type the real number and verify it (which is what
+    # creates the offer: see `verify_field`).
     for item in rejected:
-        label_en = FIELD_LABELS.get(item["name"], (item["name"],))[0]
+        label_en, label_ar = FIELD_LABELS.get(item["name"], (item["name"], item["name"]))
+        session.add(ExtractedField(
+            tenant_id=tenant.id, extraction_id=extraction.id, field_name=item["name"],
+            label=label_en, value="", confidence=Decimal("0"), is_low_confidence=True,
+            source_span="",
+        ))
         session.add(ExtractedField(
             tenant_id=tenant.id, extraction_id=extraction.id,
             field_name=f"rejected_{item['name']}",
             label=f"Rejected {label_en.lower()} (not in the supplier text)",
+            # the placeholder above carries the empty field; this row is the evidence only
             value=str(item.get("value", ""))[:400],
             value_numeric=numbers.parse_decimal(item.get("value")),
             currency=merged.get("currency", {}).get("value"),
@@ -798,24 +812,68 @@ async def match_supplier(session: AsyncSession, tenant: Tenant, sender: str) -> 
 
 
 async def verify_field(session: AsyncSession, tenant: Tenant, field: ExtractedField, *,
-                       value: str | None, user_id: str) -> ExtractedField:
+                       value: str | None, user_id: str) -> tuple[ExtractedField, Offer | None]:
+    """Record a human correction; create the offer when the human supplies the missing price.
+
+    A reply with no usable price produces an extraction and no offer (the containment rules above).
+    The human's verification is what closes that loop: correcting the price is an explicit action,
+    it builds the offer from the extraction's fields, and the caller records it in the audit trail.
+    """
     if value is not None:
         field.value = value[:400]
-        field.value_numeric = numbers.parse_decimal(value)
+        field.value_numeric = numbers.parse_amount_token(value)
     field.verified_by = user_id
     field.verified_at = datetime.now(UTC)
     field.is_low_confidence = False
     field.confidence = Decimal("1.0")
-    if field.value_numeric is not None and field.field_name in {"unit_price", "quantity", "lead_time_days"}:
+    created: Offer | None = None
+    if field.value_numeric is not None:
         extraction = (await session.execute(
             select(ExtractionResult).where(ExtractionResult.id == field.extraction_id)
         )).scalar_one_or_none()
         if extraction and extraction.offer_id:
-            offer = (await session.execute(select(Offer).where(Offer.id == extraction.offer_id))).scalar_one_or_none()
-            if offer:
-                await _recalculate_offer(session, tenant, offer, field.field_name, field.value_numeric)
+            if field.field_name in {"unit_price", "quantity", "lead_time_days"}:
+                offer = (await session.execute(
+                    select(Offer).where(Offer.id == extraction.offer_id))).scalar_one_or_none()
+                if offer:
+                    await _recalculate_offer(session, tenant, offer, field.field_name, field.value_numeric)
+        elif extraction and field.field_name == "unit_price" and field.value_numeric > 0:
+            created = await _offer_from_verified_fields(session, tenant, extraction)
     await session.flush()
-    return field
+    return field, created
+
+
+async def _offer_from_verified_fields(session: AsyncSession, tenant: Tenant,
+                                      extraction: ExtractionResult) -> Offer | None:
+    """Build the offer a human just made possible by supplying the missing price."""
+    rows = list((await session.execute(
+        select(ExtractedField).where(ExtractedField.extraction_id == extraction.id)
+    )).scalars().all())
+    fields: dict[str, dict] = {}
+    for row in rows:
+        if row.field_name.startswith(("rejected_", "offer_")) or row.field_name == "currency_candidates":
+            continue
+        if row.value in (None, ""):
+            continue
+        fields[row.field_name] = {"value": row.value, "label": row.label,
+                                  "confidence": float(row.confidence or 0),
+                                  "source_span": row.source_span or ""}
+    rfq = (await session.execute(select(RFQ).where(RFQ.id == extraction.rfq_id))).scalar_one_or_none()
+    supplier = (await session.execute(
+        select(Supplier).where(Supplier.id == extraction.supplier_id))).scalar_one_or_none()
+    if not rfq or not supplier:
+        return None
+    rfq_lines = list((await session.execute(
+        select(RFQLine).where(RFQLine.rfq_id == rfq.id).order_by(RFQLine.line_no)
+    )).scalars().all())
+    offer = await _build_offer(session, tenant, rfq=rfq, supplier=supplier, fields=fields,
+                               rfq_lines=rfq_lines, extraction=extraction, llm_lines=[],
+                               payload=ExtractionPayload(text=extraction.raw_text or ""))
+    if offer:
+        extraction.offer_id = offer.id
+        offer.notes = (f"{offer.notes or ''} | price supplied by human verification "
+                       f"({extraction.id})")[:2000]
+    return offer
 
 
 async def _recalculate_offer(session: AsyncSession, tenant: Tenant, offer: Offer, field_name: str,

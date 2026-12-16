@@ -192,8 +192,8 @@ async def test_invented_price_never_becomes_an_offer(client, buyer, requester, m
     assert row.status == "needs_review"
 
     fields = {field.field_name: field for field in await _fields(row.id)}
-    assert "unit_price" not in fields, "the invented price must not survive as a usable field"
-    assert "quantity" not in fields
+    assert fields["unit_price"].value == "", "the invented price must not survive as a usable value"
+    assert fields["quantity"].value == ""
     rejected = fields["rejected_unit_price"]
     assert rejected.is_low_confidence is True
     assert Decimal(rejected.value) == Decimal("10.50"), "the human still sees what the model claimed"
@@ -213,8 +213,8 @@ async def test_invented_quantity_is_dropped_while_a_grounded_price_survives(clie
     assert "INVENTED_PRICE" not in row.issues
     assert row.needs_review is True
     fields = {field.field_name: field for field in await _fields(row.id)}
-    assert "quantity" not in fields
-    assert "unit_price" in fields
+    assert fields["quantity"].value == ""
+    assert fields["unit_price"].value == "20500"
     assert result["offers"], "a grounded price still produces an offer"
 
 
@@ -282,3 +282,37 @@ async def test_a_clean_grounded_reply_is_not_flagged(client, buyer, requester, m
     offer = (await _offers_for(rfq_id))[0]
     assert offer.currency == "EGP"
     assert offer.subtotal >= 20500  # unit price carried through at the requested quantity
+
+
+async def test_a_human_supplied_price_creates_the_offer_and_is_audited(client, buyer, requester, admin,
+                                                                      model_says):
+    """The drawer says "fix this"; the human's correction must be able to finish the job."""
+    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    model_says({"unit_price": {"value": "10.50", "confidence": 0.9},
+                "currency": {"value": "EGP", "confidence": 0.9},
+                "lead_time_days": {"value": "30", "confidence": 0.9}})
+    result = await _ingest(rfq_id, supplier_id, SIGNATURE_ONLY, "llm-safety-human-fix")
+    extraction_id = result["extractions"][0]
+    assert result["offers"] == []
+
+    fields = {field.field_name: field for field in await _fields(extraction_id)}
+    price_field = fields["unit_price"]
+    assert price_field.value == ""
+
+    corrected = await client.post(
+        f"/api/v1/extractions/{extraction_id}/fields/{price_field.id}/verify",
+        headers=buyer["headers"], json={"value": "21,500"},
+    )
+    assert corrected.status_code == 200
+    offer_id = corrected.json()["offer_id"]
+    assert offer_id, "verifying the missing price must create the offer"
+
+    offers = await _offers_for(rfq_id)
+    assert len(offers) == 1
+    assert offers[0].id == offer_id
+    assert offers[0].currency == "EGP"
+    assert offers[0].subtotal > 0
+
+    audit = (await client.get("/api/v1/audit", headers=admin["headers"],
+                              params={"action": "extraction.offer_created_by_human", "limit": 5})).json()
+    assert any(item.get("entity_id") == offer_id for item in audit["items"]), audit

@@ -92,3 +92,30 @@ def test_money_and_display_formatting() -> None:
     assert numbers.money(Decimal("10.005")) == Decimal("10.0050")
     assert numbers.fmt_amount(Decimal("1234567.5"), "EGP", "en") == "EGP 1,234,567.50"
     assert numbers.fmt_amount(Decimal("1234567.5"), "KWD", "ar") == "1,234,567.500 KWD"
+
+
+def test_parse_amount_token_handles_multipliers_and_separators():
+    """The authoritative parser must read numbers the way suppliers write them (no 1000x error)."""
+    from decimal import Decimal
+
+    from app.services.numbers import parse_amount_token
+
+    assert parse_amount_token("20.4k") == Decimal("20400")
+    assert parse_amount_token("20.4K") == Decimal("20400")
+    assert parse_amount_token("1.5m") == Decimal("1500000")
+    assert parse_amount_token("20,500") == Decimal("20500")
+    assert parse_amount_token("21.500,50") == Decimal("21500.50")
+    assert parse_amount_token("٢١٬٥٠٠") == Decimal("21500")
+    # A unit word is not a multiplier, and "16mm" is a diameter.
+    assert parse_amount_token("20.4 metric tons") == Decimal("20.4")
+    assert parse_amount_token("16mm") == Decimal("16")
+
+
+def test_code_extract_reads_a_k_suffixed_price():
+    from decimal import Decimal
+
+    from app.services.extraction import code_extract
+
+    fields = code_extract("rebar 16mm @ 20.4k/ton EGP ex-works, delivery 3 weeks")
+    assert Decimal(fields["unit_price"]["value"]) == Decimal("20400")
+    assert fields["unit_price"]["source_span"].startswith("20.4k")

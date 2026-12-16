@@ -125,6 +125,31 @@ def parse_decimal(value: object) -> Decimal | None:
         return None
 
 
+_AMOUNT_SUFFIX = re.compile(r"(\d[\d., ]*)\s*([kKmM])")
+
+
+def parse_amount_token(value: object) -> Decimal | None:
+    """Parse one number token, including a k/m multiplier ("20.4k" = 20400, "1.5m" = 1500000).
+
+    Suppliers write prices the way humans write them: "20.4k/ton", "٢١٬٥٠٠", "21.500,50". The
+    multiplier is only read when it is attached to the digits, so "20.4 metric tons" stays 20.4 and
+    "16mm" stays 16. Separators are handled by `parse_decimal`.
+    """
+    if value is None:
+        return None
+    raw = normalize_digits(str(value)).replace("\u00a0", " ").strip().rstrip(".,")
+    match = _AMOUNT_SUFFIX.fullmatch(raw)
+    if match:
+        base = parse_decimal(match.group(1))
+        if base is None:
+            return None
+        scale = Decimal(1000) if match.group(2).lower() == "k" else Decimal(1_000_000)
+        scaled = base * scale
+        whole = scaled.to_integral_value()
+        return whole if scaled == whole else scaled
+    return parse_decimal(raw)
+
+
 def plain(value: Decimal | int | float | str | None) -> str:
     """Serialise a decimal without exponent notation, for JSON payloads that humans read."""
     num = parse_decimal(value)

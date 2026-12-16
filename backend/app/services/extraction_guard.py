@@ -12,13 +12,15 @@ rules are unit-testable and the same code runs in the pipeline and in the tests.
 from __future__ import annotations
 
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from app.services import numbers
 
 # --- number grounding ---------------------------------------------------------------------
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
-_THOUSAND_SUFFIX = re.compile(r"(\d+(?:[.,]\d+)?)\s*([kKmM])(?![0-9A-Za-z\u0600-\u06FF])")
+#: One number token, in every shape a supplier writes it. The multiplier is part of the token so a
+#: span covers "20.4k" as a whole, and `numbers.parse_amount_token` is the single parser behind both
+#: the authoritative code path and this guard.
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*(?:[kKmM](?![0-9A-Za-z\u0600-\u06FF]))?")
 
 #: A price has to be recognisable as money: a currency, a price word, or a per-unit phrase.
 PRICE_CONTEXT = re.compile(
@@ -44,10 +46,7 @@ def _normalized(text: str) -> str:
 
 
 def _to_decimal(raw: str) -> Decimal | None:
-    try:
-        return Decimal(raw)
-    except (InvalidOperation, ValueError):
-        return None
+    return numbers.parse_amount_token(raw)
 
 
 def _numbers_with_spans(text: str) -> list[tuple[Decimal, int, int]]:
@@ -56,20 +55,9 @@ def _numbers_with_spans(text: str) -> list[tuple[Decimal, int, int]]:
         token = match.group(0).strip(".,")
         if not token:
             continue
-        candidates = {token, token.replace(",", "")}
-        if "," in token and "." not in token:
-            head, _, tail = token.rpartition(",")
-            if len(tail) <= 2:  # "20,4" is a decimal comma in some locales
-                candidates.add(f"{head.replace(',', '')}.{tail}")
-        for candidate in candidates:
-            value = _to_decimal(candidate)
-            if value is not None:
-                found.append((value, match.start(), match.end()))
-    for match in _THOUSAND_SUFFIX.finditer(text):
-        value = _to_decimal(match.group(1).replace(",", ""))
+        value = _to_decimal(token)
         if value is not None:
-            scale = 1000 if match.group(2).lower() == "k" else 1_000_000
-            found.append((value * scale, match.start(), match.end()))
+            found.append((value, match.start(), match.end()))
     return found
 
 
