@@ -33,18 +33,54 @@ MAX_FAILED_LOGINS = 5
 LOCKOUT_MINUTES = 15
 
 
-async def find_user(session: AsyncSession, email: str, tenant_slug: str | None = None) -> tuple[User, Tenant] | None:
-    query = select(User).where(User.email == email.lower().strip())
+async def _lookup_ids(session: AsyncSession, email: str,
+                      tenant_slug: str | None) -> tuple[str, str] | None:
+    """Resolve (user_id, tenant_id) by email. Runs on whichever session it is given."""
     if tenant_slug:
-        tenant = (await session.execute(select(Tenant).where(Tenant.slug == tenant_slug))).scalar_one_or_none()
-        if not tenant:
+        row = (await session.execute(
+            select(User.id, User.tenant_id).join(Tenant, Tenant.id == User.tenant_id)
+            .where(User.email == email.lower().strip(), Tenant.slug == tenant_slug)
+        )).first()
+    else:
+        row = (await session.execute(
+            select(User.id, User.tenant_id).where(User.email == email.lower().strip())
+        )).first()
+    return (row[0], row[1]) if row else None
+
+
+async def find_user(session: AsyncSession, email: str, tenant_slug: str | None = None) -> tuple[User, Tenant] | None:
+    """Find the user and tenant for a sign-in.
+
+    Sign-in happens *before* a tenant is known, which is exactly the case row-level security cannot
+    answer: `app_user` is invisible without `app.tenant_id`, so a least-privilege application role
+    would return zero rows and every sign-in would fail. When a deployment configures
+    `AUTH_DATABASE_URL` (a role allowed to look across tenants for this one lookup), the id lookup
+    runs there; the row is then loaded on the request session with the tenant context already bound,
+    so nothing else in the request gains cross-tenant access.
+    """
+    from app.core.config import settings
+    from app.db.session import auth_session_scope
+
+    if settings.auth_database_url and session.bind is not None \
+            and session.bind.dialect.name == "postgresql":
+        async with auth_session_scope() as lookup:
+            ids = await _lookup_ids(lookup, email, tenant_slug)
+        if ids is None:
             return None
-        query = query.where(User.tenant_id == tenant.id)
-    user = (await session.execute(query)).scalars().first()
-    if not user:
+        user_id, tenant_id = ids
+        session.info["tenant_id"] = tenant_id  # bind RLS before loading the row
+        user = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+        tenant = (await session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+        return (user, tenant) if user and tenant else None
+
+    ids = await _lookup_ids(session, email, tenant_slug)
+    if ids is None:
         return None
-    tenant = (await session.execute(select(Tenant).where(Tenant.id == user.tenant_id))).scalar_one_or_none()
-    return (user, tenant) if tenant else None
+    user_id, tenant_id = ids
+    session.info["tenant_id"] = tenant_id
+    user = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    tenant = (await session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    return (user, tenant) if user and tenant else None
 
 
 async def issue_tokens(session: AsyncSession, user: User, tenant: Tenant, *, user_agent: str = "",

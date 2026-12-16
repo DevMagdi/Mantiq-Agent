@@ -95,7 +95,9 @@ async def test_a_message_above_the_walkaway_price_never_leaves_the_building():
         await session.rollback()
 
 
-async def test_a_clean_question_is_allowed_and_sent():
+async def test_a_clean_question_is_allowed_and_sent(monkeypatch):
+    # The send must not depend on the wall clock of whoever runs the suite.
+    monkeypatch.setattr("app.agents.policy_engine._outside_working_hours", lambda ctx: False)
     async with SessionLocal() as session:
         tenant = await _tenant(session)
         rfq, supplier = await _rfq_and_supplier(session, tenant)

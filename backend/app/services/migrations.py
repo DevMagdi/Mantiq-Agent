@@ -26,6 +26,9 @@ async def run_migrations(revision: str = "head") -> None:
     """Run migrations in a worker thread (Alembic is synchronous)."""
     import asyncio
 
+    if not settings.run_migrations_on_start:
+        log.info("startup migrations are disabled for this deployment")
+        return
     sqlite_fallback = settings.database_url.startswith("sqlite")
     if sqlite_fallback and settings.app_env == "test":
         return

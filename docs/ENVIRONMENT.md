@@ -11,7 +11,9 @@ deployment is incomplete), while `GET /api/v1/admin/integrations` shows the per-
 | `APP_ENV` | yes | `dev` | `dev` \| `test` \| `staging` \| `production`. Drives the provider policy below. |
 | `SECRET_KEY` | yes | — | JWT / signing secret, ≥ 32 chars. |
 | `ENCRYPTION_MASTER_KEY` | yes | — | Fernet key for supplier PII at rest. |
-| `DATABASE_URL` | yes | — | `postgresql+asyncpg://…`. SQLite is a sandbox fallback only (`ALLOW_SQLITE_FALLBACK=true`). |
+| `DATABASE_URL` | yes | — | `postgresql+asyncpg://…`. SQLite is a sandbox fallback only (`ALLOW_SQLITE_FALLBACK=true`). In a real deployment this is the least-privilege role (`procureai_login`), so row-level security applies. |
+| `AUTH_DATABASE_URL` | no | empty | Optional DSN for the sign-in lookup only. Needed when `DATABASE_URL` uses a role subject to RLS: a user must be found before a tenant is known, and `app_user` is invisible without a tenant. The compose stack points it at `procureai_auth`, whose only power is `BYPASSRLS`. Empty falls back to the main connection (dev, tests, SQLite). |
+| `RUN_MIGRATIONS_ON_START` | no | `true` | Whether the API applies `alembic upgrade head` at startup. The compose stack sets it to `false` and runs migrations as the owning role in the one-shot `migrate` service, because the application role must not have DDL rights. |
 | `PUBLIC_BASE_URL` | yes | `http://localhost:5173` | Used in e-mails, web-form links, media URLs. |
 | `REDIS_URL` | prod | empty | Celery broker/backend **and** the WebSocket live-event fan-out channel. Empty means single-replica only. |
 | `ALLOW_SQLITE_FALLBACK` | no | `false` | Permits a SQLite database outside the test environment. |
@@ -244,3 +246,16 @@ does not run it because it needs real vendor accounts.
 These are read by `deploy/docker-compose.yml`, not by the application: `POSTGRES_PASSWORD` (the
 database container's password — keep it equal to the password inside `DATABASE_URL`) and
 `OTEL_EXPORTER_OTLP_ENDPOINT` (collector address used by the sidecar configuration).
+
+## Database roles (compose)
+
+`deploy/initdb/10-app-role.sh` runs once, when the database volume is first created, and creates:
+
+| Role | Powers | Used by |
+| --- | --- | --- |
+| `POSTGRES_USER` (owner) | DDL and DML; owns the schema | the `migrate` service only |
+| `procureai_login` | member of `procureai_app`: DML only, no DDL, subject to every tenant policy | `api`, `worker`, `beat` |
+| `procureai_auth` | `BYPASSRLS`, `SELECT` on `app_user` and `tenant` | the sign-in lookup through `AUTH_DATABASE_URL` |
+
+Passwords come from `APP_DB_PASSWORD` and `AUTH_DB_PASSWORD` in the compose environment; they are
+compose variables, not application settings, which is why they are not in `.env.example`.

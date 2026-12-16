@@ -7,7 +7,12 @@ x-api-env: &api-env
   APP_ENV: ${APP_ENV:-dev}
   SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in deploy/.env}
   ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:?set ENCRYPTION_MASTER_KEY in deploy/.env}
-  DATABASE_URL: postgresql+asyncpg://procureai:${POSTGRES_PASSWORD:-change-me}@db:5432/procureai
+  # The application connects as the least-privilege role, so every tenant policy applies.
+  DATABASE_URL: postgresql+asyncpg://procureai_login:${APP_DB_PASSWORD:-app-change-me}@db:5432/procureai
+  # The sign-in lookup runs before a tenant is known; that one query uses a role with BYPASSRLS.
+  AUTH_DATABASE_URL: postgresql+asyncpg://procureai_auth:${AUTH_DB_PASSWORD:-auth-change-me}@db:5432/procureai
+  # Migrations run as the owning role in the `migrate` service, never from the API.
+  RUN_MIGRATIONS_ON_START: "false"
   REDIS_URL: redis://redis:6379/0
   PUBLIC_APP_URL: ${PUBLIC_APP_URL:-http://localhost:8080}
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
@@ -36,6 +41,7 @@ services:
       POSTGRES_DB: procureai
     volumes:
       - db-data:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U procureai -d procureai"]
       interval: 10s
@@ -65,6 +71,21 @@ services:
       - minio-data:/data
     restart: unless-stopped
 
+  migrate:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    # The only process with DDL rights: the owning role applies the schema, then exits.
+    command: ["alembic", "upgrade", "head"]
+    working_dir: /app/backend
+    environment:
+      <<: *api-env
+      DATABASE_URL: postgresql+asyncpg://procureai:${POSTGRES_PASSWORD:-change-me}@db:5432/procureai
+      RUN_MIGRATIONS_ON_START: "false"
+    depends_on:
+      db: {condition: service_healthy}
+    restart: "no"
+
   api:
     build:
       context: ..
@@ -73,6 +94,7 @@ services:
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
     ports:
       - "8000:8000"
     restart: unless-stopped
@@ -86,6 +108,7 @@ services:
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
     restart: unless-stopped
 
   beat:
@@ -96,6 +119,7 @@ services:
     environment: *api-env
     depends_on:
       redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
     restart: unless-stopped
 
   web:

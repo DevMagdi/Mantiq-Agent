@@ -157,6 +157,13 @@ async def main() -> int:
             touched = await conn.execute("UPDATE supplier SET city = city WHERE id = $1", supplier)
             check("another tenant's row cannot be updated", touched.endswith(" 0"), touched)
 
+        # The tenant table holds the wrapped per-tenant data key: a bound session sees only its own row.
+        await conn.execute("SELECT set_config('app.tenant_id', $1, false)", tenants[0])
+        seen = await conn.fetchval("SELECT count(*) FROM tenant")
+        other = await conn.fetchval("SELECT count(*) FROM tenant WHERE id::text = $1", tenants[1])
+        check("a bound session sees exactly its own tenant row", seen == 1 and other == 0,
+              f"rows visible {seen}, other tenant's row visible {other}")
+
         # ------------------------------------------------------------------ phase 2: the books
         # Every accounting table is tenant-scoped, and the three line-level tables are append-only
         # for the application role: a posted ledger can only be corrected by a reversing entry.

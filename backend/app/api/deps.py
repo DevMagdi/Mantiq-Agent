@@ -75,9 +75,18 @@ async def current_context(
     except ValueError as exc:
         raise Unauthorized("Session expired or invalid. Please sign in again.") from exc
 
+    # Bind the tenant from the signed token *before* reading any tenant-scoped row: with PostgreSQL
+    # row-level security in force, `app_user` is invisible until `app.tenant_id` is set, so reading
+    # the user first would return nothing and every request would 401.
+    token_tenant_id = payload.get("tenant_id") or ""
+    session.info["tenant_id"] = token_tenant_id
+
     user = (await session.execute(select(User).where(User.id == payload["sub"]))).scalar_one_or_none()
     if not user or not user.is_active:
         raise Unauthorized("This account is not active.")
+    if token_tenant_id and user.tenant_id != token_tenant_id:
+        # A token must never resolve to a user of another tenant.
+        raise Unauthorized("Session does not match this account.")
     tenant = (await session.execute(select(Tenant).where(Tenant.id == user.tenant_id))).scalar_one_or_none()
     if not tenant:
         raise Unauthorized("Tenant not found.")

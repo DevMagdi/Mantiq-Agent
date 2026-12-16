@@ -41,6 +41,15 @@ class Settings(BaseSettings):
     # PostgreSQL 16 is the supported database. SQLite exists only for the test suite and for
     # sandboxes without a PostgreSQL server, and must be opted into explicitly.
     database_url: str = "postgresql+asyncpg://procureai:change-me@localhost:5432/procureai"
+    #: Optional DSN for the authentication lookup only. When the application connects as a
+    #: least-privilege role (row-level security enforced), that role cannot see `app_user` before a
+    #: tenant is known, so sign-in would be impossible. A deployment sets this to a role that may
+    #: bypass RLS for exactly this lookup; empty means "use the main connection" (dev, tests, SQLite).
+    auth_database_url: str = ""
+    #: Run `alembic upgrade head` at API startup. Off when the deployment runs migrations as a
+    #: separate job with the owning role (the compose `migrate` service), because the application
+    #: role must not have DDL rights.
+    run_migrations_on_start: bool = True
     allow_sqlite_fallback: bool = False
     db_pool_size: int = 10
     db_max_overflow: int = 20
