@@ -1,4 +1,4 @@
-/* Design tokens — المشتريات الذكي / Smart Procurement, Mantiq Technologies.
+/* Design tokens — نظام المشتريات الذكي / Smart Procurement, Mantiq Technologies.
    One institutional theme only: Mantiq navy with a gold accent. There is no light theme and no
    theme switch — the application is always navy. Components must consume these variables (or the
    Tailwind aliases) and never hard-code a hex value. */

@@ -341,7 +341,7 @@ async def create_user(payload: UserIn, ctx: Context = Depends(require("admin:use
                 after={"email": user.email, "roles": user.roles}, ip=ctx.ip, request_id=ctx.request_id)
     if payload.password:
         await notify(ctx.session, tenant_id=ctx.tenant_id, user_id=user.id, kind="welcome",
-                     title="Welcome to Smart Procurement", title_ar="أهلاً بك في المشتريات الذكي",
+                     title="Welcome to Smart Procurement", title_ar="أهلاً بك في نظام المشتريات الذكي",
                      body="Please change your password on first sign-in and enable MFA.")
     await ctx.session.commit()
     return {"id": user.id, "email": user.email, "roles": user.roles, "must_change_password": True}

@@ -37,7 +37,7 @@ describe("translation catalogs", () => {
   });
 
   it("carry the settled product name in each catalogue, never the old one", () => {
-    expect(ar.app.name).toBe("المشتريات الذكي");
+    expect(ar.app.name).toBe("نظام المشتريات الذكي");
     expect(en.app.name).toBe("Smart Procurement");
     const surfaces = [ar.app.name, en.app.name, ar.app.tagline, en.app.tagline].join(" ");
     expect(surfaces).not.toMatch(/ProcureAI|Procurement Intelligence|ذكاء المشتريات|المشتريات الذكية/);
