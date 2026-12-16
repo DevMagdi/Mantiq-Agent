@@ -149,18 +149,19 @@ async def spend_breakdown(session: AsyncSession, tenant: Tenant) -> dict:
             category = categories.get(line.category_code)
             key = category.name if category else (line.category_code or "Uncategorised")
             by_category[key] = by_category.get(key, Decimal("0")) + amount / max(1, len(lines))
+    total = numbers.money(sum(by_supplier.values(), Decimal("0")))
     return {
-        "by_supplier": _top(by_supplier),
-        "by_category": _top(by_category),
-        "by_plant": _top(by_plant),
-        "total": str(numbers.money(sum(by_supplier.values(), Decimal("0")))),
+        "by_supplier": _top(by_supplier, total),
+        "by_category": _top(by_category, total),
+        "by_plant": _top(by_plant, total),
+        "total": str(total),
     }
 
 
 TOP_ROWS = 10
 
 
-def _top(buckets: dict[str, Decimal], limit: int = TOP_ROWS) -> list[dict]:
+def _top(buckets: dict[str, Decimal], total: Decimal | None = None, limit: int = TOP_ROWS) -> list[dict]:
     """The largest buckets, with the tail folded into one row.
 
     The chart shows the top ten, but the rows it shows must still add up to the total: truncating
@@ -172,6 +173,12 @@ def _top(buckets: dict[str, Decimal], limit: int = TOP_ROWS) -> list[dict]:
     rows = [{"label": k, "value": str(numbers.money(v))} for k, v in head]
     if tail:
         rows.append({"label": "Other", "value": str(numbers.money(sum((v for _, v in tail), Decimal("0"))))})
+    if total is not None and rows:
+        # Each bucket is rounded to two places on its own, so the printed rows can land a piastre away
+        # from the printed total. Put that residual on the largest row so the parts add up exactly.
+        residual = Decimal(str(total)) - sum((Decimal(row["value"]) for row in rows), Decimal("0"))
+        if residual:
+            rows[0]["value"] = str(numbers.money(Decimal(rows[0]["value"]) + residual))
     return rows
 
 
