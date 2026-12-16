@@ -12,10 +12,51 @@ import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import pytest
 from sqlalchemy import select
 
 from app.db.models.entities import Approval, Offer, RFQ, Supplier, Tenant, User
 from app.db.session import SessionLocal
+
+
+@pytest.fixture(autouse=True)
+async def _restore_approval_limits():
+    """Put the tenant's ceilings back after each test.
+
+    The suite shares one database and the other approval tests depend on the ceilings the seed
+    created. Writing a ceiling is the point of this file, so the state is restored afterwards rather
+    than left for the next test to trip over.
+    """
+    from app.db.models.entities import ApprovalLimit
+
+    async with SessionLocal() as session:
+        tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
+        snapshot = [(row.role_code, row.category_code, row.max_amount, row.currency)
+                    for row in (await session.execute(
+                        select(ApprovalLimit).where(ApprovalLimit.tenant_id == tenant.id)
+                    )).scalars().all()]
+    yield
+    async with SessionLocal() as session:
+        tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
+        for row in (await session.execute(
+                select(ApprovalLimit).where(ApprovalLimit.tenant_id == tenant.id))).scalars().all():
+            await session.delete(row)
+        await session.flush()
+        for role_code, category_code, max_amount, currency in snapshot:
+            session.add(ApprovalLimit(tenant_id=tenant.id, role_code=role_code,
+                                      category_code=category_code, max_amount=max_amount,
+                                      currency=currency))
+        # The fixture approvals are mine: leaving them behind would show up in another test's inbox.
+        for rfq in (await session.execute(
+                select(RFQ).where(RFQ.tenant_id == tenant.id, RFQ.code.like("RFQ-LIM-%")))).scalars().all():
+            for approval in (await session.execute(
+                    select(Approval).where(Approval.rfq_id == rfq.id))).scalars().all():
+                await session.delete(approval)
+            for offer in (await session.execute(
+                    select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all():
+                await session.delete(offer)
+            await session.delete(rfq)
+        await session.commit()
 
 
 async def _tenant() -> Tenant:
