@@ -134,6 +134,11 @@ async def spend_breakdown(session: AsyncSession, tenant: Tenant) -> dict:
         rfq = rfqs.get(po.rfq_id)
         pr = prs.get(rfq.pr_id) if rfq and rfq.pr_id else None
         if pr is None:
+            # No requisition behind the order (a manual or legacy PO). Its money is still real spend, so
+            # it goes in the uncategorised / unassigned buckets instead of dropping out of the breakdown
+            # and leaving the parts short of the total.
+            by_category["Uncategorised"] = by_category.get("Uncategorised", Decimal("0")) + amount
+            by_plant["Unassigned"] = by_plant.get("Unassigned", Decimal("0")) + amount
             continue
         if pr.plant_id:
             plant = plants.get(pr.plant_id)

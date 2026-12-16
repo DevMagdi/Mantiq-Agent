@@ -104,3 +104,27 @@ async def test_analytics_are_tenant_isolated(client, second_tenant, buyer):
     assert second_tenant.slug == "isolation-co"
     items = resp.json()["by_supplier"]
     assert all(row["label"] for row in items)
+
+
+async def test_an_order_with_no_requisition_still_appears_in_the_category_breakdown():
+    """The parts must add up to the whole: a purchase order with no requisition behind it used to
+    vanish from the category and plant breakdowns while its amount stayed in the total."""
+    import uuid
+
+    from app.db.models.entities import PurchaseOrder, Supplier
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        supplier = Supplier(tenant_id=tenant.id, name=f"Manual {uuid.uuid4().hex[:6]}", status="active",
+                            country="EG", city="Cairo")
+        session.add(supplier)
+        await session.flush()
+        session.add(PurchaseOrder(tenant_id=tenant.id, code=f"PO-MAN-{uuid.uuid4().hex[:6]}", rfq_id="",
+                                  supplier_id=supplier.id, amount=Decimal("4321"), currency="EGP",
+                                  status="issued", lines=[]))
+        await session.commit()
+        spend = await analytics.spend_breakdown(session, tenant)
+        by_category = sum(Decimal(row["value"]) for row in spend["by_category"])
+        by_plant = sum(Decimal(row["value"]) for row in spend["by_plant"])
+        assert by_category == Decimal(spend["total"]), (by_category, spend["total"])
+        assert by_plant == Decimal(spend["total"]), (by_plant, spend["total"])
