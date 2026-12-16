@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import io
 import re
-import types
 
 import openpyxl
 
@@ -93,7 +92,6 @@ async def test_the_usage_export_speaks_the_tenant_language(client, admin):
 
 def test_the_purchase_order_prints_the_arabic_city_and_falls_back_to_the_latin_one():
     """A supplier line must never print an empty city: Arabic when it exists, the stored one otherwise."""
-    from app.db.models.entities import PurchaseOrder
     from app.services.po import render_po_html
 
     tenant = _tenant("ar")
@@ -115,3 +113,29 @@ def test_the_purchase_order_prints_the_arabic_city_and_falls_back_to_the_latin_o
     assert "مصر" in supplier_line(arabic_html), supplier_line(arabic_html)
     assert "Cairo" in supplier_line(fallback_html), supplier_line(fallback_html)
     assert "مصر" in supplier_line(fallback_html), supplier_line(fallback_html)
+
+
+async def test_the_supplier_portal_message_is_in_the_tenant_language():
+    """The portal prints this sentence to a supplier; English prose in an Arabic product is the defect."""
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.db.models.entities import Supplier, Tenant
+    from app.db.session import SessionLocal
+    from app.services.portal import create_portal_token, portal_view
+
+    async with SessionLocal() as session:
+        tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
+        supplier = Supplier(tenant_id=tenant.id, name=f"Portal {uuid.uuid4().hex[:6]}", status="active",
+                            country="EG", city="Cairo", preferred_language="ar")
+        session.add(supplier)
+        await session.flush()
+        await create_portal_token(session, tenant, supplier.id, purpose="profile")
+        from app.db.models.entities import SupplierPortalToken
+        row = (await session.execute(select(SupplierPortalToken).where(
+            SupplierPortalToken.supplier_id == supplier.id))).scalars().first()
+        view = await portal_view(session, row.token)
+        await session.rollback()
+    message = view["message"]
+    assert not LATIN.search(message), message

@@ -79,6 +79,10 @@ LABELS: dict[str, dict[str, str]] = {
     "metric_cycle_time_days": {"ar": "زمن الدورة (أيام)", "en": "Cycle time (days)"},
     "metric_supplier_response_rate": {"ar": "نسبة استجابة الموردين", "en": "Supplier response rate"},
     "metric_avg_offers_per_rfq": {"ar": "متوسط العروض لكل طلب", "en": "Average offers per RFQ"},
+    "portal_profile_message": {
+        "ar": "راجع بيانات شركتك وأكد الفئات التي توردها. أي تعديل يعتمده المشتري قبل أن يؤثر على التوريد.",
+        "en": "Review your company profile and confirm the categories you supply. A buyer will approve any change before it affects sourcing.",
+    },
     "invoice_note": {"ar": "المبالغ كما وردت في فاتورة المورد.", "en": "Amounts as stated on the supplier's invoice."},
     "receipt_note": {"ar": "الكميات كما استلمها المخزن، والمقبول منها فقط هو ما يُحتسب.", "en": "Quantities as received by the warehouse; only the accepted quantity is counted."},
 }

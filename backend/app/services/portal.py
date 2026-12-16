@@ -25,7 +25,7 @@ from app.db.models.entities import (
     SupplierPortalToken,
     WebFormToken,
 )
-from app.services import numbers
+from app.services import documents, numbers
 from app.services.suppliers import contact_pii
 
 log = logging.getLogger(__name__)
@@ -204,8 +204,9 @@ async def portal_view(session: AsyncSession, token: str) -> dict:
         "contacts": masked,
         "requested": row.purpose,
         "expires_at": row.expires_at,
-        "message": "Review your company profile and confirm the categories you supply. "
-                   "A buyer will approve any change before it affects sourcing.",
+        # The supplier reads this sentence, so it is written in the tenant's language, not English
+        # prose in the API response.
+        "message": documents.label("portal_profile_message", tenant),
     }
 
 
