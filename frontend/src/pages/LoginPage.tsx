@@ -106,8 +106,8 @@ export default function LoginPage() {
           <p className="mb-3 inline-flex items-center gap-2 rounded-full border border-gold/40 px-3 py-1 text-2xs uppercase tracking-[0.2em] text-[color:var(--gold-300)]">
             <Sparkles className="size-3" aria-hidden /> {t("app.tagline")}
           </p>
-          <h1 className="text-3xl font-semibold leading-snug">{t("auth.title")}</h1>
-          <p className="mt-3 text-sm text-[color:var(--ink-muted)]">{t("auth.subtitle")}</p>
+          <h1 className="text-3xl font-semibold leading-snug">{t("auth.brandTitle")}</h1>
+          <p className="mt-3 text-sm text-[color:var(--ink-muted)]">{t("auth.brandSubtitle")}</p>
           <ul className="mt-8 space-y-3">
             {(t("auth.highlights", { returnObjects: true }) as unknown as string[]).map((item) => (
               <li key={item} className="flex items-start gap-2 text-sm text-white/90">

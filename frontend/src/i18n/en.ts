@@ -85,6 +85,8 @@ const en: typeof ar = {
   auth: {
     title: "Welcome back",
     subtitle: "Sign in to run requisitions, RFQs and supplier negotiations.",
+    brandTitle: "Every purchase in one place",
+    brandSubtitle: "Requisitions, supplier offers, approvals and purchase orders, with a full audit trail.",
     email: "Email",
     password: "Password",
     signIn: "Sign in",
