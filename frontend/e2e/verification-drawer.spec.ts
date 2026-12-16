@@ -6,29 +6,46 @@ import { DEMO, login, trackConsoleErrors, useLanguage } from "./support/auth";
 /**
  * The verification drawer must let a buyer finish a reply the pipeline refused to turn into an offer.
  *
- * Fixture: `backend/scripts/seed_drawer_fixture.py` replays a mixed-currency reply ("Unit price USD
- * 430 per ton (about 21,000 EGP at today's rate)") so the extraction is CURRENCY_AMBIGUOUS with no
- * offer. The buyer then sets the price AND the currency in one action, and the offer appears.
- *
- * The Arabic test runs first, while the extraction is still undecided, because this is an RTL-first
- * product and the decision UI is the screen that has to read correctly mirrored.
+ * Fixtures: `backend/scripts/seed_drawer_fixture.py` replays a mixed-currency reply ("Unit price USD
+ * 430 per ton (about 21,000 EGP at today's rate)") twice, so each test starts from an extraction
+ * that is CURRENCY_AMBIGUOUS with no offer. This is an RTL-first product, so every state of the
+ * drawer is checked in Arabic as well as English.
  */
 const seeded = JSON.parse(
   readFileSync(new URL("./.seeded-rfq.json", import.meta.url), "utf8"),
-) as { rfq_id: string; extraction_id: string };
+) as { fixtures: Array<{ rfq_id: string; extraction_id: string }> };
+const fixtures = seeded.fixtures;
+if (fixtures.length < 2) throw new Error("seed_drawer_fixture.py must write two fixtures");
+const [arabicFixture, englishFixture] = fixtures as [
+  { rfq_id: string; extraction_id: string },
+  { rfq_id: string; extraction_id: string },
+];
 
-async function openDrawer(page: import("@playwright/test").Page): Promise<void> {
-  await page.goto(`/rfqs/${seeded.rfq_id}`);
+/** No raw API code may reach a buyer: every issue renders as a sentence, in both languages. */
+const SCREAMING_SNAKE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/;
+
+async function openDrawer(page: import("@playwright/test").Page, rfqId: string): Promise<void> {
+  await page.goto(`/rfqs/${rfqId}`);
   await page.getByRole("tab", { name: /human verification|مراجعة بشرية/i }).click();
   await page.getByRole("button", { name: /confirm|تأكيد/i }).first().click();
   await expect(page.getByRole("dialog")).toBeVisible();
+}
+
+/** The app shell must not scroll sideways, in either direction. */
+async function expectNoHorizontalOverflow(page: import("@playwright/test").Page): Promise<void> {
+  const overflow = await page.evaluate(() => ({
+    scroll: document.documentElement.scrollWidth,
+    client: document.documentElement.clientWidth,
+  }));
+  expect(overflow.scroll, `horizontal overflow: ${overflow.scroll} > ${overflow.client}`)
+    .toBeLessThanOrEqual(overflow.client);
 }
 
 test("the drawer renders right-to-left in Arabic with the currency undecided", async ({ page }) => {
   const errors = trackConsoleErrors(page);
   await login(page, DEMO.buyer);
   await useLanguage(page, "ar");
-  await openDrawer(page);
+  await openDrawer(page, arabicFixture.rfq_id);
 
   await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
   const drawer = page.getByRole("dialog");
@@ -44,6 +61,11 @@ test("the drawer renders right-to-left in Arabic with the currency undecided", a
   await expect(priceRow.getByRole("button", { name: /تأكيد/ })).toBeDisabled();
   await expect(drawer).toContainText("العملات المذكورة");
 
+  // The issues read as sentences, not as API codes, and the shell does not scroll sideways.
+  await expect(drawer).not.toContainText(SCREAMING_SNAKE);
+  await expect(drawer).toContainText("أكثر من عملة في نفس الرد");
+  await expectNoHorizontalOverflow(page);
+
   await page.screenshot({ path: "/downloads/drawer-ar.png", fullPage: true });
   expect(errors, "console errors on the Arabic drawer").toEqual([]);
 });
@@ -52,10 +74,13 @@ test("the drawer sets price and currency in one action", async ({ page }) => {
   const errors = trackConsoleErrors(page);
   await login(page, DEMO.buyer);
   await useLanguage(page, "en");
-  await openDrawer(page);
+  await openDrawer(page, englishFixture.rfq_id);
 
+  const drawer = page.getByRole("dialog");
   const priceRow = page.locator("tr").filter({ has: page.getByLabel("Unit price", { exact: true }) });
   await expect(priceRow).toBeVisible();
+  await expect(drawer).not.toContainText(SCREAMING_SNAKE);
+  await expectNoHorizontalOverflow(page);
 
   // The currency choice sits on the price row: one action sets both numbers.
   const currencySelect = priceRow.getByLabel("Currency");
@@ -85,7 +110,7 @@ test("the drawer sets price and currency in one action", async ({ page }) => {
   const toast = page.locator('[role="status"] > div').first();
   await expect(toast).toBeVisible();
   const toastBox = await toast.boundingBox();
-  const drawerBox = await page.getByRole("dialog").boundingBox();
+  const drawerBox = await drawer.boundingBox();
   expect(toastBox && drawerBox).toBeTruthy();
   const overlaps = !(
     toastBox!.x + toastBox!.width <= drawerBox!.x ||
@@ -98,8 +123,28 @@ test("the drawer sets price and currency in one action", async ({ page }) => {
   // Once confirmed the currency is settled: no live select, the decision is shown as text.
   await expect(priceRow.getByLabel("Currency")).toHaveCount(0);
   await expect(priceRow).toContainText("USD");
-  await expect(page.getByRole("dialog")).not.toContainText("CURRENCY_AMBIGUOUS");
+  await expect(drawer).not.toContainText("CURRENCY_AMBIGUOUS");
+  await expect(drawer).not.toContainText(SCREAMING_SNAKE);
 
   await page.screenshot({ path: "/downloads/drawer-after.png", fullPage: true });
   expect(errors, "console errors in the drawer flow").toEqual([]);
+});
+
+test("the settled drawer reads correctly in Arabic too", async ({ page }) => {
+  const errors = trackConsoleErrors(page);
+  await login(page, DEMO.buyer);
+  await useLanguage(page, "ar");
+  // Same extraction the previous test just confirmed: price 430 USD, currency decided by a human.
+  await openDrawer(page, englishFixture.rfq_id);
+
+  const drawer = page.getByRole("dialog");
+  const priceRow = drawer.locator("tr").filter({ has: page.getByLabel("سعر الوحدة") });
+  await expect(priceRow).toBeVisible();
+  await expect(priceRow).toContainText("USD");
+  await expect(priceRow.getByLabel("العملة")).toHaveCount(0);
+  await expect(drawer).not.toContainText(SCREAMING_SNAKE);
+  await expectNoHorizontalOverflow(page);
+
+  await page.screenshot({ path: "/downloads/drawer-ar-settled.png", fullPage: true });
+  expect(errors, "console errors on the settled Arabic drawer").toEqual([]);
 });

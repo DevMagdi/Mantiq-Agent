@@ -44,50 +44,57 @@ async def main() -> None:
 
         extraction.llm_for = _fake_llm_for  # the only seam needed: replay one model answer
 
-        invite = (await session.execute(select(RFQSupplier))).scalars().first()
-        if invite is None:  # the demo tenant exists but has no RFQ yet
+        invites = list((await session.execute(select(RFQSupplier))).scalars().all())
+        if not invites:  # the demo tenant exists but has no RFQ yet
             from app.services.seed import seed_demo
 
             await seed_demo(session, tenant, demo_password="Demo!Pilot2026")
             await session.commit()
-            invite = (await session.execute(select(RFQSupplier))).scalars().first()
-        rfq = (await session.execute(select(RFQ).where(RFQ.id == invite.rfq_id))).scalar_one()
-        supplier = (await session.execute(select(Supplier).where(Supplier.id == invite.supplier_id))).scalar_one()
-        # Start from a clean slate for this RFQ so the run is repeatable: an extraction that already
-        # produced an offer would make the drawer's "create the offer" path look like a no-op.
-        from sqlalchemy import delete
+            invites = list((await session.execute(select(RFQSupplier))).scalars().all())
 
-        from app.db.models.entities import ExtractedField, ExtractionResult, Offer, OfferLine
+        fixtures = []
+        # Two fixtures: one for the Arabic screenshot of the undecided state, one that the English
+        # flow turns into an offer and then screenshots again in Arabic, settled.
+        for invite in invites[:2]:
+            rfq = (await session.execute(select(RFQ).where(RFQ.id == invite.rfq_id))).scalar_one()
+            supplier = (await session.execute(
+                select(Supplier).where(Supplier.id == invite.supplier_id))).scalar_one()
+            # Clean slate for this RFQ so the run is repeatable: an extraction that already produced
+            # an offer would make the drawer's "create the offer" path look like a no-op.
+            from sqlalchemy import delete
 
-        old_ids = [row.id for row in (await session.execute(
-            select(ExtractionResult).where(ExtractionResult.rfq_id == rfq.id))).scalars().all()]
-        old_offers = [row.id for row in (await session.execute(
-            select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all()]
-        if old_ids:
-            await session.execute(delete(ExtractedField).where(ExtractedField.extraction_id.in_(old_ids)))
-            await session.execute(delete(ExtractionResult).where(ExtractionResult.id.in_(old_ids)))
-        if old_offers:
-            await session.execute(delete(OfferLine).where(OfferLine.offer_id.in_(old_offers)))
-            await session.execute(delete(Offer).where(Offer.id.in_(old_offers)))
-        await session.commit()
+            from app.db.models.entities import ExtractedField, ExtractionResult, Offer, OfferLine
 
-        contact = await primary_contact(session, tenant, supplier.id)
-        sender = ""
-        if contact:
-            sender, _ = await contact_pii(session, tenant, contact)
+            old_ids = [row.id for row in (await session.execute(
+                select(ExtractionResult).where(ExtractionResult.rfq_id == rfq.id))).scalars().all()]
+            old_offers = [row.id for row in (await session.execute(
+                select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all()]
+            if old_ids:
+                await session.execute(delete(ExtractedField).where(ExtractedField.extraction_id.in_(old_ids)))
+                await session.execute(delete(ExtractionResult).where(ExtractionResult.id.in_(old_ids)))
+            if old_offers:
+                await session.execute(delete(OfferLine).where(OfferLine.offer_id.in_(old_offers)))
+                await session.execute(delete(Offer).where(Offer.id.in_(old_offers)))
+            await session.commit()
 
-        result = await extraction.ingest_inbound(session, tenant, InboundMessage(
-            channel="email", external_id=f"e2e-seed-{uuid.uuid4().hex[:8]}", sender=sender,
-            subject=f"Re: {rfq.code}", body=MIXED_CURRENCY, attachments=[], in_reply_to="",
-            received_at="",
-        ))
-        await session.commit()
-        out = {"rfq_id": rfq.id, "rfq_code": rfq.code, "supplier_id": supplier.id,
-               "extraction_id": result["extractions"][0], "offers": result["offers"]}
+            contact = await primary_contact(session, tenant, supplier.id)
+            sender = ""
+            if contact:
+                sender, _ = await contact_pii(session, tenant, contact)
+            result = await extraction.ingest_inbound(session, tenant, InboundMessage(
+                channel="email", external_id=f"e2e-seed-{uuid.uuid4().hex[:8]}", sender=sender,
+                subject=f"Re: {rfq.code}", body=MIXED_CURRENCY, attachments=[], in_reply_to="",
+                received_at="",
+            ))
+            await session.commit()
+            fixtures.append({"rfq_id": rfq.id, "rfq_code": rfq.code, "supplier_id": supplier.id,
+                             "extraction_id": result["extractions"][0], "offers": result["offers"]})
+
+        out = {"fixtures": fixtures}
         path = os.environ.get("SEED_OUT", "/tmp/mantiq/frontend/e2e/.seeded-rfq.json")
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(out, handle, ensure_ascii=False)
-        print(json.dumps(out))
+        print(json.dumps(out, ensure_ascii=False))
 
 
 asyncio.run(main())

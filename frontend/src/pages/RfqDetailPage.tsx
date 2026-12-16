@@ -865,7 +865,7 @@ function VerificationDrawer({ extraction, onClose, onSaved }: { extraction: Extr
           {detail.data.issues.length > 0 ? (
             <ul className="rounded-md border border-[color:var(--warn)]/40 bg-[color:var(--warn)]/10 p-2 text-2xs text-[color:var(--warn-ink)]">
               {detail.data.issues.map((issue) => (
-                <li key={issue}>{issue}</li>
+                <li key={issue}>{t(`issues.${issue}`, { defaultValue: issue })}</li>
               ))}
             </ul>
           ) : null}
