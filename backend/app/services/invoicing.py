@@ -657,3 +657,68 @@ async def void_invoice(session: AsyncSession, tenant: Tenant, invoice: SupplierI
                 after={"number": invoice.number, "total": str(invoice.total), "reason": reason[:300],
                        "budget_reversal": reversed_})
     return {"ok": True, "status": invoice.status, "reversed": reversed_}
+
+
+async def issue_credit_note(session: AsyncSession, tenant: Tenant, invoice: SupplierInvoice, *,
+                            number: str, amount, reason: str = "",
+                            actor_id: str | None = None) -> dict:
+    """Record a supplier credit note against an invoice and give the money back to the budget.
+
+    A credit note is its own document, never a negative invoice: it carries its own number, points at
+    the invoice it credits, and writes a distinct ledger movement whose reference is the credit note.
+    Credits can never exceed what the invoice still owes.
+    """
+    from sqlalchemy import func, select
+
+    from app.core.audit import audit
+    from app.db.models.entities import SupplierCreditNote
+    from app.services import budget as budget_service
+    from app.services import numbers
+
+    if invoice.status == "void":
+        return {"ok": False, "error": "This invoice is void; there is nothing to credit."}
+    if not (number or "").strip():
+        return {"ok": False, "error": "A credit note needs its own number."}
+    credited = numbers.parse_decimal(amount)
+    if credited is None or credited <= 0:
+        return {"ok": False, "error": "A credit note needs a positive amount."}
+    already = (await session.execute(
+        select(func.coalesce(func.sum(SupplierCreditNote.amount), 0))
+        .where(SupplierCreditNote.tenant_id == tenant.id,
+               SupplierCreditNote.invoice_id == invoice.id))).scalar_one()
+    remaining = numbers.money((invoice.total or 0) - numbers.money(already))
+    if credited > remaining:
+        return {"ok": False,
+                "error": f"Credit of {credited} exceeds the {remaining} still open on invoice "
+                         f"{invoice.number}."}
+
+    note = SupplierCreditNote(tenant_id=tenant.id, invoice_id=invoice.id, number=number.strip(),
+                              currency=invoice.currency, amount=numbers.money(credited),
+                              reason=(reason or "")[:400], status="issued", created_by=actor_id)
+    session.add(note)
+    await session.flush()
+
+    # The credit is its own movement, not a reversal of the invoice: find the budget the invoice
+    # consumed from and book the credit against it, with the credit note as the reference.
+    credits = []
+    from app.db.models.entities import Budget, BudgetLedgerEntry
+    rows = list((await session.execute(
+        select(BudgetLedgerEntry).where(BudgetLedgerEntry.tenant_id == tenant.id,
+                                        BudgetLedgerEntry.ref_type == "invoice",
+                                        BudgetLedgerEntry.ref_id == invoice.id))).scalars().all())
+    for budget_id in {row.budget_id for row in rows}:
+        budget = (await session.execute(
+            select(Budget).where(Budget.id == budget_id, Budget.tenant_id == tenant.id))).scalar_one()
+        entry = await budget_service.credit(
+            session, tenant, budget, amount=numbers.money(credited), currency=invoice.currency,
+            ref_type="credit_note", ref_id=note.id, actor_id=actor_id,
+            actor_type="user" if actor_id else "system",
+            reason=f"credit note {note.number} against invoice {invoice.number}")
+        credits.append({"budget_id": budget.id, "entry_id": entry.id, "amount": str(entry.amount)})
+
+    await audit(session, tenant_id=tenant.id, action="invoice.credited", actor_id=actor_id,
+                entity_type="supplier_invoice", entity_id=invoice.id,
+                after={"invoice": invoice.number, "credit_note": note.number,
+                       "amount": str(note.amount), "reason": note.reason, "movements": credits})
+    return {"ok": True, "credit_note_id": note.id, "number": note.number, "amount": str(note.amount),
+            "movements": credits}

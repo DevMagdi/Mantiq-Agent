@@ -34,8 +34,9 @@ COMMIT = "commit"
 CONSUME = "consume"
 RELEASE = "release"
 REVERSAL = "reversal"
+CREDIT = "credit"
 ADJUST = "adjust"
-KINDS = frozenset({COMMIT, CONSUME, RELEASE, REVERSAL, ADJUST})
+KINDS = frozenset({COMMIT, CONSUME, RELEASE, REVERSAL, CREDIT, ADJUST})
 
 
 class BudgetError(RuntimeError):
@@ -123,7 +124,8 @@ async def budget_state(session: AsyncSession, tenant_id: str, budget_id: str) ->
     # commitment, so it is added back to committed and taken off consumed.
     committed = await _sum(session, budget_id, COMMIT) - await _sum(session, budget_id, CONSUME) \
         - await _sum(session, budget_id, RELEASE) + await _sum(session, budget_id, REVERSAL)
-    consumed = await _sum(session, budget_id, CONSUME) - await _sum(session, budget_id, REVERSAL)
+    consumed = (await _sum(session, budget_id, CONSUME) - await _sum(session, budget_id, REVERSAL)
+                - await _sum(session, budget_id, CREDIT))
     committed = max(committed, Decimal("0"))
     return {
         "budget_id": budget.id,
@@ -403,6 +405,32 @@ async def reverse_reference(session: AsyncSession, tenant: Tenant, *, ref_type: 
     if not results:
         return {"reversed": False, "reason": "nothing consumed on this reference"}
     return {"reversed": True, "movements": results}
+
+
+async def credit(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
+                  ref_type: str, ref_id: str, currency: str | None = None, actor_type: str = "system",
+                  actor_id: str | None = None, reason: str = "") -> BudgetLedgerEntry:
+    """A credit note reduces what was spent: the money returns to available, the document stays open.
+
+    Distinct from a reversal on purpose: a reversal says the spend never happened, a credit says the
+    supplier gave some of it back. The reference points at the credit note, whose own row points at the
+    invoice it credits.
+    """
+    await _lock(session, tenant.id, budget.id)
+    existing = await _existing(session, budget.id, kind=CREDIT, ref_type=ref_type, ref_id=ref_id)
+    if existing:
+        return existing
+    state = await budget_state(session, tenant.id, budget.id)
+    requested = numbers.money(amount * await get_fx_rate(
+        session, (currency or budget.currency).upper()[:3], budget.currency, tenant_id=tenant.id))
+    if requested > state["consumed"]:
+        raise BudgetError(
+            f"cannot credit {requested} {budget.currency} on budget {budget.code}: only "
+            f"{state['consumed']} has been consumed"
+        )
+    return await _entry(session, tenant, budget, kind=CREDIT, amount=amount,
+                        currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
+                        actor_type=actor_type, actor_id=actor_id, reason=reason)
 
 
 async def set_budget_status(session: AsyncSession, tenant: Tenant, budget: Budget, *, status: str,

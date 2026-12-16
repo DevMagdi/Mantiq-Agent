@@ -108,3 +108,55 @@ async def test_voiding_an_invoice_returns_what_it_consumed():
             select(AuditLog).where(AuditLog.entity_id == invoice.id))).scalars().all())
         assert any(row.action == "invoice.voided" for row in trail), [r.action for r in trail]
         assert invoice.status == "void"
+
+
+async def test_a_credit_note_reduces_the_spend_without_reversing_the_invoice():
+    """A credit is a distinct movement with its own document, not a negative invoice."""
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.db.models.entities import Budget, BudgetLedgerEntry, SupplierCreditNote, SupplierInvoice
+    from app.services import invoicing
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant)
+        await session.commit()
+        row = (await session.execute(select(Budget).where(Budget.id == budget.id))).scalar_one()
+        await budget_service.commit(session, tenant, row, amount=Decimal("1000"),
+                                    ref_type="purchase_order", ref_id="po-credit")
+        invoice = SupplierInvoice(tenant_id=tenant.id, po_id="po-credit", supplier_id="s-1",
+                                  number=f"INV-{uuid.uuid4().hex[:8]}", currency="EGP",
+                                  total=Decimal("1000"), status="matched",
+                                  lines=[{"description": "x", "quantity": "1", "unit_price": "1000",
+                                          "line_total": "1000"}])
+        session.add(invoice)
+        await session.flush()
+        await budget_service.consume(session, tenant, row, amount=Decimal("1000"),
+                                     ref_type="invoice", ref_id=invoice.id)
+        await session.commit()
+
+        note = await invoicing.issue_credit_note(
+            session, tenant, invoice, number=f"CN-{uuid.uuid4().hex[:6]}", amount="250",
+            reason="short delivery on the last load", actor_id=None)
+        await session.commit()
+        assert note["ok"] is True, note
+
+        state = await budget_service.budget_state(session, tenant.id, budget.id)
+        assert state["consumed"] == Decimal("750.0000"), state
+        assert state["available"] == state["amount"] - state["committed"] - state["consumed"], state
+        assert invoice.status == "matched", "a credit does not void the invoice"
+
+        entries = list((await session.execute(
+            select(BudgetLedgerEntry).where(BudgetLedgerEntry.budget_id == budget.id))).scalars().all())
+        credits = [entry for entry in entries if entry.kind == "credit"]
+        assert credits and credits[0].ref_type == "credit_note", [e.kind for e in entries]
+        stored = (await session.execute(
+            select(SupplierCreditNote).where(SupplierCreditNote.id == credits[0].ref_id))).scalar_one()
+        assert stored.invoice_id == invoice.id
+
+        too_much = await invoicing.issue_credit_note(
+            session, tenant, invoice, number=f"CN-{uuid.uuid4().hex[:6]}", amount="900",
+            reason="too much", actor_id=None)
+        assert too_much["ok"] is False and "exceeds" in too_much["error"], too_much

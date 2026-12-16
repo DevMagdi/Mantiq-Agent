@@ -843,6 +843,19 @@ class GoodsReceipt(Base, UUIDMixin, AuditMixin, TenantMixin):
     confirmation_comment: Mapped[str] = mapped_column(Text, default="")
 
 
+class SupplierCreditNote(Base, UUIDMixin, AuditMixin, TenantMixin):
+    """A supplier's credit against a recorded invoice: a separate document, not a negative invoice."""
+
+    __tablename__ = "supplier_credit_note"
+    __table_args__ = (UniqueConstraint("tenant_id", "number", name="uq_supplier_credit_note_number"),)
+    invoice_id: Mapped[str] = mapped_column(String(36), index=True)
+    number: Mapped[str] = mapped_column(String(60), index=True)
+    currency: Mapped[str] = mapped_column(String(3), default="EGP")
+    amount: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
+    reason: Mapped[str] = mapped_column(String(400), default="")
+    status: Mapped[str] = mapped_column(String(16), default="issued")
+
+
 class SupplierInvoice(Base, UUIDMixin, AuditMixin, TenantMixin):
     """A supplier invoice, matched 3-way against the PO and the confirmed receipts."""
 
