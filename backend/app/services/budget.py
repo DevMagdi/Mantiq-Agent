@@ -368,6 +368,32 @@ async def reverse_document_consumption(session: AsyncSession, tenant: Tenant, *,
             "state": jsonable(await budget_state(session, tenant.id, budget.id))}
 
 
+async def set_budget_status(session: AsyncSession, tenant: Tenant, budget: Budget, *, status: str,
+                            actor_id: str | None = None, reason: str = "") -> dict:
+    """Switch an envelope on or off, refusing to switch it off while it still holds money.
+
+    A deactivated budget is invisible to `resolve_for`, so every later document on that scope stops
+    being checked against anything while the commitments already made stay on a budget nobody reads.
+    The money must come back first (release it, or close the documents that hold it).
+    """
+    if status not in {"active", "inactive", "closed"}:
+        raise BudgetError(f"unknown budget status {status}")
+    await _lock(session, tenant.id, budget.id)
+    state = await budget_state(session, tenant.id, budget.id)
+    if status != "active" and state["committed"] > 0:
+        raise BudgetError(
+            f"budget {budget.code} still holds {state['committed']} {budget.currency} committed: "
+            f"release or close those documents before setting it {status}"
+        )
+    budget.status = status
+    await session.flush()
+    await audit(session, tenant_id=tenant.id, action="budget.status_changed", actor_id=actor_id,
+                entity_type="budget", entity_id=budget.id,
+                after={"code": budget.code, "status": status, "reason": reason[:200],
+                       "committed": str(state["committed"]), "consumed": str(state["consumed"])})
+    return {"budget_id": budget.id, "status": status, "state": jsonable(state)}
+
+
 async def grant_override(session: AsyncSession, tenant: Tenant, budget: Budget, *, ref_type: str,
                          ref_id: str, amount: Decimal, reason: str, granted_by: str,
                          currency: str | None = None) -> dict:

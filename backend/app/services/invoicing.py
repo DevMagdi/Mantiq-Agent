@@ -216,6 +216,18 @@ async def create_invoice(session: AsyncSession, tenant: Tenant, po: PurchaseOrde
     if duplicate:
         return {"ok": False, "error": f"Invoice {number.strip()} is already recorded.", "invoice_id": duplicate.id}
 
+    # An unknown field is refused rather than ignored: `unitprice` beside a correct `unit_price` used
+    # to pass silently, and the invoice then said something the caller did not mean.
+    allowed = {"line_no", "description", "uom", "quantity", "unit_price"}
+    for raw in lines:
+        unknown = sorted(set(raw) - allowed)
+        if unknown:
+            return {"ok": False, "issues": [{"code": "UNKNOWN_FIELD", "line_no": int(raw.get("line_no") or 0),
+                                             "message": (f"Unknown field(s) {', '.join(unknown)} on an "
+                                                         "invoice line. Use quantity and unit_price.")}],
+                    "error": (f"Unknown field(s) {', '.join(unknown)} on an invoice line. "
+                              "Use quantity and unit_price.")}
+
     normalised: list[dict] = []
     computed = Decimal("0")
     for index, raw in enumerate(lines):

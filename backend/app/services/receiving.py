@@ -416,20 +416,74 @@ async def recompute_po_status(session: AsyncSession, tenant_id: str, po: Purchas
 
 async def close_po(session: AsyncSession, tenant: Tenant, po: PurchaseOrder, *, actor_id: str | None,
                    reason: str = "") -> dict:
-    """Close a purchase order that the requester already confirmed."""
+    """Close a purchase order, give back what it still holds, and say what was not delivered.
+
+    Closing does not require a full receipt: demanding one would push people to book goods that never
+    arrived just to close an order. Instead the unspent remainder goes back to the budget and the
+    shortfall is recorded with both numbers, so a closed order shows "closed with 300 unspent because
+    the supplier delivered short" rather than just "closed".
+    """
+    from app.services import budget as budget_service
+
     if po.status == "closed":
         return {"ok": False, "error": "This purchase order is already closed."}
-    if po.status != "confirmed":
-        return {"ok": False, "error": (f"A purchase order can only be closed after the requester confirmed "
-                                       f"the delivery (current status: {po.status}).")}
+    if po.status not in {"issued", "in_transit", "received", "partially_received", "confirmed"}:
+        return {"ok": False, "error": (f"A purchase order cannot be closed from status {po.status}.")}
+
+    # Value what actually arrived at the order's own prices; the difference is the shortfall.
+    prices = {row["line_no"]: numbers.parse_decimal(row.get("unit_price")) or Decimal("0")
+              for row in po_lines(po)}
+    received = await received_totals(session, tenant.id, po.id)
+    received_value = numbers.money(sum(
+        ((received.get(line_no, Decimal("0")) or Decimal("0")) * price
+         for line_no, price in prices.items()), Decimal("0")))
+    ordered_value = numbers.money(po.amount)
+    shortfall = numbers.money(max(ordered_value - received_value, Decimal("0")))
+
     po.status = "closed"
     po.closed_at = datetime.now(UTC)
     await session.flush()
+    await audit(session, tenant_id=tenant.id, action="po.closed", actor_id=actor_id,
+                entity_type="purchase_order", entity_id=po.id,
+                after={"code": po.code, "ordered_value": str(ordered_value),
+                       "received_value": str(received_value), "shortfall": str(shortfall),
+                       "reason": reason[:200]})
+    if shortfall > 0:
+        # Its own event: the money came back, and this is why.
+        await audit(session, tenant_id=tenant.id, action="po.closed_with_shortfall", actor_id=actor_id,
+                    entity_type="purchase_order", entity_id=po.id,
+                    after={"code": po.code, "ordered_value": str(ordered_value),
+                           "received_value": str(received_value), "shortfall": str(shortfall),
+                           "reason": reason[:200]})
+
+    # Whatever the order still holds goes back to the budget, and nothing more.
+    released: dict = {"released": False}
+    if po.rfq_id:
+        rfq_row = (await session.execute(select(RFQ).where(RFQ.id == po.rfq_id))).scalar_one_or_none()
+        pr = None
+        if rfq_row and rfq_row.pr_id:
+            pr = (await session.execute(
+                select(PurchaseRequisition).where(
+                    PurchaseRequisition.id == rfq_row.pr_id))).scalar_one_or_none()
+        if pr is not None:
+            released = await budget_service.release_document(
+                session, tenant, cost_center_id=pr.cost_center_id, category_code=pr.category_code,
+                ref_type="purchase_order", ref_id=po.id, actor_id=actor_id,
+                reason=f"closed with {shortfall} {po.currency} unspent")
+            if released.get("budget_id"):
+                await audit(session, tenant_id=tenant.id, action="budget.released_on_close",
+                            actor_id=actor_id, entity_type="budget", entity_id=released["budget_id"],
+                            after={"po_id": po.id, "shortfall": str(shortfall), "release": released})
+
+    body = (f"Closed with {shortfall} {po.currency} unspent: ordered {ordered_value}, "
+            f"received {received_value}." if shortfall > 0 else "Delivery fully confirmed.")
     await notify(session, tenant_id=tenant.id, user_id=po.created_by, kind="po_closed",
                  title=f"PO {po.code} closed", title_ar=f"تم إغلاق أمر الشراء {po.code}",
-                 body=reason[:300] or "Delivery fully confirmed.", link=f"/purchase-orders/{po.id}")
+                 body=(reason[:300] or body), link=f"/purchase-orders/{po.id}")
     await p2p.touch(session, tenant.id, po, actor_id=actor_id, source="po_closed")
-    return {"ok": True, "status": po.status, "closed_at": po.closed_at.isoformat()}
+    return {"ok": True, "status": po.status, "closed_at": po.closed_at.isoformat(),
+            "ordered_value": str(ordered_value), "received_value": str(received_value),
+            "shortfall": str(shortfall), "released": released.get("amount", "0")}
 
 
 async def list_receipts(session: AsyncSession, tenant_id: str, po_id: str) -> list[GoodsReceipt]:

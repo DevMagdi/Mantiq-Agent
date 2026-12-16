@@ -674,3 +674,140 @@ async def test_cancelling_the_rfq_after_the_order_holds_the_money_releases_nothi
                                                   fixture["budget_id"])
     assert after["committed"] == amount, after
     assert after["available"] == before["available"], (before, after)
+
+
+async def _receive(po_id: str, *, fraction: str) -> None:
+    """Book and confirm a delivery of `fraction` of every line, at the order's own prices."""
+    from app.db.models.entities import GoodsReceipt
+    from app.services import receiving as receiving_service
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        po = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()
+        lines = [{"line_no": index + 1,
+                  "received_qty": str(Decimal(line["quantity"]) * Decimal(fraction)),
+                  "accepted_qty": str(Decimal(line["quantity"]) * Decimal(fraction))}
+                 for index, line in enumerate(po.lines)]
+        created = await receiving_service.create_receipt(session, tenant, po, lines=lines,
+                                                         received_by=None)
+        await session.commit()
+        receipt = (await session.execute(
+            select(GoodsReceipt).where(GoodsReceipt.id == created["receipt_id"]))).scalar_one()
+        await receiving_service.confirm_receipt(
+            session, tenant, receipt, confirmed_by=None,
+            checks={"quantity_ok": True, "quality_ok": True, "spec_ok": True, "documents_ok": True})
+        await session.commit()
+
+
+async def _close(po_id: str, reason: str = "closing") -> dict:
+    from app.services import receiving as receiving_service
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        po = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()
+        result = await receiving_service.close_po(session, tenant, po, actor_id=None, reason=reason)
+        await session.commit()
+        return result
+
+
+async def _close_trail(po_id: str) -> list:
+    async with SessionLocal() as session:
+        return list((await session.execute(
+            select(AuditLog).where(AuditLog.entity_id == po_id))).scalars().all())
+
+
+async def test_closing_after_a_full_receipt_releases_nothing_and_records_no_shortfall(
+        client, requester, buyer, monkeypatch):
+    fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
+                                   requisition="1000", unit_price="900", grant=None)
+    po_id, amount = await _award(fixture)
+    await _receive(po_id, fraction="1")
+    closed = await _close(po_id)
+    assert closed["ok"] is True, closed
+    assert Decimal(str(closed["shortfall"])) == Decimal("0"), closed
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id,
+                                                  fixture["budget_id"])
+    assert state["consumed"] == amount, state
+    assert state["committed"] == Decimal("0"), state
+    actions = [row.action for row in await _close_trail(po_id)]
+    assert "po.closed_with_shortfall" not in actions, actions
+
+
+async def test_closing_after_a_short_delivery_releases_the_remainder_and_records_the_shortfall(
+        client, requester, buyer, monkeypatch):
+    fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
+                                   requisition="1000", unit_price="900", grant=None)
+    po_id, amount = await _award(fixture)
+    await _receive(po_id, fraction="0.5")
+    closed = await _close(po_id, reason="supplier delivered short")
+    assert closed["ok"] is True, closed
+    assert Decimal(str(closed["ordered_value"])) == amount, closed
+    assert Decimal(str(closed["received_value"])) == amount / 2, closed
+    assert Decimal(str(closed["shortfall"])) == amount / 2, closed
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id,
+                                                  fixture["budget_id"])
+    assert state["committed"] == Decimal("0"), state
+    assert state["consumed"] == amount / 2, state
+    assert state["available"] == state["amount"] - state["consumed"], state
+    rows = await _close_trail(po_id)
+    shortfall_rows = [row for row in rows if row.action == "po.closed_with_shortfall"]
+    assert shortfall_rows, [row.action for row in rows]
+    after = shortfall_rows[0].after or {}
+    assert Decimal(str(after["shortfall"])) == amount / 2, after
+
+
+async def test_closing_with_nothing_received_releases_the_whole_commitment(
+        client, requester, buyer, monkeypatch):
+    fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
+                                   requisition="1000", unit_price="900", grant=None)
+    po_id, amount = await _award(fixture)
+    closed = await _close(po_id, reason="supplier never delivered")
+    assert closed["ok"] is True, closed
+    assert Decimal(str(closed["shortfall"])) == amount, closed
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id,
+                                                  fixture["budget_id"])
+    assert state["committed"] == Decimal("0"), state
+    assert state["consumed"] == Decimal("0"), state
+    assert state["available"] == state["amount"], state
+
+
+async def test_closing_twice_releases_once(client, requester, buyer, monkeypatch):
+    fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
+                                   requisition="1000", unit_price="900", grant=None)
+    po_id, amount = await _award(fixture)
+    first = await _close(po_id)
+    second = await _close(po_id)
+    assert first["ok"] is True and second["ok"] is False, (first, second)
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id,
+                                                  fixture["budget_id"])
+    assert state["committed"] == Decimal("0"), state
+    releases = [entry for entry in await _ledger(fixture["budget_id"])
+                if entry.kind == "release" and entry.ref_type == "purchase_order"]
+    assert len(releases) == 1, [entry.kind for entry in releases]
+
+
+async def test_an_invoice_line_with_an_unknown_field_is_refused_loudly(client, requester, buyer,
+                                                                      monkeypatch):
+    """`unitprice` next to `unit_price` used to be silently ignored: the invoice would read wrong."""
+    from app.services import invoicing as invoicing_service
+
+    fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
+                                   requisition="1000", unit_price="900", grant=None)
+    po_id, amount = await _award(fixture)
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        po = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()
+        result = await invoicing_service.create_invoice(
+            session, tenant, po, number=f"INV-BAD-{uuid.uuid4().hex[:6]}",
+            lines=[{"quantity": "1", "unit_price": "900", "unitprice": "1"}], received_by=None,
+            currency="EGP")
+    assert result["ok"] is False, result
+    assert any(issue["code"] == "UNKNOWN_FIELD" for issue in result["issues"]), result
+    assert "unit_price" in result["error"], result["error"]

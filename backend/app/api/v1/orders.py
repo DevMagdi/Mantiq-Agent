@@ -316,6 +316,9 @@ async def confirm_receipt(receipt_id: str, payload: ConfirmationIn,
 
 # ------------------------------------------------------------------ invoices & 3-way match
 class InvoiceLineIn(BaseModel):
+    # Same rule as the receipt line: an unknown field is a 422, not a silent zero.
+    model_config = ConfigDict(extra="forbid")
+
     line_no: int | None = None
     description: str = ""
     uom: str = ""

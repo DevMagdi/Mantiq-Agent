@@ -212,14 +212,21 @@ async def test_rejection_records_a_reason_and_keeps_the_quantity_out_of_the_matc
         await session.rollback()
 
 
-async def test_closing_requires_a_requester_confirmed_delivery():
+async def test_closing_is_allowed_from_a_partial_or_unconfirmed_delivery_and_records_the_shortfall():
     async with SessionLocal() as session:
         tenant = await _tenant(session)
         po = await _fresh_po(session, tenant)
         po.status = "received"
-        refused = await receiving.close_po(session, tenant, po, actor_id=None)
-        assert refused["ok"] is False and "confirmed" in refused["error"]
+        # Closing no longer requires a full confirmation: the remainder is released and the shortfall
+        # is recorded instead, so nobody has to book goods that never arrived to close an order.
+        short = await receiving.close_po(session, tenant, po, actor_id=None, reason="delivered short")
+        assert short["ok"] is True, short
+        assert Decimal(short["shortfall"]) > 0, short
+        await session.rollback()
 
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        po = await _fresh_po(session, tenant)
         po.status = "confirmed"
         closed = await receiving.close_po(session, tenant, po, actor_id=None, reason="Delivery accepted")
         assert closed["ok"] is True and closed["status"] == "closed"
