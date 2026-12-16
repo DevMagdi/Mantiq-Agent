@@ -7,7 +7,18 @@ router is always present.
 """
 from fastapi import APIRouter
 
-from app.api.v1 import accounting, admin, budget, channels, documents, identity, intake, orders, rfq
+from app.api.v1 import (
+    accounting,
+    admin,
+    admin_email,
+    budget,
+    channels,
+    documents,
+    identity,
+    intake,
+    orders,
+    rfq,
+)
 from app.core.config import settings
 
 
@@ -25,6 +36,7 @@ def build_api_router(*, accounting_enabled: bool | None = None) -> APIRouter:
         router.include_router(accounting.router)
     router.include_router(channels.router)
     router.include_router(admin.router)
+    router.include_router(admin_email.router)
     return router
 
 
