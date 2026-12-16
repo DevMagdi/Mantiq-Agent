@@ -66,3 +66,45 @@ async def test_deactivating_after_the_money_comes_back_is_allowed_and_audited():
         trail = list((await session.execute(
             select(AuditLog).where(AuditLog.entity_id == budget.id))).scalars().all())
         assert any(row.action == "budget.status_changed" for row in trail), [r.action for r in trail]
+
+
+async def test_voiding_an_invoice_returns_what_it_consumed():
+    """A wrong invoice can be recorded today and never reversed: money moved with no way back."""
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.db.models.entities import AuditLog, Budget, SupplierInvoice
+    from app.services import invoicing
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant)
+        await session.commit()
+        row = (await session.execute(select(Budget).where(Budget.id == budget.id))).scalar_one()
+        await budget_service.commit(session, tenant, row, amount=Decimal("1000"),
+                                    ref_type="purchase_order", ref_id="po-void")
+        invoice = SupplierInvoice(tenant_id=tenant.id, po_id="po-void", supplier_id="s-1",
+                                  number=f"INV-{uuid.uuid4().hex[:8]}", currency="EGP",
+                                  total=Decimal("1000"), status="matched",
+                                  lines=[{"description": "x", "quantity": "1", "unit_price": "1000",
+                                          "line_total": "1000"}])
+        session.add(invoice)
+        await session.flush()
+        await budget_service.consume(session, tenant, row, amount=Decimal("1000"),
+                                     ref_type="invoice", ref_id=invoice.id)
+        await session.commit()
+        before = await budget_service.budget_state(session, tenant.id, budget.id)
+        assert before["consumed"] == Decimal("1000.0000"), before
+
+        result = await invoicing.void_invoice(session, tenant, invoice, actor_id=None,
+                                              reason="supplier issued the wrong invoice")
+        await session.commit()
+        assert result["ok"] is True, result
+        after = await budget_service.budget_state(session, tenant.id, budget.id)
+        assert after["consumed"] == Decimal("0.0000"), after
+        assert after["committed"] == Decimal("1000.0000"), after
+        trail = list((await session.execute(
+            select(AuditLog).where(AuditLog.entity_id == invoice.id))).scalars().all())
+        assert any(row.action == "invoice.voided" for row in trail), [r.action for r in trail]
+        assert invoice.status == "void"

@@ -622,3 +622,38 @@ def invoice_document(tenant, invoice, po, supplier=None) -> bytes:
         rows=rows,
         total=(L("total"), documents.money(invoice.total, tenant, getattr(invoice, "currency", None))),
         notes=[L("invoice_note")])
+
+
+async def void_invoice(session: AsyncSession, tenant: Tenant, invoice: SupplierInvoice, *,
+                       actor_id: str | None, reason: str = "") -> dict:
+    """Void an invoice and give back what it consumed.
+
+    An invoice that cannot be reversed is money recorded with no way back, so voiding is a real
+    movement: the spend it consumed returns to the commitment, the document is marked void, and the
+    reversal is audited with the reason. A paid invoice cannot be voided — the money has left.
+    """
+
+    from app.core.audit import audit
+    from app.services import budget as budget_service
+
+    if invoice.status == "void":
+        return {"ok": False, "error": "This invoice is already void."}
+    if not (reason or "").strip():
+        return {"ok": False, "error": "Voiding an invoice needs a reason."}
+    if (invoice.paid_amount or 0) > 0:
+        return {"ok": False, "error": ("This invoice has payments against it. Reverse the payments "
+                                       "before voiding it.")}
+
+    # The budget is found through the ledger the invoice itself wrote, so a void works even when the
+    # requisition behind the order is gone or has been recoded.
+    reversed_ = await budget_service.reverse_reference(
+        session, tenant, ref_type="invoice", ref_id=invoice.id, actor_id=actor_id,
+        reason=f"invoice {invoice.number} voided")
+
+    invoice.status = "void"
+    await session.flush()
+    await audit(session, tenant_id=tenant.id, action="invoice.voided", actor_id=actor_id,
+                entity_type="supplier_invoice", entity_id=invoice.id,
+                after={"number": invoice.number, "total": str(invoice.total), "reason": reason[:300],
+                       "budget_reversal": reversed_})
+    return {"ok": True, "status": invoice.status, "reversed": reversed_}

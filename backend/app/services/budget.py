@@ -368,6 +368,43 @@ async def reverse_document_consumption(session: AsyncSession, tenant: Tenant, *,
             "state": jsonable(await budget_state(session, tenant.id, budget.id))}
 
 
+async def reverse_reference(session: AsyncSession, tenant: Tenant, *, ref_type: str, ref_id: str,
+                           actor_id: str | None = None, reason: str = "") -> dict:
+    """Reverse what a document consumed, found through the ledger rather than through its paperwork.
+
+    A void has to work even when the document's requisition is gone or recoded, so the budget is taken
+    from the ledger entries the document itself wrote. Reverses every budget that reference touched.
+    """
+    rows = list((await session.execute(
+        select(BudgetLedgerEntry).where(BudgetLedgerEntry.tenant_id == tenant.id,
+                                        BudgetLedgerEntry.ref_type == ref_type,
+                                        BudgetLedgerEntry.ref_id == ref_id,
+                                        BudgetLedgerEntry.kind.in_([CONSUME, REVERSAL]))
+    )).scalars().all())
+    if not rows:
+        return {"reversed": False, "reason": "nothing consumed on this reference"}
+    results = []
+    for budget_id in {row.budget_id for row in rows}:
+        budget = (await session.execute(
+            select(Budget).where(Budget.id == budget_id, Budget.tenant_id == tenant.id))).scalar_one()
+        spent = Decimal("0")
+        for row in rows:
+            if row.budget_id != budget_id:
+                continue
+            spent += row.amount_base if row.kind == CONSUME else -row.amount_base
+        spent = numbers.money(spent)
+        if spent <= 0:
+            continue
+        entry = await reverse_consumption(session, tenant, budget, amount=spent,
+                                          currency=budget.currency, ref_type=ref_type, ref_id=ref_id,
+                                          actor_type="user" if actor_id else "system", actor_id=actor_id,
+                                          reason=reason or f"reversed {ref_type} {ref_id}")
+        results.append({"budget_id": budget.id, "entry_id": entry.id, "amount": str(spent)})
+    if not results:
+        return {"reversed": False, "reason": "nothing consumed on this reference"}
+    return {"reversed": True, "movements": results}
+
+
 async def set_budget_status(session: AsyncSession, tenant: Tenant, budget: Budget, *, status: str,
                             actor_id: str | None = None, reason: str = "") -> dict:
     """Switch an envelope on or off, refusing to switch it off while it still holds money.
