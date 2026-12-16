@@ -89,6 +89,19 @@ def _make_price_history(session: AsyncSession, tenant: Tenant, item_key: str, ba
 
 
 
+def _warehouse_name(tenant: Tenant, english: str, arabic: str) -> str:
+    """The demo warehouse in the tenant's own language.
+
+    A goods receipt stores the warehouse as free text a clerk typed, and the document prints it as typed -
+    there is no bilingual warehouse record to resolve, so translating it would mean guessing. What this
+    does instead is seed the Arabic demo tenant with Arabic text, so the demo receipt an Arabic buyer opens
+    is in Arabic, while a clerk typing English on an Arabic tenant still gets their own words back.
+    """
+    from app.services import documents
+
+    return arabic if documents.is_rtl(tenant) else english
+
+
 async def _seed_delivery(session: AsyncSession, tenant: Tenant, po, users: dict[str, User]) -> None:
     """Walk the demo PO through one short delivery, an invoice and a partial payment.
 
@@ -106,7 +119,7 @@ async def _seed_delivery(session: AsyncSession, tenant: Tenant, po, users: dict[
              for index, row in enumerate(lines)]
     receipt = await receiving.create_receipt(
         session, tenant, po, lines=first, received_by=users["buyer"].id,
-        delivery_note_ref="DN-88421", carrier="Nile Logistics", warehouse="Alexandria central stores",
+        delivery_note_ref="DN-88421", carrier="Nile Logistics", warehouse=_warehouse_name(tenant, "Alexandria central stores", "مخازن الإسكندرية المركزية"),
         notes="First delivery; steel arrived in two trucks.",
         received_at=datetime.now(UTC) - timedelta(days=4),
     )
@@ -139,7 +152,7 @@ async def _seed_delivery(session: AsyncSession, tenant: Tenant, po, users: dict[
     second = await receiving.create_receipt(session, tenant, po, lines=remaining,
                                             received_by=users["buyer"].id,
                                             delivery_note_ref="DN-88510", carrier="Nile Logistics",
-                                            warehouse="Alexandria central stores",
+                                            warehouse=_warehouse_name(tenant, "Alexandria central stores", "مخازن الإسكندرية المركزية"),
                                             received_at=datetime.now(UTC) - timedelta(days=1))
     second_row = await session.get(GoodsReceipt, second["receipt_id"])
     await receiving.confirm_receipt(session, tenant, second_row, confirmed_by=users["requester"].id,
