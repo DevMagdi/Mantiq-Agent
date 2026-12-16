@@ -395,3 +395,108 @@ async def test_the_ledger_needs_the_read_permission(client, warehouse, manager):
     created = await _create(client, manager)
     assert (await client.get(f"/api/v1/budgets/{created['id']}/ledger",
                              headers=warehouse["headers"])).status_code == 403
+
+
+# ------------------------------------------------------------------ overrides
+async def _enforced(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
+
+
+async def test_a_grant_lets_one_document_through_and_is_listed_back(client, manager, monkeypatch):
+    await _enforced(monkeypatch)
+    created = await _create(client, manager, amount="1000")
+    document = f"pr-{uuid.uuid4().hex[:8]}"
+
+    # Without a grant the commitment is refused with the three numbers a buyer needs.
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = (await session.execute(select(Budget).where(Budget.id == created["id"]))).scalar_one()
+        decision = await budget_service.check_and_commit(
+            session, tenant, budget, amount=Decimal("1500"), ref_type="requisition", ref_id=document)
+        await session.rollback()
+    assert decision["allowed"] is False
+    assert decision["requested"] == "1500.0000"
+    assert decision["state"]["available"] == "1000.0000"
+
+    granted = await client.post(f"/api/v1/budgets/{created['id']}/overrides", headers=manager["headers"],
+                                json={"ref_type": "requisition", "ref_id": document, "amount": "2000",
+                                      "reason": "emergency shutdown spares approved by the plant director"})
+    assert granted.status_code == 201, granted.text
+    body = granted.json()
+    assert body["granted"] is True
+    assert body["ref_id"] == document
+    assert body["amount"] == "2000.0000"
+
+    # The refusal path now reads the grant and lets the same document through.
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = (await session.execute(select(Budget).where(Budget.id == created["id"]))).scalar_one()
+        decision = await budget_service.check_and_commit(
+            session, tenant, budget, amount=Decimal("1500"), ref_type="requisition", ref_id=document)
+        await session.rollback()
+    assert decision["allowed"] is True, "a grant the refusal path ignores is not a grant"
+
+    listed = await client.get(f"/api/v1/budgets/{created['id']}/overrides", headers=manager["headers"])
+    assert listed.status_code == 200
+    items = listed.json()["items"]
+    assert [row["ref_id"] for row in items] == [document]
+    assert items[0]["status"] == "active"
+    assert items[0]["granted_by"] == manager["user"]["id"]
+    assert items[0]["reason"].startswith("emergency shutdown")
+
+    detail = (await client.get(f"/api/v1/budgets/{created['id']}", headers=manager["headers"])).json()
+    assert detail["overrides_available"] is True
+    assert detail["overrides_active"] == 1
+
+
+async def test_a_grant_needs_a_real_reason_a_ceiling_and_the_override_permission(client, manager, buyer):
+    created = await _create(client, manager)
+    short = await client.post(f"/api/v1/budgets/{created['id']}/overrides", headers=manager["headers"],
+                              json={"ref_type": "requisition", "ref_id": "pr-1", "amount": "10",
+                                    "reason": "urgent"})
+    assert short.status_code == 422
+    assert short.json()["code"] == "budget_override_reason_required"
+
+    negative = await client.post(f"/api/v1/budgets/{created['id']}/overrides", headers=manager["headers"],
+                                 json={"ref_type": "requisition", "ref_id": "pr-1", "amount": "0",
+                                       "reason": "approved by the plant director, out of band"})
+    assert negative.status_code == 422
+    assert negative.json()["code"] == "budget_override_amount_invalid"
+
+    # A buyer reads envelopes but may not let a document past the cap.
+    refused = await client.post(f"/api/v1/budgets/{created['id']}/overrides", headers=buyer["headers"],
+                                json={"ref_type": "requisition", "ref_id": "pr-1", "amount": "10",
+                                      "reason": "approved by the plant director, out of band"})
+    assert refused.status_code == 403
+
+
+async def test_revoking_keeps_the_record_and_stops_honouring_it(client, manager, monkeypatch):
+    await _enforced(monkeypatch)
+    created = await _create(client, manager, amount="1000")
+    document = f"po-{uuid.uuid4().hex[:8]}"
+    granted = (await client.post(f"/api/v1/budgets/{created['id']}/overrides", headers=manager["headers"],
+                                 json={"ref_type": "purchase_order", "ref_id": document, "amount": "1500",
+                                       "reason": "spares needed to restart the press line"})).json()
+
+    revoked = await client.post(
+        f"/api/v1/budgets/{created['id']}/overrides/{granted['override_id']}/revoke",
+        headers=manager["headers"], json={"reason": "purchase cancelled"})
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["revoked"] is True
+
+    listed = (await client.get(f"/api/v1/budgets/{created['id']}/overrides?status=active",
+                               headers=manager["headers"])).json()
+    assert listed["items"] == []
+    history = (await client.get(f"/api/v1/budgets/{created['id']}/overrides",
+                                headers=manager["headers"])).json()
+    assert [row["status"] for row in history["items"]] == ["revoked"], "the record is kept"
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = (await session.execute(select(Budget).where(Budget.id == created["id"]))).scalar_one()
+        decision = await budget_service.check_and_commit(
+            session, tenant, budget, amount=Decimal("1500"), ref_type="purchase_order", ref_id=document)
+        await session.rollback()
+    assert decision["allowed"] is False, "a revoked grant must not be honoured"

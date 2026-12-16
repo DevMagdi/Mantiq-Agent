@@ -1344,6 +1344,7 @@ export type Budget = BudgetScope & {
   last_movement_at?: string | null;
   /** False until the service exposes the grant primitive, so the UI never offers a dead action. */
   overrides_available?: boolean;
+  overrides_active?: number;
 };
 
 export type BudgetLedgerEntry = {
@@ -1383,6 +1384,10 @@ export type BudgetOverride = {
   granted_by: string;
   granted_at?: string | null;
   state?: string;
+  status?: "active" | "revoked";
+  revoked_at?: string | null;
+  revoked_by?: string | null;
+  revoke_reason?: string;
 };
 
 export type ScopeOptions = {

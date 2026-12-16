@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Gauge, ShieldAlert, Wallet } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -17,7 +17,7 @@ import { date, dateTime, money, num } from "@/lib/format";
 import { useAuth } from "@/lib/session";
 import { PERM } from "@/lib/permissions";
 import type { AppLang } from "@/i18n";
-import type { Budget, BudgetLedgerEntry, BudgetLedgerKind, BudgetLedgerPage } from "@/lib/types";
+import type { Budget, BudgetLedgerEntry, BudgetLedgerKind, BudgetLedgerPage, BudgetOverride } from "@/lib/types";
 
 const PAGE_SIZE = 25;
 
@@ -164,6 +164,15 @@ export default function BudgetDetailPage() {
           </div>
         ) : null}
       </Card>
+
+      <BudgetGrants
+        budgetId={id}
+        canRevoke={can(PERM.budgetOverride)}
+        onChanged={() => {
+          void budget.refetch();
+          void ledger.refetch();
+        }}
+      />
 
       <Card className="overflow-hidden">
         <div className="card-header">
@@ -326,5 +335,123 @@ export default function BudgetDetailPage() {
         }}
       />
     </div>
+  );
+}
+
+/**
+ * The grants on this budget.
+ *
+ * A grant is only auditable if a person can read it back without opening the database, so this lists
+ * every grant with the document it names, the ceiling, who granted it, why, and its state. Revoking
+ * keeps the row: the history of who was let through, and who stopped it, is the point.
+ */
+function BudgetGrants({ budgetId, canRevoke, onChanged }: {
+  budgetId: string;
+  canRevoke: boolean;
+  onChanged: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const lang = (i18n.language === "ar" ? "ar" : "en") as AppLang;
+  const queryClient = useQueryClient();
+  const [revoking, setRevoking] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+
+  const grants = useQuery({
+    queryKey: ["budget-overrides", budgetId],
+    queryFn: () => api.get<{ items: BudgetOverride[]; total: number }>(`/api/v1/budgets/${budgetId}/overrides`),
+    enabled: Boolean(budgetId),
+  });
+
+  const revoke = useMutation({
+    mutationFn: (overrideId: string) =>
+      api.post(`/api/v1/budgets/${budgetId}/overrides/${overrideId}/revoke`, { reason }),
+    onSuccess: async () => {
+      setRevoking(null);
+      setReason("");
+      await queryClient.invalidateQueries({ queryKey: ["budget-overrides", budgetId] });
+      onChanged();
+    },
+  });
+
+  const items = grants.data?.items ?? [];
+  if (items.length === 0) return null;
+
+  return (
+    <Card className="overflow-hidden">
+      <div className="card-header">
+        <div>
+          <h2 className="text-sm font-semibold text-ink">{t("budgets.override.grants")}</h2>
+          <p className="mt-0.5 text-2xs text-ink-muted">{t("budgets.override.subtitle")}</p>
+        </div>
+      </div>
+      <div className="table-scroll">
+        <table className="table-dense">
+          <thead>
+            <tr>
+              <th>{t("budgets.ledger.document")}</th>
+              <th className="text-end">{t("budgets.override.amount")}</th>
+              <th>{t("budgets.override.reason")}</th>
+              <th>{t("budgets.override.grantedBy")}</th>
+              <th>{t("budgets.fields.status")}</th>
+              <th className="text-end">{t("common.actions")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((grant) => (
+              <tr key={grant.override_id}>
+                <td className="text-2xs text-ink-muted">
+                  <span className="block">{refTypeLabel(grant.ref_type, t)}</span>
+                  <span className="block font-mono text-ink-subtle">{grant.ref_id.slice(0, 8)}</span>
+                </td>
+                <td className="tabular text-end text-[0.8125rem] text-ink">
+                  {money(grant.amount, grant.currency, lang)}
+                </td>
+                <td className="max-w-[22rem] text-2xs text-ink">{grant.reason}</td>
+                <td className="text-2xs text-ink-muted">
+                  <span className="block font-mono">{grant.granted_by.slice(0, 8)}</span>
+                  <span className="block text-ink-subtle">{grant.granted_at ? date(grant.granted_at, lang) : "—"}</span>
+                </td>
+                <td>
+                  <Badge tone={grant.status === "revoked" ? "neutral" : "warn"}>
+                    {grant.status === "revoked" ? t("budgets.override.revoked") : t("budgets.override.badge")}
+                  </Badge>
+                </td>
+                <td className="text-end">
+                  {canRevoke && grant.status !== "revoked" ? (
+                    revoking === grant.override_id ? (
+                      <span className="flex items-center justify-end gap-1">
+                        <input
+                          className="input h-7 w-40 py-1 text-2xs"
+                          placeholder={t("budgets.override.revokeReason")}
+                          aria-label={t("budgets.override.revokeReason")}
+                          value={reason}
+                          onChange={(event) => setReason(event.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn-ghost h-7 px-2 text-2xs"
+                          disabled={revoke.isPending}
+                          onClick={() => revoke.mutate(grant.override_id)}
+                        >
+                          {revoke.isPending ? <Spinner /> : t("common.confirm")}
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-ghost h-7 px-2 text-2xs"
+                        onClick={() => { setRevoking(grant.override_id); setReason(""); }}
+                      >
+                        {t("budgets.override.revoke")}
+                      </button>
+                    )
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
   );
 }

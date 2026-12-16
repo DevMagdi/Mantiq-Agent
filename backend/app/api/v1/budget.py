@@ -35,6 +35,7 @@ from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
     Budget,
     BudgetLedgerEntry,
+    BudgetOverride,
     Category,
     CostCenter,
     PurchaseRequisition,
@@ -278,6 +279,11 @@ async def get_budget(budget_id: str, ctx: Context = Depends(require("budget:read
     view["last_movement_at"] = (await ctx.session.execute(
         select(func.max(BudgetLedgerEntry.created_at)).where(BudgetLedgerEntry.budget_id == budget.id)
     )).scalar_one()
+    view["overrides_active"] = int((await ctx.session.execute(
+        select(func.count()).select_from(BudgetOverride)
+        .where(BudgetOverride.budget_id == budget.id, BudgetOverride.tenant_id == ctx.tenant_id,
+               BudgetOverride.status == "active")
+    )).scalar_one())
     return view
 
 
@@ -290,6 +296,45 @@ async def budget_state(budget_id: str, ctx: Context = Depends(require("budget:re
     view["cap"] = str(numbers.money(Decimal(state["amount"])))
     view["available"] = str(numbers.money(Decimal(state["available"])))
     return view
+
+
+def _override_view(row: BudgetOverride) -> dict:
+    return {
+        "override_id": row.id,
+        "budget_id": row.budget_id,
+        "ref_type": row.ref_type,
+        "ref_id": row.ref_id,
+        "amount": str(numbers.money(row.amount)),
+        "currency": row.currency,
+        "reason": row.reason,
+        "granted_by": row.granted_by,
+        "granted_at": row.granted_at,
+        "status": row.status,
+        "revoked_at": row.revoked_at,
+        "revoked_by": row.revoked_by,
+        "revoke_reason": row.revoke_reason,
+    }
+
+
+@router.get("/budgets/{budget_id}/overrides", summary="Grants that let a document exceed this cap")
+async def list_overrides(budget_id: str, ctx: Context = Depends(require("budget:read")),
+                         status: Literal["active", "revoked"] | None = None):
+    """A grant is only auditable if it can be read back, so the budget lists its own grants.
+
+    Revoked grants stay in the list: the history of who was let through, and who stopped it, is the
+    point. A document that never needed its grant still shows here until someone revokes it.
+    """
+    budget = await _tenant_budget(ctx, budget_id)
+    filters = [BudgetOverride.budget_id == budget.id, BudgetOverride.tenant_id == ctx.tenant_id]
+    if status:
+        filters.append(BudgetOverride.status == status)
+    rows = list((await ctx.session.execute(
+        select(BudgetOverride).where(*filters)
+        .order_by(BudgetOverride.granted_at.desc(), BudgetOverride.id)
+        .limit(MAX_PAGE_SIZE)
+    )).scalars().all())
+    return {"items": [_override_view(row) for row in rows], "total": len(rows),
+            "available": _overrides_available()}
 
 
 @router.get("/budgets/{budget_id}/ledger", summary="Ledger drill-down: filtered, paginated, append-only")
