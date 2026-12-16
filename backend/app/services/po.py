@@ -231,9 +231,10 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
     def L(key: str) -> str:
         return documents.label(key, doc_tenant)
 
-    def num(value, decimals: int = 2) -> str:
+    def amount(value) -> str:
+        """One amount format: the shared formatter, fed the same parse the screen uses."""
         parsed = parse_decimal(value)
-        return f"{parsed:,.{decimals}f}" if parsed is not None else str(value)
+        return documents.money(parsed, doc_tenant, po.currency) if parsed is not None else str(value)
 
     rtl = documents.is_rtl(doc_tenant)
     issued = getattr(po, "issued_at", None)
@@ -247,7 +248,7 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
     usable = right - left
 
     pdf.setTitle(f"{L('purchase_order')} {po.code}")
-    pdf.setAuthor("ProcureAI")
+    pdf.setAuthor("Mantiq Technologies")
     pdf.setSubject(L("purchase_order"))
 
     def page_footer() -> None:
@@ -309,8 +310,10 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
         quantity = parse_decimal(line.get("quantity"))
         qty_text = (f"{plain(quantity)} {line.get('uom', '')}".strip()
                     if quantity is not None else str(line.get("quantity")))
+        # One amount format across the documents: every amount on the page, line totals included, goes
+        # through documents.money, so the PO and the invoice cannot print the same figure two ways.
         rows.append([str(line.get("description", "")), qty_text,
-                     f"{num(line.get('unit_price'))} {po.currency}", num(line.get("line_total"))])
+                     amount(line.get("unit_price")), amount(line.get("line_total"))])
     widths = documents._table_widths(columns, rows, usable)
     if rtl:
         edges = [(right - sum(widths[:index + 1]), right - sum(widths[:index]))
@@ -334,7 +337,7 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
     note_width = usable - total_width - brand.GUTTER
     note_x = right - note_width if rtl else left
     brand.total_panel(pdf, total_x, y, total_width, label=L("total"),
-                      amount=f"{num(po.amount)} {po.currency}", rtl=rtl)
+                      amount=amount(po.amount), rtl=rtl)
     brand.note_panel(pdf, note_x, y, note_width, [L("tax_note")], rtl=rtl, min_height=23 * mm)
 
     pdf.showPage()

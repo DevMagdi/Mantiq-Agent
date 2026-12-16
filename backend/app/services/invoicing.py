@@ -609,7 +609,10 @@ def invoice_document(tenant, invoice, po, supplier=None) -> bytes:
         return documents.label(key, tenant)
 
     meta = [(L("invoice_number"), invoice.number), (L("po_number"), po.code),
-            (L("supplier_label"), getattr(supplier, "name_ar", None) or getattr(supplier, "name", "")),
+            # The name follows the document's language, the way the purchase order already does it: an
+            # English document must not carry the supplier's name in a script its reader may not read.
+            (L("supplier_label"), (getattr(supplier, "name_ar", None) if documents.is_rtl(tenant)
+                                   else None) or getattr(supplier, "name", "")),
             (L("date"), documents.date(getattr(invoice, "invoice_date", None), tenant)),
             (L("status"), documents.status_text(getattr(invoice, "status", ""), tenant))]
     rows = [[line.get("description", ""), str(line.get("quantity", "")), str(line.get("uom", "")),

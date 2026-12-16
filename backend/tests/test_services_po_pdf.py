@@ -108,7 +108,8 @@ def test_a_latin_line_keeps_helvetica_and_is_drawn_verbatim():
     # its own Helvetica run — never merged into one overflowing string.
     assert "(120 bag) Tj" in content
     assert "(150.00 EGP) Tj" in content
-    assert "(18,000.00) Tj" in content
+    # The line total carries the currency, as the invoice's does: one format across the documents.
+    assert "(18,000.00 EGP) Tj" in content
 
 
 # ------------------------------------------------------------------ ordering

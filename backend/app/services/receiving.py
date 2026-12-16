@@ -514,7 +514,10 @@ def receipt_document(tenant, receipt, po, supplier=None) -> bytes:
         return documents.label(key, tenant)
 
     meta = [(L("receipt_number"), receipt.code), (L("po_number"), po.code),
-            (L("supplier_label"), getattr(supplier, "name_ar", None) or getattr(supplier, "name", "")),
+            # The name follows the document's language, the way the purchase order already does it: an
+            # English document must not carry the supplier's name in a script its reader may not read.
+            (L("supplier_label"), (getattr(supplier, "name_ar", None) if documents.is_rtl(tenant)
+                                   else None) or getattr(supplier, "name", "")),
             (L("received_at"), documents.date(getattr(receipt, "received_at", None), tenant)),
             (L("delivery_note"), getattr(receipt, "delivery_note_ref", "") or ""),
             (L("warehouse"), getattr(receipt, "warehouse", "") or ""),
