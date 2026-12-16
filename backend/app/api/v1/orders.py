@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
@@ -22,7 +22,7 @@ from app.db.models.entities import (
     Supplier,
     SupplierInvoice,
 )
-from app.services import invoicing, numbers, receiving
+from app.services import invoicing, numbers, po_send, receiving
 from app.services.po import export_to_erp, po_excel, po_pdf
 
 log = logging.getLogger("procureai.api.orders")
@@ -450,4 +450,26 @@ async def po_export_erp(po_id: str, ctx: Context = Depends(require("po:export"))
                 actor_label=ctx.user.email, entity_type="purchase_order", entity_id=po.id,
                 after=result, ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
+    return result
+
+
+@router.get("/purchase-orders/{po_id}/send-status",
+            summary="Whether this order can be sent to its supplier, and why not when it cannot")
+async def po_send_status(po_id: str, ctx: Context = Depends(require("po:export"))):
+    """The screen asks before the button is pressed, so a missing sender is a reason on the page."""
+    po = await _tenant_po(ctx, po_id)
+    status = await po_send.can_send(ctx.session, ctx.tenant, po)
+    status["sent_to"] = po.sent_to or None
+    status["send_count"] = po.send_count or 0
+    status["last_send_error"] = po.last_send_error or None
+    return status
+
+
+@router.post("/purchase-orders/{po_id}/send", summary="Send the purchase order to the supplier by email")
+async def po_send_endpoint(po_id: str, ctx: Context = Depends(require("po:export"))):
+    po = await _tenant_po(ctx, po_id)
+    result = await po_send.send_purchase_order(ctx.session, ctx.tenant, po, actor_id=ctx.user_id)
+    await ctx.session.commit()
+    if not result["ok"]:
+        raise HTTPException(status_code=502, detail={"message": result["error"], "to": result.get("to")})
     return result

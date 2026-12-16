@@ -40,6 +40,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "رابط بوابة المورد غير صالح.",
         "en": "This portal link is not valid.",
     },
+    "po_send_subject": {
+        "ar": "أمر شراء {code}",
+        "en": "Purchase order {code}",
+    },
+    "po_send_body": {
+        "ar": "تحية طيبة،\n\nمرفق أمر الشراء {code} من {tenant}. يرجى تأكيد الاستلام.\n\nمع التقدير،\n{tenant}",
+        "en": "Dear supplier,\n\nAttached is purchase order {code} from {tenant}. Please confirm receipt.\n\nBest regards,\n{tenant}",
+    },
     "invoice.void_needs_reason": {
         "ar": "إلغاء الفاتورة يحتاج سببًا.",
         "en": "Voiding an invoice needs a reason.",

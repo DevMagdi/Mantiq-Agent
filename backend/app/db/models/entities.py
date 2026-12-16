@@ -815,6 +815,13 @@ class PurchaseOrder(Base, UUIDMixin, AuditMixin, TenantMixin):
     lines: Mapped[list] = mapped_column(JSONVariant, default=list)
     document_html: Mapped[str] = mapped_column(Text, default="")
     erp_status: Mapped[str] = mapped_column(String(24), default="not_exported")
+    # Sending the order to the supplier. The audit trail stays the record of every send; these columns
+    # are a projection so a screen can render the state without folding the trail. `sent_to` holds the
+    # most recent recipient only — the trail holds all of them.
+    sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    sent_to: Mapped[str] = mapped_column(String(255), default="")
+    send_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_send_error: Mapped[str] = mapped_column(String(400), default="")
 
 
 # =====================================================================  post-PO lifecycle
@@ -1332,6 +1339,7 @@ class OutboxEvent(Base, UUIDMixin, TimestampMixin):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     available_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     published_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_error: Mapped[str] = mapped_column(String(400), default="")
 
 
 class RetentionPolicy(Base, UUIDMixin, TimestampMixin):
