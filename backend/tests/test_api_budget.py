@@ -13,7 +13,13 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from app.db.models.entities import Budget, BudgetLedgerEntry, PurchaseRequisition, Tenant
+from app.db.models.entities import (
+    Budget,
+    BudgetLedgerEntry,
+    PurchaseOrder,
+    PurchaseRequisition,
+    Tenant,
+)
 from app.db.session import SessionLocal
 from app.services import budget as budget_service
 
@@ -164,3 +170,67 @@ async def test_issuing_a_po_hardens_the_commitment(client, requester, buyer, mon
     assert po_entries, "the PO must carry its own commitment"
     released = [entry for entry in entries if entry.ref_type == "requisition" and entry.kind == "release"]
     assert released, "the requisition reservation must be released when the order hardens it"
+
+
+async def test_a_goods_receipt_turns_the_commitment_into_actual_spend(client, requester, buyer):
+    """Receiving is the moment the money is spent: committed falls, consumed rises, available holds."""
+    from app.db.models.entities import RFQ, Offer
+    from app.services import po as po_service
+    from app.services import receiving as receiving_service
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="100000")
+        await session.commit()
+        budget_id, category = budget.id, budget.category_code
+
+    pr_id = await _requisition(client, requester, total="1000")
+    await _code_to_budget(pr_id, category=category, total="1000")
+    assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
+                              headers=requester["headers"])).status_code == 200
+
+    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+                                  params={"page_size": 1})).json()["items"]
+    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+        "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
+    })
+    rfq_id = rfq.json()["id"]
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    supplier_id = detail["suppliers"][0]["supplier_id"]
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+                      json={"supplier_id": supplier_id, "unit_price": "1000", "lead_time_days": 10})
+    offer_id = next(o["id"] for o in (await client.get(f"/api/v1/rfqs/{rfq_id}",
+                                                       headers=buyer["headers"])).json()["offers"]
+                    if o["supplier_id"] == supplier_id)
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq_row = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
+        offer_row = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
+        po = await po_service.create_po_for_offer(session, tenant, rfq_row, offer_row, created_by=None)
+        await session.commit()
+        po_id, po_lines = po.id, list(po.lines)
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        po_row = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()
+        received = await receiving_service.create_receipt(
+            session, tenant, po_row,
+            lines=[{"line_no": index + 1, "received_qty": line["quantity"],
+                    "accepted_qty": line["quantity"]} for index, line in enumerate(po_lines)],
+            received_by=None,
+        )
+        await session.commit()
+    assert received.get("ok") is True, received
+
+    entries = await _ledger(budget_id)
+    consumed = [entry for entry in entries if entry.kind == "consume"]
+    assert consumed, [entry.kind for entry in entries]
+    assert consumed[0].ref_type == "receipt"
+    async with SessionLocal() as session:
+        state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
+    assert state["consumed"] > 0
+    assert state["committed"] >= 0
+    assert state["available"] == state["amount"] - state["committed"] - state["consumed"]

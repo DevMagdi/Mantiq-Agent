@@ -203,6 +203,17 @@ async def consume(session: AsyncSession, tenant: Tenant, budget: Budget, *, amou
     existing = await _existing(session, budget.id, kind=CONSUME, ref_type=ref_type, ref_id=ref_id)
     if existing:
         return existing
+    state = await budget_state(session, tenant.id, budget.id)
+    rate = await get_fx_rate(session, (currency or budget.currency).upper()[:3], budget.currency,
+                             tenant_id=tenant.id)
+    requested = numbers.money(amount * rate)
+    if requested > state["committed"]:
+        # Actual spend cannot exceed what was committed for it: that would be a movement nobody
+        # approved, and it would make the three numbers stop reconciling.
+        raise BudgetError(
+            f"cannot consume {requested} {budget.currency} on budget {budget.code}: only "
+            f"{state['committed']} is committed"
+        )
     return await _entry(session, tenant, budget, kind=CONSUME, amount=amount,
                         currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
                         actor_type=actor_type, actor_id=actor_id, reason=reason)

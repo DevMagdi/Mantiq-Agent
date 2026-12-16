@@ -19,7 +19,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import audit
 from app.core.config import settings
-from app.db.models.entities import GoodsReceipt, PurchaseOrder, Supplier, Tenant, User
+from app.db.models.entities import (
+    RFQ,
+    GoodsReceipt,
+    PurchaseOrder,
+    PurchaseRequisition,
+    Supplier,
+    Tenant,
+    User,
+)
 from app.services import numbers, p2p
 from app.services.common import lock_for_update, next_code, notify, notify_role
 
@@ -191,10 +199,56 @@ async def create_receipt(session: AsyncSession, tenant: Tenant, po: PurchaseOrde
                       body=f"Warehouse recorded {receipt.code}. Confirm the items match the request.",
                       link=f"/purchase-orders/{po.id}", severity="warning")
     await p2p.touch(session, tenant.id, po, actor_id=received_by, source="goods_receipt")
+    await _consume_budget(session, tenant, po, receipt, received_by)
     log.info("goods receipt %s recorded for PO %s", receipt.code, po.code)
     return {"ok": True, "receipt_id": receipt.id, "code": receipt.code, "status": receipt.status,
             "po_status": po.status, "supplier": supplier.name if supplier else "",
             "discrepancy": receipt.discrepancy, "issues": issues}
+
+
+async def _consume_budget(session: AsyncSession, tenant: Tenant, po: PurchaseOrder,
+                          receipt: GoodsReceipt, received_by: str | None) -> None:
+    """Received goods convert that part of the commitment into actual spend.
+
+    Silent when the order's requisition is not coded to a budget. The invoice does not consume a
+    second time: the goods arriving is the moment the money is spent, and invoicing settles the same
+    amount. A price variance between the order and the invoice is a separate concern.
+    """
+    from app.services import budget as budget_service
+
+    if not po.rfq_id:
+        return
+    rfq_row = (await session.execute(select(RFQ).where(RFQ.id == po.rfq_id))).scalar_one_or_none()
+    if not rfq_row or not rfq_row.pr_id:
+        return
+    pr = (await session.execute(
+        select(PurchaseRequisition).where(PurchaseRequisition.id == rfq_row.pr_id))).scalar_one_or_none()
+    if not pr:
+        return
+    budget = await budget_service.resolve_for(session, tenant, cost_center_id=pr.cost_center_id,
+                                              category_code=pr.category_code)
+    if not budget:
+        return
+    # Value the delivery at the order's own prices: accepted quantity per line, times the price the
+    # order was placed at (a receipt carries quantities, not money).
+    prices = {row["line_no"]: numbers.parse_decimal(row.get("unit_price")) or Decimal("0")
+              for row in po_lines(po)}
+    received_value = numbers.money(sum(
+        ((numbers.parse_decimal(line.get("accepted_qty")) or Decimal("0"))
+         * prices.get(int(line.get("line_no") or 0), Decimal("0"))
+         for line in (receipt.lines or [])), Decimal("0")
+    ))
+    if received_value <= 0:
+        return
+    try:
+        await budget_service.consume(session, tenant, budget, amount=received_value,
+                                     currency=po.currency, ref_type="receipt", ref_id=receipt.id,
+                                     actor_type="user", actor_id=received_by,
+                                     reason=f"receipt {receipt.code} for {po.code}")
+    except budget_service.BudgetError as exc:
+        # Never lose the delivery because the budget does not reconcile: the receipt stands, the
+        # mismatch is logged for a human.
+        log.warning("budget consumption skipped for receipt %s: %s", receipt.code, exc)
 
 
 async def discrepancy_summary(session: AsyncSession, tenant_id: str, po: PurchaseOrder,
