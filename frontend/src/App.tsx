@@ -16,6 +16,7 @@ import SettingsPage from "./pages/SettingsPage";
 import InboxPage from "./pages/InboxPage";
 import TemplatesPage from "./pages/TemplatesPage";
 import BudgetsPage from "./pages/BudgetsPage";
+import AdminPage from "./pages/AdminPage";
 import VoiceCallsPage from "./pages/VoiceCallsPage";
 import AssistantPage from "./pages/AssistantPage";
 import PublicFormPage from "./pages/PublicFormPage";
@@ -114,6 +115,11 @@ export default function App() {
         <Route path="/approvals" element={
             <RequirePermission permission={PERM.approvalRead}>
               <ApprovalsPage />
+            </RequirePermission>
+          } />
+        <Route path="/admin" element={
+            <RequirePermission permission={PERM.adminUsers}>
+              <AdminPage />
             </RequirePermission>
           } />
         <Route path="/budgets" element={

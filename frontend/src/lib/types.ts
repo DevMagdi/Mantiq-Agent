@@ -1405,3 +1405,30 @@ export type RequisitionCoding = BudgetScope & {
   locked: boolean;
   budget: Budget | null;
 };
+
+/* ------------------------------------------------------------------ administration */
+
+export type AdminUser = {
+  id: string;
+  email: string;
+  full_name: string;
+  full_name_ar: string;
+  roles: string[];
+  is_active: boolean;
+  mfa_enabled: boolean;
+  must_change_password: boolean;
+  last_login_at: string | null;
+  job_title: string;
+};
+
+export type RoleCatalogueItem = { code: string; name: string; name_ar: string; permissions: string[] };
+
+export type PermissionInfo = { code: string; description: string };
+
+export type ApprovalLimitRow = {
+  id: string;
+  role_code: string;
+  category_code: string | null;
+  max_amount: string;
+  currency: string;
+};

@@ -16,6 +16,7 @@ import {
   Settings,
   Sparkles,
   Truck,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -85,6 +86,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: "/analytics", key: "analytics", icon: BarChart3, permission: PERM.reportRead },
       { to: "/activity", key: "agents", icon: Activity, permission: PERM.auditRead },
       { to: "/assistant", key: "assistant", icon: Sparkles, permission: PERM.assistantUse },
+      { to: "/admin", key: "admin", icon: Users, permission: PERM.adminUsers },
       { to: "/settings", key: "settings", icon: Settings, permission: PERM.settingsRead },
     ],
   },
