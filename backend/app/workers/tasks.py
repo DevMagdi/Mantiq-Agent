@@ -19,7 +19,22 @@ log = logging.getLogger("procureai.workers")
 
 
 def _run(coro: Any) -> Any:
-    return asyncio.run(coro)
+    """Run one task's coroutine on its own event loop.
+
+    Every task calls asyncio.run(), which creates a fresh loop. The async engine keeps a pool, and a pooled
+    asyncpg connection stays bound to the loop that opened it, so the second task in a worker process failed
+    with "attached to a different loop" on PostgreSQL (SQLite hides this). The pool is therefore disposed
+    when the task finishes, so no connection outlives its loop.
+    """
+    from app.db.session import engine
+
+    async def _guarded() -> Any:
+        try:
+            return await coro
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(_guarded())
 
 
 async def _tenants(session) -> list[Tenant]:
