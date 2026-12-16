@@ -114,6 +114,9 @@ async def submit_form(session: AsyncSession, token: str, payload: dict) -> dict:
     from app.services.extraction import ExtractionPayload, ensure_thread, extract_offer
 
     row, rfq, supplier = await _load_form(session, token)
+    from app.db.models.entities import Tenant
+
+    tenant = (await session.execute(select(Tenant).where(Tenant.id == rfq.tenant_id))).scalar_one()
     currency = (payload.get("currency") or rfq.currency or "EGP").upper()
     if currency not in numbers.SUPPORTED_CURRENCIES:
         raise ValidationFailed(_msg("portal.currency_unsupported", tenant), code="portal.currency_unsupported",
@@ -131,7 +134,6 @@ async def submit_form(session: AsyncSession, token: str, payload: dict) -> dict:
         raise ValidationFailed(_msg("portal.no_positive_price", tenant), code="portal.no_positive_price")
 
     body = _quote_text(rfq, supplier, cleaned, payload)
-    from app.db.models.entities import Tenant
 
     tenant = (await session.execute(select(Tenant).where(Tenant.id == rfq.tenant_id))).scalar_one()
     thread = await ensure_thread(session, tenant, rfq, supplier, "web_form", subject=f"RFQ {rfq.code}")
@@ -176,9 +178,9 @@ async def _load_portal(session: AsyncSession, token: str) -> tuple[SupplierPorta
         select(SupplierPortalToken).where(SupplierPortalToken.token == token)
     )).scalar_one_or_none()
     if not row:
-        raise NotFound(_msg("portal.profile_invalid", tenant), code="portal.profile_invalid")
+        raise NotFound(_msg("portal.profile_invalid"), code="portal.profile_invalid")
     if row.expires_at and row.expires_at < datetime.now(UTC):
-        raise ValidationFailed("This portal link has expired.")
+        raise ValidationFailed(_msg("portal.link_expired"), code="portal.link_expired")
     supplier = (await session.execute(select(Supplier).where(Supplier.id == row.supplier_id))).scalar_one_or_none()
     if not supplier:
         raise NotFound("This portal link is no longer available.")

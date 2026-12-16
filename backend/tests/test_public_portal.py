@@ -77,7 +77,8 @@ async def test_unknown_and_expired_tokens_are_rejected(client) -> None:
         await session.commit()
     resp = await client.get("/api/v1/public/form/expired-token-for-tests")
     assert resp.status_code == 422
-    assert "expired" in resp.json()["detail"].lower()
+    # The code is the contract; the sentence is rendered in the tenant's language.
+    assert resp.json()["code"] == "portal.link_expired", resp.json()
 
 
 async def test_closed_rfq_form_is_refused(client, buyer) -> None:
