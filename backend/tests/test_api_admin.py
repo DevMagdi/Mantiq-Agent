@@ -306,7 +306,8 @@ async def test_billing_usage_invoices_and_export(client, admin, manager):
 
     export = await client.get("/api/v1/billing/usage-export", headers=admin["headers"])
     assert export.status_code == 200
-    assert export.text.splitlines()[0] == "timestamp,kind,quantity,cost_usd"
+    # The export follows the tenant's language (the demo tenant is Arabic), like every other document.
+    assert export.text.splitlines()[0].lstrip("\ufeff") == "التاريخ,النوع,الكمية,التكلفة بالدولار"
 
 
 # ------------------------------------------------------------ activity & alerts

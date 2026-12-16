@@ -80,3 +80,12 @@ def test_numbers_are_formatted_the_same_way_in_every_document():
     assert "ج.م" in documents.money("12500", arabic, "EGP") or "EGP" in documents.money(
         "12500", arabic, "EGP")
     assert documents.date(None, arabic) == ""
+
+
+async def test_the_usage_export_speaks_the_tenant_language(client, admin):
+    """An export with English headers is the same defect as an English column in a spreadsheet."""
+    arabic = await client.get("/api/v1/billing/usage-export", headers=admin["headers"])
+    assert arabic.status_code == 200, arabic.text
+    first = arabic.text.splitlines()[0].lstrip("\ufeff")
+    assert first == "التاريخ,النوع,الكمية,التكلفة بالدولار", first
+    assert not LATIN.search(first), first

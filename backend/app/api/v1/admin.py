@@ -566,9 +566,17 @@ async def usage_export(ctx: Context = Depends(require("admin:billing"))):
         select(UsageEvent).where(UsageEvent.tenant_id == ctx.tenant_id)
         .order_by(UsageEvent.occurred_at.desc()).limit(5000)
     )).scalars().all())
-    lines = ["timestamp,kind,quantity,cost_usd"]
+    # The export speaks the tenant's language like every other document, and carries a BOM so a
+    # spreadsheet opens Arabic headers as Arabic instead of mojibake.
+    from app.services import documents
+
+    arabic = documents.language(ctx.tenant) == "ar"
+    header = ("التاريخ,النوع,الكمية,التكلفة بالدولار" if arabic
+              else "timestamp,kind,quantity,cost_usd")
+    lines = [header]
     lines += [f"{r.occurred_at.isoformat()},{r.kind},{r.quantity},{r.cost_usd}" for r in rows]
-    return Response("\n".join(lines), media_type="text/csv",
+    body = "\n".join(lines)
+    return Response("\ufeff" + body if arabic else body, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="usage.csv"'})
 
 
