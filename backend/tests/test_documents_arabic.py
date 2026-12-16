@@ -89,3 +89,29 @@ async def test_the_usage_export_speaks_the_tenant_language(client, admin):
     first = arabic.text.splitlines()[0].lstrip("\ufeff")
     assert first == "التاريخ,النوع,الكمية,التكلفة بالدولار", first
     assert not LATIN.search(first), first
+
+
+def test_the_purchase_order_prints_the_arabic_city_and_falls_back_to_the_latin_one():
+    """A supplier line must never print an empty city: Arabic when it exists, the stored one otherwise."""
+    from app.db.models.entities import PurchaseOrder
+    from app.services.po import render_po_html
+
+    tenant = _tenant("ar")
+    po = _po()
+    rfq = __import__("types").SimpleNamespace(code="RFQ-2026-00003", incoterm="DAP",
+                                              delivery_location="Cairo", payment_terms="Net 30")
+    with_arabic = __import__("types").SimpleNamespace(name="Delta Steel", name_ar="مصنع الدلتا",
+                                                      city="Cairo", city_ar="القاهرة", country="EG")
+    without = __import__("types").SimpleNamespace(name="Delta Steel", name_ar="مصنع الدلتا",
+                                                 city="Cairo", city_ar="", country="EG")
+    arabic_html = render_po_html(tenant, rfq, with_arabic, po)
+    fallback_html = render_po_html(tenant, rfq, without, po)
+    # Only the supplier line matters here: the delivery location is free data and stays as stored.
+    def supplier_line(html: str) -> str:
+        return next(line for line in html.splitlines() if "المورد" in line)
+
+    assert "القاهرة" in supplier_line(arabic_html), supplier_line(arabic_html)
+    assert "Cairo" not in supplier_line(arabic_html), supplier_line(arabic_html)
+    assert "مصر" in supplier_line(arabic_html), supplier_line(arabic_html)
+    assert "Cairo" in supplier_line(fallback_html), supplier_line(fallback_html)
+    assert "مصر" in supplier_line(fallback_html), supplier_line(fallback_html)

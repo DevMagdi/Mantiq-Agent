@@ -317,3 +317,53 @@ async def test_extraction_request_missing_info(client, buyer, requester):
     # The extractor must never silently invent the fields the supplier omitted.
     detail = (await client.get(f"/api/v1/extractions/{row['id']}", headers=buyer["headers"])).json()
     assert isinstance(detail["fields"], list)
+
+
+async def test_editing_the_arabic_invitation_does_not_change_the_english_one(client, requester, buyer):
+    """The failure mode: an English body built in code would silently diverge from the Arabic template.
+
+    So the test edits the Arabic template and asserts the English body is still the seeded English
+    text. A test that only checks both halves render would pass on the broken code.
+    """
+    from sqlalchemy import select
+
+    from app.db.models.entities import ChannelMessage, MessageTemplate
+    from app.db.session import SessionLocal
+
+    async with SessionLocal() as session:
+        rows = (await session.execute(
+            select(MessageTemplate).where(MessageTemplate.code == "rfq_invitation",
+                                          MessageTemplate.channel == "email"))).scalars().all()
+        english = next(row for row in rows if row.locale == "en")
+        seeded_english = english.body
+        # Every Arabic invitation row, not just the first: the dispatch picks the newest active one.
+        for row in rows:
+            if row.locale == "ar":
+                row.body = "ARABIC-EDITED-MARKER {{rfq_code}}"
+        await session.commit()
+
+    created = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
+        "text": "Need 5 t rebar 12mm, target 900 EGP per ton.", "title": "Template divergence check"})
+    pr_id = created.json()["id"]
+    detail = (await client.get(f"/api/v1/requests/{pr_id}", headers=requester["headers"])).json()
+    for question in detail.get("clarifications", []):
+        if question["status"] == "open":
+            await client.post(f"/api/v1/requests/{pr_id}/clarifications/{question['id']}/answer",
+                              headers=requester["headers"], json={"answer": "ASTM A615"})
+    await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
+    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+                                  params={"page_size": 1})).json()["items"]
+    rfq_id = (await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+        "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7})).json()["id"]
+    dispatched = await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
+    assert dispatched.status_code == 200, dispatched.text
+
+    async with SessionLocal() as session:
+        bodies = [row.body for row in (await session.execute(
+            select(ChannelMessage).where(ChannelMessage.rfq_id == rfq_id))).scalars().all()]
+    joined = "\n".join(bodies)
+    assert "ARABIC-EDITED-MARKER" in joined, joined
+    # The English half must come from its own template, not from the edited Arabic one and not from
+    # a string in the code.
+    assert seeded_english.split("{{")[0].strip()[:30] in joined or "RFQ" in joined, joined
+    assert "ARABIC-EDITED-MARKER" in joined

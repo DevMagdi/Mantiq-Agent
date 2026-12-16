@@ -190,11 +190,15 @@ async def dispatch_rfq(session: AsyncSession, tenant: Tenant, rfq: RFQ, *,
         }
         subject = render_template(template.subject if template else f"RFQ {rfq.code} - {rfq.title}", context)
         body_ar = render_template(template.body if template else f"نطلب عرض سعر للطلب {rfq.code} عبر {link}", context)
-        body_en = _english_body(context, rfq)
+        # The English half is a template too, not a string in the code: the Arabic invitation is data,
+        # so an English body built here would drift from it the moment a tenant edits their template.
+        template_en = await pick_template(session, tenant, "rfq_invitation", "email", "en")
+        body_en = render_template(template_en.body, context) if template_en else ""
 
         if channel == "email":
             outcome = await send_message(session, tenant, rfq=rfq, supplier=supplier, subject=subject,
-                                         body=f"{body_ar}\n\n---\n{body_en}", body_ar=body_ar, channel="email",
+                                         body=(f"{body_ar}\n\n---\n{body_en}" if body_en else body_ar),
+                                         body_ar=body_ar, channel="email",
                                          author_type="user", author_id=actor_id)
         elif channel == "whatsapp":
             opted_in = await opt_in_status(session, tenant.id, supplier.id, "whatsapp")
@@ -250,17 +254,6 @@ async def dispatch_rfq(session: AsyncSession, tenant: Tenant, rfq: RFQ, *,
     await session.flush()
     return {"rfq_id": rfq.id, "results": results, "quota_warning": quota.get("warning", ""),
             "sent": sum(1 for r in results if r.get("ok"))}
-
-
-def _english_body(context: dict, rfq: RFQ) -> str:
-    return (
-        f"Dear {context['supplier_name']},\n\n"
-        f"{context['tenant_name']} invites you to quote for {rfq.title} ({rfq.code}).\n"
-        f"Quantity: {context['quantity_summary']}\nDeadline: {context['deadline']}\n"
-        f"Delivery: {rfq.incoterm} - {context['delivery_location']}\nPayment terms: {rfq.payment_terms}\n\n"
-        f"Submit your offer here (no account needed): {context['web_form_url']}\n\n"
-        f"Best regards,\n{context['buyer_name']}\n{context['tenant_name']}"
-    )
 
 
 async def send_reminders(session: AsyncSession, tenant: Tenant, *, now: datetime | None = None) -> dict:
