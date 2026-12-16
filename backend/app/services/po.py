@@ -149,8 +149,9 @@ def render_po_html(tenant: Tenant, rfq: RFQ, supplier: Supplier, po: PurchaseOrd
 
     arabic = documents.is_rtl(tenant)
     supplier_name = (getattr(supplier, "name_ar", None) if arabic else None) or supplier.name
-    place = ", ".join(part for part in (getattr(supplier, "city", None),
-                                        getattr(supplier, "country", None)) if part)
+    place = ", ".join(part for part in (
+        (getattr(supplier, "city_ar", None) if arabic else None) or getattr(supplier, "city", None),
+        documents.country_text(getattr(supplier, "country", None), tenant)) if part)
     rows = "".join(
         f"<tr><td>{line['description']}</td><td style='text-align:end'>{line['quantity']} {line['uom']}</td>"
         f"<td style='text-align:end'>{documents.money(line['unit_price'], tenant, po.currency)}</td>"
@@ -177,7 +178,7 @@ def render_po_html(tenant: Tenant, rfq: RFQ, supplier: Supplier, po: PurchaseOrd
 <p><strong>{L("supplier_label")}:</strong> {supplier_name}{f" · {place}" if place else ""}</p>
 <p><strong>{L("delivery_label")}:</strong> {rfq.incoterm} —
  {rfq.delivery_location or L("buyer_premises")} · <strong>{L("payment_label")}:</strong>
- {rfq.payment_terms}</p>
+ {documents.payment_terms_text(rfq.payment_terms, tenant)}</p>
 <table><thead><tr><th>{L("description")}</th><th style="text-align:end">{L("quantity")}</th>
 <th style="text-align:end">{L("unit_price")}</th><th style="text-align:end">{L("line_total")}</th>
 </tr></thead>
@@ -327,8 +328,9 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
         name = (getattr(supplier, "name_ar", None) if documents.is_rtl(doc_tenant) else None) \
             or supplier.name
         line = f"{L('supplier_label')}: {name}"
-        city = getattr(supplier, "city", None)
-        country = getattr(supplier, "country", None)
+        city = (getattr(supplier, "city_ar", None) if documents.is_rtl(doc_tenant) else None) \
+            or getattr(supplier, "city", None)
+        country = documents.country_text(getattr(supplier, "country", None), doc_tenant)
         if city or country:
             line += f" · {', '.join(part for part in (city, country) if part)}"
         draw_mixed(line, meta_y, 8.5)
@@ -336,9 +338,11 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
     rfq_bits = []
     if rfq is not None and getattr(rfq, "code", None):
         rfq_bits.append(f"{L('rfq_label')}: {rfq.code}")
+    # The incoterm is deliberately not translated: it is the term on the shipping documents.
     incoterm = getattr(rfq, "incoterm", None) if rfq is not None else None
     delivery = getattr(rfq, "delivery_location", None) if rfq is not None else None
-    payment = getattr(rfq, "payment_terms", None) if rfq is not None else None
+    payment = documents.payment_terms_text(
+        getattr(rfq, "payment_terms", None) if rfq is not None else None, doc_tenant)
     if incoterm or delivery:
         rfq_bits.append(f"{L('delivery_label')}: "
                         f"{' — '.join(p for p in (incoterm, delivery or L('buyer_premises')) if p)}")

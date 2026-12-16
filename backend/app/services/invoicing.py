@@ -599,3 +599,26 @@ def invoice_view(invoice: SupplierInvoice) -> dict:
         "match_result": invoice.match_result or {}, "payment_suggestion": invoice.payment_suggestion or {},
         "approved_by": invoice.approved_by, "approved_at": invoice.approved_at, "notes": invoice.notes,
     }
+
+
+def invoice_document(tenant, invoice, po, supplier=None) -> bytes:
+    """The supplier invoice as a document, in the tenant's language."""
+    from app.services import documents
+
+    def L(key: str) -> str:
+        return documents.label(key, tenant)
+
+    meta = [(L("invoice_number"), invoice.number), (L("po_number"), po.code),
+            (L("supplier_label"), getattr(supplier, "name_ar", None) or getattr(supplier, "name", "")),
+            (L("date"), documents.date(getattr(invoice, "invoice_date", None), tenant)),
+            (L("status"), documents.status_text(getattr(invoice, "status", ""), tenant))]
+    rows = [[line.get("description", ""), str(line.get("quantity", "")), str(line.get("uom", "")),
+             documents.money(line.get("unit_price"), tenant, getattr(invoice, "currency", None)),
+             documents.money(line.get("line_total"), tenant, getattr(invoice, "currency", None))]
+            for line in (invoice.lines or [])]
+    return documents.render_table_pdf(
+        tenant=tenant, title_key="invoice", code=invoice.number, meta=meta,
+        columns=[L("description"), L("quantity"), L("uom"), L("unit_price"), L("line_total")],
+        rows=rows,
+        total=(L("total"), documents.money(invoice.total, tenant, getattr(invoice, "currency", None))),
+        notes=[L("invoice_note")])

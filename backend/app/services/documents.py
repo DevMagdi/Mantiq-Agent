@@ -6,6 +6,7 @@ English header, and the same amount must read the same way in the PDF, the sprea
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from decimal import Decimal
 
@@ -59,6 +60,17 @@ LABELS: dict[str, dict[str, str]] = {
     "accepted": {"ar": "المقبول", "en": "Accepted"},
     "rejected": {"ar": "المرفوض", "en": "Rejected"},
     "status": {"ar": "الحالة", "en": "Status"},
+    "status_matched": {"ar": "مطابقة", "en": "Matched"},
+    "status_confirmed": {"ar": "مؤكد", "en": "Confirmed"},
+    "status_received": {"ar": "مستلم", "en": "Received"},
+    "status_rejected": {"ar": "مرفوض", "en": "Rejected"},
+    "status_issued": {"ar": "صادر", "en": "Issued"},
+    "status_paid": {"ar": "مدفوع", "en": "Paid"},
+    "status_partially_received": {"ar": "مستلم جزئيًا", "en": "Partially received"},
+    "status_pending": {"ar": "قيد المراجعة", "en": "Pending"},
+    "status_approved": {"ar": "معتمد", "en": "Approved"},
+    "invoice_note": {"ar": "المبالغ كما وردت في فاتورة المورد.", "en": "Amounts as stated on the supplier's invoice."},
+    "receipt_note": {"ar": "الكميات كما استلمها المخزن، والمقبول منها فقط هو ما يُحتسب.", "en": "Quantities as received by the warehouse; only the accepted quantity is counted."},
 }
 
 
@@ -77,6 +89,42 @@ def label(key: str, tenant) -> str:  # noqa: ANN001
     if entry is None:
         raise KeyError(f"no document label for {key!r}")
     return entry[language(tenant)]
+
+
+COUNTRY_AR = {"EG": "مصر", "SA": "المملكة العربية السعودية", "AE": "الإمارات", "QA": "قطر",
+              "KW": "الكويت", "BH": "البحرين", "OM": "عُمان", "JO": "الأردن", "MA": "المغرب",
+              "US": "الولايات المتحدة", "GB": "المملكة المتحدة", "DE": "ألمانيا", "CN": "الصين",
+              "TR": "تركيا", "IN": "الهند"}
+
+#: Incoterms stay in Latin on purpose: DAP, FOB and CIF are the terms on the shipping documents, and a
+#: translated incoterm is a term the port does not recognise. Do not "fix" this into Arabic.
+INCOTERMS_LATIN = frozenset({"EXW", "FCA", "FAS", "FOB", "CFR", "CIF", "CPT", "CIP", "DAP", "DPU", "DDP"})
+
+
+def country_text(code: str | None, tenant) -> str:  # noqa: ANN001
+    """The country in the tenant's language, from a lookup, never a machine translation at render time."""
+    if not code:
+        return ""
+    if language(tenant) == "ar":
+        return COUNTRY_AR.get((code or "").upper()[:2], code)
+    return code
+
+
+def payment_terms_text(value: str | None, tenant) -> str:  # noqa: ANN001
+    """A structured payment term renders as prose; free text typed by a user is passed through."""
+    if not value:
+        return ""
+    text = value.strip()
+    match = re.fullmatch(r"(?i)net\s*(\d{1,3})", text)
+    if match and language(tenant) == "ar":
+        return f"صافي {match.group(1)} يوم"
+    return text
+
+
+def status_text(value: str, tenant) -> str:  # noqa: ANN001
+    """A status code is data, but an English code inside an Arabic document is still English."""
+    key = f"status_{(value or '').strip().lower()}"
+    return LABELS[key][language(tenant)] if key in LABELS else (value or "")
 
 
 def money(value, tenant, currency: str | None = None) -> str:  # noqa: ANN001
@@ -124,3 +172,125 @@ def prepare_sheet(sheet, tenant, widths: list[int] | None = None) -> None:  # no
     sheet.page_setup.fitToWidth = 1
     sheet.page_setup.fitToHeight = 0
     sheet.page_setup.orientation = "landscape"
+
+
+def render_table_pdf(*, tenant, title_key: str, code: str, meta: list[tuple[str, str]],
+                     columns: list[str], rows: list[list[str]], total: tuple[str, str] | None = None,
+                     notes: list[str] | None = None) -> bytes:
+    """A one-page document in the tenant's language: header, meta pairs, table, total, notes.
+
+    The invoice and the goods receipt are built from this, so they share the vocabulary, the number
+    format and the right-to-left handling with the purchase order instead of growing their own.
+    """
+    import io
+
+    from reportlab.lib.colors import HexColor
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.pdfgen import canvas
+
+    from app.services.pdf_fonts import layout, paragraph_is_rtl, shaped
+
+    NAVY, GOLD, GRAY, LINE = (HexColor("#16283f"), HexColor("#a8841a"), HexColor("#7a8494"),
+                              HexColor("#d9dce2"))
+    buffer = io.BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    width, height = A4
+    left, right = 18 * mm, width - 18 * mm
+    usable = right - left
+
+    def draw_mixed(text: str, y: float, size: float, *, bold: bool = False, color=NAVY,
+                   anchor: str = "auto") -> None:
+        runs = layout(text, size, bold=bold)
+        total_width = sum(w for _, _, w in runs)
+        if anchor == "right":
+            x = right - total_width
+        elif anchor == "left":
+            x = left
+        else:
+            x = right - total_width if paragraph_is_rtl(text) else left
+        pdf.setFillColor(color)
+        for run, font, run_width in runs:
+            pdf.setFont(font, size)
+            pdf.drawString(x, y, shaped(run, font, size))
+            x += run_width
+
+    def hr(y: float, color=LINE, width_pt: float = 0.5) -> None:
+        pdf.setStrokeColor(color)
+        pdf.setLineWidth(width_pt)
+        pdf.line(left, y, right, y)
+
+    pdf.setTitle(f"{label(title_key, tenant)} {code}")
+    pdf.setAuthor("ProcureAI")
+    pdf.setSubject(label(title_key, tenant))
+
+    draw_mixed(label("brand", tenant), height - 15 * mm, 9.5, bold=True)
+    draw_mixed(label(title_key, tenant), height - 22 * mm, 16, bold=True, color=GOLD, anchor="right")
+    hr(height - 26 * mm, color=GOLD, width_pt=1.1)
+    draw_mixed(code, height - 38 * mm, 19, bold=True)
+
+    y = height - 50 * mm
+    for label_text, value_text in meta:
+        draw_mixed(f"{label_text}: {value_text}", y, 8.5)
+        y -= 4.8 * mm
+    y -= 1.5 * mm
+    hr(y)
+
+    # Column layout: the first column takes the larger share, the rest divide what is left. In an
+    # Arabic table the first column is the rightmost one, so each column's right edge is measured from
+    # the right margin; in an English one it is measured from the left.
+    count = max(len(columns), 1)
+    first_width = usable * (0.38 if count > 3 else 0.46 if count > 2 else 0.6)
+    widths = [first_width] + [(usable - first_width) / (count - 1)] * (count - 1) if count > 1 \
+        else [usable]
+    if is_rtl(tenant):
+        column_edges = [right - sum(widths[:index]) for index in range(count)]
+    else:
+        column_edges = [left + sum(widths[:index + 1]) for index in range(count)]
+    y -= 6 * mm
+    for index, name in enumerate(columns):
+        runs = layout(name, 7.5, bold=True)
+        x = column_edges[index] - sum(w for _, _, w in runs)
+        pdf.setFillColor(GRAY)
+        for run, font, run_width in runs:
+            pdf.setFont(font, 7.5)
+            pdf.drawString(x, y, shaped(run, font, 7.5))
+            x += run_width
+    hr(y - 2 * mm)
+    y -= 6 * mm
+
+    def trim(text: str, size: float, max_width: float) -> str:
+        if sum(w for _, _, w in layout(text, size)) <= max_width:
+            return text
+        while text and sum(w for _, _, w in layout(f"{text}...", size)) > max_width:
+            text = text[:-1]
+        return f"{text}..."
+
+    for row in rows:
+        for index, cell in enumerate(row):
+            value = trim(str(cell), 8.5, widths[index] - 4 * mm)
+            runs = layout(value, 8.5)
+            start = column_edges[index] - sum(w for _, _, w in runs)
+            x = start
+            pdf.setFillColor(NAVY)
+            for run, font, run_width in runs:
+                pdf.setFont(font, 8.5)
+                pdf.drawString(x, y, shaped(run, font, 8.5))
+                x += run_width
+        y -= 5.5 * mm
+        if y < 30 * mm:
+            pdf.showPage()
+            y = height - 25 * mm
+    hr(y - 1 * mm)
+
+    if total is not None:
+        draw_mixed(f"{total[0]}: {total[1]}", y - 8 * mm, 12.5, bold=True, color=NAVY, anchor="right")
+    note_y = y - 14 * mm
+    for note in notes or []:
+        draw_mixed(note, note_y, 6.5, color=GRAY, anchor="right")
+        note_y -= 4 * mm
+    hr(16 * mm)
+    draw_mixed(label("approval_note", tenant), 11 * mm, 6.5, color=GRAY)
+    pdf.showPage()
+    pdf.save()
+    return buffer.getvalue()

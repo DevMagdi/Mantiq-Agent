@@ -504,3 +504,25 @@ def receipt_view(receipt: GoodsReceipt) -> dict:
         "confirmation_checks": receipt.confirmation_checks or {},
         "confirmation_comment": receipt.confirmation_comment,
     }
+
+
+def receipt_document(tenant, receipt, po, supplier=None) -> bytes:
+    """The goods receipt as a document, in the tenant's language."""
+    from app.services import documents
+
+    def L(key: str) -> str:
+        return documents.label(key, tenant)
+
+    meta = [(L("receipt_number"), receipt.code), (L("po_number"), po.code),
+            (L("supplier_label"), getattr(supplier, "name_ar", None) or getattr(supplier, "name", "")),
+            (L("received_at"), documents.date(getattr(receipt, "received_at", None), tenant)),
+            (L("delivery_note"), getattr(receipt, "delivery_note_ref", "") or ""),
+            (L("warehouse"), getattr(receipt, "warehouse", "") or ""),
+            (L("status"), documents.status_text(getattr(receipt, "status", ""), tenant))]
+    rows = [[line.get("description", ""), str(line.get("received_qty", "")),
+             str(line.get("accepted_qty", "")), str(line.get("rejected_qty", "")), line.get("uom", "")]
+            for line in (receipt.lines or [])]
+    return documents.render_table_pdf(
+        tenant=tenant, title_key="goods_receipt", code=receipt.code, meta=meta,
+        columns=[L("description"), L("quantity"), L("accepted"), L("rejected"), L("uom")],
+        rows=rows, total=None, notes=[L("receipt_note")])
