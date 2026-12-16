@@ -563,6 +563,58 @@ class LandedCostComponent(Base, UUIDMixin, TimestampMixin):
     notes: Mapped[str] = mapped_column(String(200), default="")
 
 
+# =====================================================================  budget control
+class Budget(Base, UUIDMixin, AuditMixin, TenantMixin):
+    """A spending envelope: one cost centre, one category, one period, one currency.
+
+    The amount is the cap. What has been spent against it is never stored here: it is the sum of the
+    append-only ledger, so a number on this row can never drift from the entries that justify it.
+    """
+
+    __tablename__ = "budget"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "cost_center_id", "category_code", "period_start",
+                         name="uq_budget_scope"),
+    )
+    code: Mapped[str] = mapped_column(String(24), index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    name_ar: Mapped[str] = mapped_column(String(160), default="")
+    period_start: Mapped[datetime] = mapped_column(UTCDateTime)
+    period_end: Mapped[datetime] = mapped_column(UTCDateTime)
+    cost_center_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    category_code: Mapped[str | None] = mapped_column(String(60), index=True)
+    amount: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
+    currency: Mapped[str] = mapped_column(String(3), default="EGP")
+    status: Mapped[str] = mapped_column(String(16), default="active")  # active|closed
+    notes: Mapped[str] = mapped_column(Text, default="")
+
+
+class BudgetLedgerEntry(Base, UUIDMixin, TenantMixin):
+    """Append-only movement against a budget. No update path, no delete path, ever.
+
+    `amount` is in the entry's own currency; `rate_to_base` is the rate actually used, so a later FX
+    change can never rewrite what a commitment cost on the day it was made.
+    """
+
+    __tablename__ = "budget_ledger_entry"
+    __table_args__ = (
+        Index("ix_budget_ledger_budget_created", "budget_id", "created_at"),
+        Index("ix_budget_ledger_ref", "ref_type", "ref_id"),
+    )
+    budget_id: Mapped[str] = mapped_column(String(36), index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # commit|consume|release|adjust
+    amount: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
+    currency: Mapped[str] = mapped_column(String(3), default="EGP")
+    rate_to_base: Mapped[Decimal] = mapped_column(Numeric(24, 10), default=Decimal("1"))
+    amount_base: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
+    ref_type: Mapped[str] = mapped_column(String(24), default="")
+    ref_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    actor_type: Mapped[str] = mapped_column(String(16), default="system")  # user|agent|system
+    actor_id: Mapped[str | None] = mapped_column(String(36))
+    reason: Mapped[str] = mapped_column(String(400), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+
+
 # =====================================================================  offers & negotiation
 class Offer(Base, UUIDMixin, AuditMixin, TenantMixin):
     __tablename__ = "offer"
