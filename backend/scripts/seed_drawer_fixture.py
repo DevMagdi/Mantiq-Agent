@@ -53,6 +53,24 @@ async def main() -> None:
             invite = (await session.execute(select(RFQSupplier))).scalars().first()
         rfq = (await session.execute(select(RFQ).where(RFQ.id == invite.rfq_id))).scalar_one()
         supplier = (await session.execute(select(Supplier).where(Supplier.id == invite.supplier_id))).scalar_one()
+        # Start from a clean slate for this RFQ so the run is repeatable: an extraction that already
+        # produced an offer would make the drawer's "create the offer" path look like a no-op.
+        from sqlalchemy import delete
+
+        from app.db.models.entities import ExtractedField, ExtractionResult, Offer, OfferLine
+
+        old_ids = [row.id for row in (await session.execute(
+            select(ExtractionResult).where(ExtractionResult.rfq_id == rfq.id))).scalars().all()]
+        old_offers = [row.id for row in (await session.execute(
+            select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all()]
+        if old_ids:
+            await session.execute(delete(ExtractedField).where(ExtractedField.extraction_id.in_(old_ids)))
+            await session.execute(delete(ExtractionResult).where(ExtractionResult.id.in_(old_ids)))
+        if old_offers:
+            await session.execute(delete(OfferLine).where(OfferLine.offer_id.in_(old_offers)))
+            await session.execute(delete(Offer).where(Offer.id.in_(old_offers)))
+        await session.commit()
+
         contact = await primary_contact(session, tenant, supplier.id)
         sender = ""
         if contact:

@@ -50,5 +50,13 @@ test("the drawer sets price and currency in one action", async ({ page }) => {
   expect(body.offer_id, "verifying the price must create the offer").toBeTruthy();
 
   await page.screenshot({ path: "/downloads/drawer-after.png", fullPage: true });
+
+  // The drawer shows the human's decision: the currency is theirs, verified, and the ambiguity
+  // block is gone. The offer row itself (currency, subtotal, created_by) is asserted by the backend
+  // suite; `offer_id` above is the server saying the offer exists.
+  const drawer = page.getByRole("dialog");
+  await expect(drawer).not.toContainText("CURRENCY_AMBIGUOUS");
+  await expect(drawer.locator("tr").filter({ hasText: "USD" }).first()).toBeVisible();
+
   expect(errors, "console errors in the drawer flow").toEqual([]);
 });
