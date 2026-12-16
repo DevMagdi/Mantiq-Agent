@@ -755,12 +755,22 @@ function VerificationDrawer({ extraction, onClose, onSaved }: { extraction: Extr
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
+  // A reply that named more than one currency carries a `currency_candidates` field. When it does,
+  // the price row offers the choice, so the human sets the number and the currency in one click.
+  const currencyCandidates = (detail.data?.fields ?? [])
+    .find((field) => field.name === "currency_candidates")
+    ?.value.split(",")
+    .filter(Boolean) ?? [];
+  const parsedCurrency = (detail.data?.fields ?? []).find((field) => field.name === "currency")?.value;
+  const [currency, setCurrency] = useState<string>(parsedCurrency || currencyCandidates[0] || "EGP");
+
   const verifyField = async (field: ExtractedField) => {
     if (!extraction) return;
     setBusy(true);
     try {
       await api.post(`/api/v1/extractions/${extraction.id}/fields/${field.id}/verify`, {
         value: edits[field.id] ?? field.value,
+        ...(currencyCandidates.length > 1 && field.name === "unit_price" ? { currency } : {}),
       });
       toast.push(`${field.name} ✓`, "ok");
       await detail.refetch();
@@ -838,12 +848,26 @@ function VerificationDrawer({ extraction, onClose, onSaved }: { extraction: Extr
                     ) : null}
                   </td>
                   <td>
-                    <input
-                      className="input py-1 text-sm"
-                      value={edits[field.id] ?? field.value}
-                      onChange={(event) => setEdits((current) => ({ ...current, [field.id]: event.target.value }))}
-                      aria-label={field.label}
-                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        className="input py-1 text-sm"
+                        value={edits[field.id] ?? field.value}
+                        onChange={(event) => setEdits((current) => ({ ...current, [field.id]: event.target.value }))}
+                        aria-label={field.label}
+                      />
+                      {field.name === "unit_price" && currencyCandidates.length > 1 ? (
+                        <select
+                          className="input py-1 text-sm"
+                          value={currency}
+                          onChange={(event) => setCurrency(event.target.value)}
+                          aria-label={t("common.currency")}
+                        >
+                          {currencyCandidates.map((code) => (
+                            <option key={code} value={code}>{code}</option>
+                          ))}
+                        </select>
+                      ) : null}
+                    </div>
                   </td>
                   <td className="text-2xs tabular">
                     <span className={cn(field.low_confidence && "text-[color:var(--warn-ink)]")}>{percent(field.confidence * 100)}</span>

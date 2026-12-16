@@ -515,6 +515,9 @@ async def get_extraction(extraction_id: str, ctx: Context = Depends(require("off
 
 class VerifyFieldIn(BaseModel):
     value: str | None = None
+    #: The human's currency choice, when the reply named more than one currency. Set with the same
+    #: click as the price so the two numbers can never come from different actions.
+    currency: str | None = None
 
 
 @router.post("/extractions/{extraction_id}/fields/{field_id}/verify", summary="One-click field verification")
@@ -528,18 +531,19 @@ async def verify_extraction_field(extraction_id: str, field_id: str, payload: Ve
     if not field:
         raise NotFound("Field not found.")
     field, created_offer = await verify_field(ctx.session, ctx.tenant, field, value=payload.value,
-                                              user_id=ctx.user_id)
+                                              user_id=ctx.user_id, currency=payload.currency)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="extraction.field_verified", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="extracted_field", entity_id=field.id,
-                after={"field": field.field_name, "value": field.value}, ip=ctx.ip,
-                request_id=ctx.request_id)
+                after={"field": field.field_name, "value": field.value,
+                       "currency": payload.currency}, ip=ctx.ip, request_id=ctx.request_id)
     if created_offer:
         # The offer exists because a human typed the price the reply did not contain.
         await audit(ctx.session, tenant_id=ctx.tenant_id, action="extraction.offer_created_by_human",
                     actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="offer",
                     entity_id=created_offer.id,
                     after={"extraction_id": extraction_id, "unit_price": field.value,
-                           "currency": created_offer.currency, "subtotal": str(created_offer.subtotal)},
+                           "currency": created_offer.currency, "subtotal": str(created_offer.subtotal),
+                           "price_set_by": ctx.user_id, "source": "human_verification"},
                     ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
     return {"ok": True, "value": field.value,

@@ -316,3 +316,36 @@ async def test_a_human_supplied_price_creates_the_offer_and_is_audited(client, b
     audit = (await client.get("/api/v1/audit", headers=admin["headers"],
                               params={"action": "extraction.offer_created_by_human", "limit": 5})).json()
     assert any(item.get("entity_id") == offer_id for item in audit["items"]), audit
+
+
+async def test_one_action_sets_the_price_and_the_currency(client, buyer, requester, model_says):
+    """The human picks the currency with the price, in one click, and the offer names them."""
+    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    model_says({"unit_price": {"value": "21000", "confidence": 0.55},
+                "currency": {"value": "EGP", "confidence": 0.55},
+                "lead_time_days": {"value": "20", "confidence": 0.9}})
+    result = await _ingest(rfq_id, supplier_id, MIXED_CURRENCY, "llm-safety-currency-choice")
+    extraction_id = result["extractions"][0]
+    assert result["offers"] == []
+
+    fields = {field.field_name: field for field in await _fields(extraction_id)}
+    price_field = fields["unit_price"]
+    assert price_field.value == "21000"
+
+    corrected = await client.post(
+        f"/api/v1/extractions/{extraction_id}/fields/{price_field.id}/verify",
+        headers=buyer["headers"], json={"value": "430", "currency": "USD"},
+    )
+    assert corrected.status_code == 200
+    offer_id = corrected.json()["offer_id"]
+    assert offer_id
+
+    offer = (await _offers_for(rfq_id))[0]
+    assert offer.id == offer_id
+    assert offer.currency == "USD", "the human's currency choice wins over the parser's guess"
+    assert offer.subtotal > 0
+    assert offer.created_by is not None, "the offer records who set the price"
+
+    fields = {field.field_name: field for field in await _fields(extraction_id)}
+    assert fields["currency"].value == "USD"
+    assert fields["currency"].verified_at is not None

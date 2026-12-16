@@ -812,12 +812,16 @@ async def match_supplier(session: AsyncSession, tenant: Tenant, sender: str) -> 
 
 
 async def verify_field(session: AsyncSession, tenant: Tenant, field: ExtractedField, *,
-                       value: str | None, user_id: str) -> tuple[ExtractedField, Offer | None]:
+                       value: str | None, user_id: str,
+                       currency: str | None = None) -> tuple[ExtractedField, Offer | None]:
     """Record a human correction; create the offer when the human supplies the missing price.
 
     A reply with no usable price produces an extraction and no offer (the containment rules above).
     The human's verification is what closes that loop: correcting the price is an explicit action,
     it builds the offer from the extraction's fields, and the caller records it in the audit trail.
+
+    When the reply named more than one currency, the same action carries the human's currency
+    choice: one click sets both numbers, and the offer records that a person set them.
     """
     if value is not None:
         field.value = value[:400]
@@ -827,10 +831,12 @@ async def verify_field(session: AsyncSession, tenant: Tenant, field: ExtractedFi
     field.is_low_confidence = False
     field.confidence = Decimal("1.0")
     created: Offer | None = None
+    extraction = (await session.execute(
+        select(ExtractionResult).where(ExtractionResult.id == field.extraction_id)
+    )).scalar_one_or_none()
+    if currency and extraction and re.fullmatch(r"[A-Z]{3}", currency.upper()):
+        await _set_currency(session, extraction, currency.upper(), user_id)
     if field.value_numeric is not None:
-        extraction = (await session.execute(
-            select(ExtractionResult).where(ExtractionResult.id == field.extraction_id)
-        )).scalar_one_or_none()
         if extraction and extraction.offer_id:
             if field.field_name in {"unit_price", "quantity", "lead_time_days"}:
                 offer = (await session.execute(
@@ -838,13 +844,38 @@ async def verify_field(session: AsyncSession, tenant: Tenant, field: ExtractedFi
                 if offer:
                     await _recalculate_offer(session, tenant, offer, field.field_name, field.value_numeric)
         elif extraction and field.field_name == "unit_price" and field.value_numeric > 0:
-            created = await _offer_from_verified_fields(session, tenant, extraction)
+            created = await _offer_from_verified_fields(session, tenant, extraction, user_id=user_id)
     await session.flush()
     return field, created
 
 
+async def _set_currency(session: AsyncSession, extraction: ExtractionResult, currency: str,
+                         user_id: str) -> None:
+    """The human's currency choice, recorded as a verified field of this extraction."""
+    row = (await session.execute(
+        select(ExtractedField).where(ExtractedField.extraction_id == extraction.id,
+                                     ExtractedField.field_name == "currency")
+    )).scalars().first()
+    if row is None:
+        row = ExtractedField(tenant_id=extraction.tenant_id, extraction_id=extraction.id,
+                             field_name="currency", label=FIELD_LABELS["currency"][0],
+                             value=currency, confidence=Decimal("1.0"))
+        session.add(row)
+    row.value = currency
+    row.value_numeric = None
+    # The ambiguity is resolved by an explicit human decision, so the block it raised is cleared;
+    # the audit trail keeps who decided it.
+    if extraction.issues and CURRENCY_AMBIGUOUS in extraction.issues:
+        extraction.issues = [code for code in extraction.issues if code != CURRENCY_AMBIGUOUS]
+    row.verified_by = user_id
+    row.verified_at = datetime.now(UTC)
+    row.is_low_confidence = False
+    row.confidence = Decimal("1.0")
+    await session.flush()
+
+
 async def _offer_from_verified_fields(session: AsyncSession, tenant: Tenant,
-                                      extraction: ExtractionResult) -> Offer | None:
+                                      extraction: ExtractionResult, *, user_id: str) -> Offer | None:
     """Build the offer a human just made possible by supplying the missing price."""
     rows = list((await session.execute(
         select(ExtractedField).where(ExtractedField.extraction_id == extraction.id)
@@ -871,6 +902,7 @@ async def _offer_from_verified_fields(session: AsyncSession, tenant: Tenant,
                                payload=ExtractionPayload(text=extraction.raw_text or ""))
     if offer:
         extraction.offer_id = offer.id
+        offer.created_by = user_id  # the offer exists because a person set the numbers
         offer.notes = (f"{offer.notes or ''} | price supplied by human verification "
                        f"({extraction.id})")[:2000]
     return offer
