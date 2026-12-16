@@ -150,14 +150,29 @@ async def spend_breakdown(session: AsyncSession, tenant: Tenant) -> dict:
             key = category.name if category else (line.category_code or "Uncategorised")
             by_category[key] = by_category.get(key, Decimal("0")) + amount / max(1, len(lines))
     return {
-        "by_supplier": [{"label": k, "value": str(numbers.money(v))} for k, v in
-                        sorted(by_supplier.items(), key=lambda kv: kv[1], reverse=True)[:10]],
-        "by_category": [{"label": k, "value": str(numbers.money(v))} for k, v in
-                        sorted(by_category.items(), key=lambda kv: kv[1], reverse=True)[:10]],
-        "by_plant": [{"label": k, "value": str(numbers.money(v))} for k, v in
-                     sorted(by_plant.items(), key=lambda kv: kv[1], reverse=True)[:10]],
+        "by_supplier": _top(by_supplier),
+        "by_category": _top(by_category),
+        "by_plant": _top(by_plant),
         "total": str(numbers.money(sum(by_supplier.values(), Decimal("0")))),
     }
+
+
+TOP_ROWS = 10
+
+
+def _top(buckets: dict[str, Decimal], limit: int = TOP_ROWS) -> list[dict]:
+    """The largest buckets, with the tail folded into one row.
+
+    The chart shows the top ten, but the rows it shows must still add up to the total: truncating
+    silently dropped the rest, so a tenant with many categories saw parts that summed to less than
+    the spend figure printed beside them.
+    """
+    ordered = sorted(buckets.items(), key=lambda kv: kv[1], reverse=True)
+    head, tail = ordered[:limit], ordered[limit:]
+    rows = [{"label": k, "value": str(numbers.money(v))} for k, v in head]
+    if tail:
+        rows.append({"label": "Other", "value": str(numbers.money(sum((v for _, v in tail), Decimal("0"))))})
+    return rows
 
 
 def _by_id(rows) -> dict:

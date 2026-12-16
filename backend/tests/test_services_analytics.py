@@ -128,3 +128,15 @@ async def test_an_order_with_no_requisition_still_appears_in_the_category_breakd
         by_plant = sum(Decimal(row["value"]) for row in spend["by_plant"])
         assert by_category == Decimal(spend["total"]), (by_category, spend["total"])
         assert by_plant == Decimal(spend["total"]), (by_plant, spend["total"])
+        by_supplier = sum(Decimal(row["value"]) for row in spend["by_supplier"])
+        assert by_supplier == Decimal(spend["total"]), (by_supplier, spend["total"])
+
+
+def test_the_top_ten_rows_fold_the_tail_into_one_row_so_they_still_sum_to_the_total():
+    from app.services.analytics import _top
+    buckets = {f"cat{i}": Decimal(i) for i in range(1, 26)}
+    rows = _top(buckets)
+    assert len(rows) == 11 and rows[-1]["label"] == "Other"
+    assert sum(Decimal(row["value"]) for row in rows) == sum(buckets.values())
+    assert [row["label"] for row in _top({"a": Decimal(1)})] == ["a"]
+    assert Decimal(_top({"a": Decimal(1)})[0]["value"]) == Decimal(1)
