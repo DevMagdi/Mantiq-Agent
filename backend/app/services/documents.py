@@ -196,7 +196,7 @@ def _measure(text: str, size: float) -> float:
 
 
 def _table_widths(columns: list[str], rows: list[list[str]], usable: float,
-                  padding: float = 16.0) -> list[float]:
+                  padding: float = 17.2) -> list[float]:
     """Column widths that fit the page and fit their content.
 
     Every column gets what its widest cell needs plus padding. If that overflows the page, the columns
@@ -219,130 +219,130 @@ def _table_widths(columns: list[str], rows: list[list[str]], usable: float,
         # Give the spare room to the first (description) column.
         natural[0] += usable - total
         return natural
-    # Too wide: the description column shrinks first, the rest keep their measured width.
+    # Too wide: the description column shrinks first (and wraps), the rest keep their measured width,
+    # so a money column is never the column that gets squeezed.
     others = sum(natural[1:])
-    first = max(usable - others, usable * 0.22)
-    if first + others <= usable:
+    floor = usable * 0.30
+    first = usable - others
+    if first >= floor:
         return [first] + natural[1:]
-    scale = (usable - first) / others
-    return [first] + [width * scale for width in natural[1:]]
+    if others + floor <= usable:
+        return [floor] + natural[1:]
+    scale = (usable - floor) / others
+    return [floor] + [width * scale for width in natural[1:]]
 
 
 def render_table_pdf(*, tenant, title_key: str, code: str, meta: list[tuple[str, str]],
                      columns: list[str], rows: list[list[str]], total: tuple[str, str] | None = None,
                      notes: list[str] | None = None) -> bytes:
-    """A one-page document in the tenant's language: header, meta pairs, table, total, notes.
+    """A designed one-page document in the tenant's language.
 
-    The invoice and the goods receipt are built from this, so they share the vocabulary, the number
-    format and the right-to-left handling with the purchase order instead of growing their own.
+    The band carries the identity, the party and the facts carry the context, the table carries the
+    lines, and the total panel carries the number the reader is looking for. The invoice and the goods
+    receipt are both built from this, so they share the vocabulary, the number format, the right-to-left
+    handling and the look with the purchase order instead of growing their own.
     """
     import io
 
-    from reportlab.lib.colors import HexColor
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
     from reportlab.pdfgen import canvas
 
-    from app.services.pdf_fonts import layout, paragraph_is_rtl, shaped
+    from app.services import pdf_brand as brand
 
-    NAVY, GOLD, GRAY, LINE = (HexColor("#16283f"), HexColor("#a8841a"), HexColor("#7a8494"),
-                              HexColor("#d9dce2"))
+    rtl = is_rtl(tenant)
     buffer = io.BytesIO()
     pdf = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
-    left, right = 18 * mm, width - 18 * mm
+    left, right = brand.MARGIN, width - brand.MARGIN
     usable = right - left
-
-    def draw_mixed(text: str, y: float, size: float, *, bold: bool = False, color=NAVY,
-                   anchor: str = "auto") -> None:
-        runs = layout(text, size, bold=bold)
-        total_width = sum(w for _, _, w in runs)
-        if anchor == "right":
-            x = right - total_width
-        elif anchor == "left":
-            x = left
-        else:
-            x = right - total_width if paragraph_is_rtl(text) else left
-        pdf.setFillColor(color)
-        for run, font, run_width in runs:
-            pdf.setFont(font, size)
-            pdf.drawString(x, y, shaped(run, font, size))
-            x += run_width
-
-    def hr(y: float, color=LINE, width_pt: float = 0.5) -> None:
-        pdf.setStrokeColor(color)
-        pdf.setLineWidth(width_pt)
-        pdf.line(left, y, right, y)
 
     pdf.setTitle(f"{label(title_key, tenant)} {code}")
     pdf.setAuthor("ProcureAI")
     pdf.setSubject(label(title_key, tenant))
 
-    draw_mixed(label("brand", tenant), height - 15 * mm, 9.5, bold=True)
-    draw_mixed(label(title_key, tenant), height - 22 * mm, 16, bold=True, color=GOLD, anchor="right")
-    hr(height - 26 * mm, color=GOLD, width_pt=1.1)
-    draw_mixed(code, height - 38 * mm, 19, bold=True)
+    # The party, the status and the number are not rows in the fact list: the party is its own block,
+    # the status is the chip in the band, and the number is already the band's own line. An empty value
+    # is left out rather than printed as a label with nothing after it.
+    party: tuple[str, str] | None = None
+    chip = None
+    facts: list[tuple[str, str]] = []
+    party_keys = {label("supplier", tenant), label("supplier_label", tenant)}
+    for name, value in meta:
+        value = (value or "").strip()
+        if not value:
+            continue
+        if name in party_keys and party is None:
+            party = (name, value)
+            continue
+        if name == label("status", tenant):
+            chip = value
+            continue
+        if value == (code or "").strip():
+            continue
+        facts.append((name, value))
 
-    y = height - 50 * mm
-    for label_text, value_text in meta:
-        draw_mixed(f"{label_text}: {value_text}", y, 8.5)
-        y -= 4.8 * mm
-    y -= 1.5 * mm
-    hr(y)
+    def page_footer() -> None:
+        brand.footer(pdf, width, brand=label("brand", tenant), note=label("approval_note", tenant),
+                     rtl=rtl)
 
-    # Column layout is measured from the content, not guessed from a fraction: a money column that is
-    # too narrow truncates the most important number on the line ("2,050,000.00 E..."), and a truncated
-    # amount is worse than a wrapped one because it silently changes the figure the reader sees.
-    count = max(len(columns), 1)
+    def page_break() -> float:
+        # every page carries the same frame: the quiet header, and the closing line
+        y = brand.continuation(pdf, width, height, brand=label("brand", tenant), code=code, rtl=rtl)
+        page_footer()
+        return y
+
+    y = brand.band(pdf, width, height, brand=label("brand", tenant), title=label(title_key, tenant),
+                   code=code, rtl=rtl, chip=chip)
+    page_footer()
+
+    # --- the frame: who the document is with, and the facts that make it checkable
+    facts_width = usable * 0.46
+    facts_x = left if rtl else right - facts_width
+    party_width = usable - facts_width - brand.GUTTER
+    party_x = right - party_width if rtl else left
+    party_y = y
+    if party is not None:
+        # the label lines up with the first row of the facts panel, so the two blocks read as one band
+        party_y = brand.party_block(pdf, party_x, y - 7.2 * mm, party_width, label=party[0],
+                                    value=party[1], rtl=rtl)
+    facts_y = brand.facts_block(pdf, facts_x, y, facts_width, facts, rtl=rtl)
+    y = min(party_y, facts_y) - 9 * mm
+
+    # --- the lines. Column widths are measured from the content, so the money column keeps room for
+    # its widest amount instead of truncating the number the reader came for.
     widths = _table_widths(columns, rows, usable)
-    if is_rtl(tenant):
-        column_edges = [right - sum(widths[:index]) for index in range(count)]
+    if rtl:
+        edges = [(right - sum(widths[:index + 1]), right - sum(widths[:index]))
+                 for index in range(len(widths))]
     else:
-        column_edges = [left + sum(widths[:index + 1]) for index in range(count)]
-    y -= 6 * mm
-    for index, name in enumerate(columns):
-        runs = layout(name, 7.5, bold=True)
-        x = column_edges[index] - sum(w for _, _, w in runs)
-        pdf.setFillColor(GRAY)
-        for run, font, run_width in runs:
-            pdf.setFont(font, 7.5)
-            pdf.drawString(x, y, shaped(run, font, 7.5))
-            x += run_width
-    hr(y - 2 * mm)
-    y -= 6 * mm
+        edges = [(left + sum(widths[:index]), left + sum(widths[:index + 1]))
+                 for index in range(len(widths))]
+    aligns = [("right" if rtl else "left") if index == 0 else ("left" if rtl else "right")
+              for index in range(len(columns))]
+    y = brand.table(pdf, y=y, columns=columns, rows=rows, edges=edges, aligns=aligns, rtl=rtl,
+                    page_break=page_break)
 
-    def trim(text: str, size: float, max_width: float) -> str:
-        if sum(w for _, _, w in layout(text, size)) <= max_width:
-            return text
-        while text and sum(w for _, _, w in layout(f"{text}...", size)) > max_width:
-            text = text[:-1]
-        return f"{text}..."
-
-    for row in rows:
-        for index, cell in enumerate(row):
-            value = trim(str(cell), 8.5, widths[index] - 4 * mm)
-            runs = layout(value, 8.5)
-            start = column_edges[index] - sum(w for _, _, w in runs)
-            x = start
-            pdf.setFillColor(NAVY)
-            for run, font, run_width in runs:
-                pdf.setFont(font, 8.5)
-                pdf.drawString(x, y, shaped(run, font, 8.5))
-                x += run_width
-        y -= 5.5 * mm
-        if y < 30 * mm:
-            pdf.showPage()
-            y = height - 25 * mm
-    hr(y - 1 * mm)
-
+    # --- the summary: the total, and the note that explains it. A short document should not leave the
+    # total floating in the middle of the page: the block sits just above the footer when there is
+    # room, and follows the table when there is not.
+    y -= 8 * mm
+    block_h, block_bottom = 23 * mm, 30 * mm
+    if y - block_h < block_bottom:
+        pdf.showPage()
+        y = page_break()
+    note_list = list(notes or [])
     if total is not None:
-        draw_mixed(f"{total[0]}: {total[1]}", y - 8 * mm, 12.5, bold=True, color=NAVY, anchor="right")
-    note_y = y - 14 * mm
-    for note in notes or []:
-        draw_mixed(note, note_y, 6.5, color=GRAY, anchor="right")
-        note_y -= 4 * mm
-    hr(16 * mm)
-    draw_mixed(label("approval_note", tenant), 11 * mm, 6.5, color=GRAY)
+        total_width = usable * 0.52
+        total_x = left if rtl else right - total_width
+        note_width = usable - total_width - brand.GUTTER
+        note_x = right - note_width if rtl else left
+        brand.total_panel(pdf, total_x, y, total_width, label=total[0], amount=total[1], rtl=rtl)
+        if note_list:
+            brand.note_panel(pdf, note_x, y, note_width, note_list, rtl=rtl, min_height=23 * mm)
+    elif note_list:
+        brand.note_panel(pdf, left, y, usable, note_list, rtl=rtl, min_height=20 * mm)
+
     pdf.showPage()
     pdf.save()
     return buffer.getvalue()

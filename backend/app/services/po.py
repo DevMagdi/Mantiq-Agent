@@ -198,29 +198,31 @@ class _DefaultTenant:
 
 
 def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None) -> bytes:
-    """Render a simple, print-ready PDF (ReportLab; no external binary needed).
+    """Render the purchase order as a designed page (ReportLab; no external binary needed).
+
+    The page carries the Mantiq identity: the navy band with the mark and the document's own number,
+    the supplier at the reading start, the order's facts at the end, the lines table and the total in
+    the one place the eye goes first. `services.pdf_brand` holds the palette and the geometry, both
+    taken from mantiq.solutions rather than invented here.
 
     Arabic needs more than a font: the letters must be shaped and the line must read right-to-left.
     `services.pdf_fonts` bundles Noto Naskh Arabic and shapes through HarfBuzz, so an Arabic line is
-    drawn with that face right-aligned; Latin-only text keeps Helvetica and is drawn exactly as before
-    (and, because the font is subset, the Arabic face is not embedded in a Latin-only document).
+    drawn with that face; Latin-only text keeps Helvetica.
 
     The description column and each numeric column are anchored independently on purpose. Shaping a
     mixed Arabic/ASCII string as one run would reverse the ASCII digits with it (HarfBuzz shapes one
-    direction per buffer), which is how Arabic PDFs end up with mirrored prices — and drawing a long
-    numbers run from the same origin as an end-anchored description stacks them on top of each other.
+    direction per buffer), which is how Arabic PDFs end up with mirrored prices.
 
     ``tenant``/``rfq``/``supplier`` are optional so the many callers that only hold a PO row still get
-    a correct document; when they are absent the meta block is simply shorter, never invented.
+    a correct document; when they are absent the facts block is simply shorter, never invented.
     """
-    from reportlab.lib.colors import HexColor
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
     from reportlab.pdfgen import canvas
 
     from app.services import documents
+    from app.services import pdf_brand as brand
     from app.services.numbers import parse_decimal, plain
-    from app.services.pdf_fonts import layout, paragraph_is_rtl, shaped
 
     # Every string on the page comes from the document vocabulary, in the tenant's language. A PO with
     # no tenant still renders (Arabic, the product's first language), never a half-translated page.
@@ -229,158 +231,112 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
     def L(key: str) -> str:
         return documents.label(key, doc_tenant)
 
-    NAVY, GOLD, GRAY, LINE = HexColor("#16283f"), HexColor("#a8841a"), HexColor("#7a8494"), HexColor("#d9dce2")
-
     def num(value, decimals: int = 2) -> str:
         parsed = parse_decimal(value)
         return f"{parsed:,.{decimals}f}" if parsed is not None else str(value)
 
+    rtl = documents.is_rtl(doc_tenant)
     issued = getattr(po, "issued_at", None)
     issued_text = issued.strftime("%Y-%m-%d") if issued else ""
+    status = getattr(po, "status", None)
 
     buffer = io.BytesIO()
     pdf = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
-    left, right = 18 * mm, width - 18 * mm
+    left, right = brand.MARGIN, width - brand.MARGIN
     usable = right - left
 
-    desc_end = left + usable * 0.50
-    qty_end = left + usable * 0.63
-    unit_end = left + usable * 0.80
-    total_end = right
-    description_width = desc_end - left - 4 * mm
-
-    def runs_width(text: str, size: float, *, bold: bool = False) -> float:
-        return sum(w for _, _, w in layout(text, size, bold=bold))
-
-    def fit(text: str, size: float, max_width: float, *, bold: bool = False) -> str:
-        """Trim a line to its column, measuring the shaped runs (Arabic widths differ from raw ones)."""
-        if runs_width(text, size, bold=bold) <= max_width:
-            return text
-        while text and runs_width(f"{text}...", size, bold=bold) > max_width:
-            text = text[:-1]
-        return f"{text}..."
-
-    def draw_mixed(text: str, y: float, size: float, *, bold: bool = False, color=NAVY,
-                   anchor: str = "auto", end: float | None = None,
-                   max_width: float | None = None) -> None:
-        """Draw one mixed-script line.
-
-        ``anchor='auto'`` follows the paragraph direction; ``anchor='right'`` pins the line to the
-        right margin; ``end=<x>`` pins the line to end exactly at x (table columns, header items).
-        ``max_width`` trims the line before drawing; defaults to the usable width.
-        """
-        limit = max_width if max_width is not None else (end - left if end is not None else usable)
-        text = fit(text, size, limit, bold=bold)
-        runs = layout(text, size, bold=bold)
-        total = sum(w for _, _, w in runs)
-        if end is not None:
-            x = end - total
-        elif anchor == "right":
-            x = right - total
-        elif anchor == "left":
-            x = left
-        else:
-            x = right - total if paragraph_is_rtl(text) else left
-        pdf.setFillColor(color)
-        for run, font, width in runs:
-            pdf.setFont(font, size)
-            pdf.drawString(x, y, shaped(run, font, size))
-            x += width
-
-    def hr(y: float, *, color=LINE, width_pt: float = 0.5) -> None:
-        pdf.setStrokeColor(color)
-        pdf.setLineWidth(width_pt)
-        pdf.line(left, y, right, y)
-
-    def table_header(y: float) -> float:
-        draw_mixed(L("description"), y, 7.5, bold=True, color=GRAY, end=desc_end)
-        draw_mixed(L("quantity"), y, 7.5, bold=True, color=GRAY, end=qty_end)
-        draw_mixed(L("unit_price"), y, 7.5, bold=True, color=GRAY, end=unit_end)
-        draw_mixed(L("line_total"), y, 7.5, bold=True, color=GRAY, end=total_end)
-        hr(y - 2 * mm)
-        return y - 6 * mm
-
-    # ---------------------------------------------------------------- header
     pdf.setTitle(f"{L('purchase_order')} {po.code}")
     pdf.setAuthor("ProcureAI")
     pdf.setSubject(L("purchase_order"))
-    # The wordmark and the document title are two lines, not two strings on one line: drawn at the
-    # same height they collide, which is what the first render showed.
-    draw_mixed(L("brand"), height - 15 * mm, 9.5, bold=True)
-    draw_mixed(L("purchase_order"), height - 22 * mm, 16, bold=True, color=GOLD, anchor="right")
-    hr(height - 26 * mm, color=GOLD, width_pt=1.1)
-    # The document type is already the gold title; printing it a second time above the number was
-    # visible on the English render.
-    draw_mixed(po.code, height - 38 * mm, 19, bold=True)
-    if issued_text:
-        draw_mixed(f"{L('issued')}: {issued_text}", height - 31.5 * mm, 8.5,
-                   color=GRAY, anchor="right")
 
-    # ---------------------------------------------------------------- meta block (only what is true)
-    meta_y = height - 52 * mm
+    def page_footer() -> None:
+        brand.footer(pdf, width, brand=L("brand"), note=L("approval_note"), rtl=rtl)
+
+    def page_break() -> float:
+        # every page carries the same frame: the quiet header, and the closing line
+        y = brand.continuation(pdf, width, height, brand=L("brand"), code=po.code, rtl=rtl)
+        page_footer()
+        return y
+
+    y = brand.band(pdf, width, height, brand=L("brand"), title=L("purchase_order"), code=po.code,
+                   rtl=rtl, chip=documents.status_text(status, doc_tenant) if status else None)
+    page_footer()
+
+    # ---------------------------------------------------------------- the frame
+    facts: list[tuple[str, str]] = []
     if tenant is not None and getattr(tenant, "name", None):
-        draw_mixed(f"{L('tenant_label')}: {tenant.name}", meta_y, 8.5)
-        meta_y -= 4.6 * mm
-    if supplier is not None and getattr(supplier, "name", None):
-        # One name, not the same name twice: the Arabic name when the document is Arabic and the row
-        # actually carries one, otherwise the name it has.
-        name = (getattr(supplier, "name_ar", None) if documents.is_rtl(doc_tenant) else None) \
-            or supplier.name
-        line = f"{L('supplier_label')}: {name}"
-        city = (getattr(supplier, "city_ar", None) if documents.is_rtl(doc_tenant) else None) \
-            or getattr(supplier, "city", None)
-        country = documents.country_text(getattr(supplier, "country", None), doc_tenant)
-        if city or country:
-            line += f" · {', '.join(part for part in (city, country) if part)}"
-        draw_mixed(line, meta_y, 8.5)
-        meta_y -= 4.6 * mm
-    rfq_bits = []
+        facts.append((L("tenant_label"), tenant.name))
+    if issued_text:
+        facts.append((L("issued"), issued_text))
     if rfq is not None and getattr(rfq, "code", None):
-        rfq_bits.append(f"{L('rfq_label')}: {rfq.code}")
+        facts.append((L("rfq_label"), rfq.code))
     # The incoterm is deliberately not translated: it is the term on the shipping documents.
     incoterm = getattr(rfq, "incoterm", None) if rfq is not None else None
     delivery = getattr(rfq, "delivery_location", None) if rfq is not None else None
+    if incoterm or delivery:
+        facts.append((L("delivery_label"),
+                      " — ".join(part for part in (incoterm, delivery or L("buyer_premises"))
+                                 if part)))
     payment = documents.payment_terms_text(
         getattr(rfq, "payment_terms", None) if rfq is not None else None, doc_tenant)
-    if incoterm or delivery:
-        rfq_bits.append(f"{L('delivery_label')}: "
-                        f"{' — '.join(p for p in (incoterm, delivery or L('buyer_premises')) if p)}")
     if payment:
-        rfq_bits.append(f"{L('payment_label')}: {payment}")
-    # One pair per line: a separator run between two scripts lands on the wrong side when the line is
-    # mirrored, so the pieces are not joined into one string.
-    for bit in rfq_bits:
-        draw_mixed(bit, meta_y, 8.5)
-        meta_y -= 4.6 * mm
-    meta_y -= 1.5 * mm
-    hr(meta_y)
+        facts.append((L("payment_label"), payment))
 
-    # ---------------------------------------------------------------- lines table
-    y = table_header(meta_y - 6 * mm)
+    facts_width = usable * 0.46
+    facts_x = left if rtl else right - facts_width
+    party_width = usable - facts_width - brand.GUTTER
+    party_x = right - party_width if rtl else left
+    party_y = y
+    if supplier is not None and getattr(supplier, "name", None):
+        # One name, not the same name twice: the Arabic name when the document is Arabic and the row
+        # actually carries one, otherwise the name it has.
+        name = (getattr(supplier, "name_ar", None) if rtl else None) or supplier.name
+        city = (getattr(supplier, "city_ar", None) if rtl else None) or getattr(supplier, "city", None)
+        country = documents.country_text(getattr(supplier, "country", None), doc_tenant)
+        place = ", ".join(part for part in (city, country) if part)
+        # the label lines up with the first row of the facts panel, so the two blocks read as one band
+        party_y = brand.party_block(pdf, party_x, y - 7.2 * mm, party_width,
+                                    label=L("supplier_label"), value=name,
+                                    detail=place or None, rtl=rtl)
+    facts_y = brand.facts_block(pdf, facts_x, y, facts_width, facts, rtl=rtl)
+    y = min(party_y, facts_y) - 9 * mm
+
+    # ---------------------------------------------------------------- the lines
+    columns = [L("description"), L("quantity"), L("unit_price"), L("line_total")]
+    rows: list[list[str]] = []
     for line in po.lines:
         quantity = parse_decimal(line.get("quantity"))
-        qty_text = f"{plain(quantity)} {line.get('uom', '')}".strip() if quantity is not None else str(line.get("quantity"))
-        draw_mixed(fit(str(line.get("description", "")), 8.5, description_width), y, 8.5, end=desc_end)
-        draw_mixed(qty_text, y, 8.5, end=qty_end, max_width=qty_end - desc_end - 3 * mm)
-        draw_mixed(f"{num(line.get('unit_price'))} {po.currency}", y, 8.5, end=unit_end,
-                   max_width=unit_end - qty_end - 3 * mm)
-        draw_mixed(num(line.get("line_total")), y, 8.5, end=total_end,
-                   max_width=total_end - unit_end - 3 * mm)
-        y -= 5.5 * mm
-        if y < 28 * mm:
-            pdf.showPage()
-            y = table_header(height - 20 * mm)
-    hr(y - 1 * mm)
+        qty_text = (f"{plain(quantity)} {line.get('uom', '')}".strip()
+                    if quantity is not None else str(line.get("quantity")))
+        rows.append([str(line.get("description", "")), qty_text,
+                     f"{num(line.get('unit_price'))} {po.currency}", num(line.get("line_total"))])
+    widths = documents._table_widths(columns, rows, usable)
+    if rtl:
+        edges = [(right - sum(widths[:index + 1]), right - sum(widths[:index]))
+                 for index in range(len(widths))]
+    else:
+        edges = [(left + sum(widths[:index]), left + sum(widths[:index + 1]))
+                 for index in range(len(widths))]
+    aligns = [("right" if rtl else "left") if index == 0 else ("left" if rtl else "right")
+              for index in range(len(columns))]
+    y = brand.table(pdf, y=y, columns=columns, rows=rows, edges=edges, aligns=aligns, rtl=rtl,
+                    page_break=page_break)
 
-    # ---------------------------------------------------------------- totals
-    total_text = f"{L('total')}: {num(po.amount)} {po.currency}"
-    draw_mixed(total_text, y - 8 * mm, 12.5, bold=True, color=NAVY, anchor="right")
-    draw_mixed(L("tax_note"), y - 13 * mm, 6.5, color=GRAY, anchor="right")
+    # ---------------------------------------------------------------- the total and the small print
+    y -= 8 * mm
+    block_h, block_bottom = 23 * mm, 30 * mm
+    if y - block_h < block_bottom:
+        pdf.showPage()
+        y = page_break()
+    total_width = usable * 0.52
+    total_x = left if rtl else right - total_width
+    note_width = usable - total_width - brand.GUTTER
+    note_x = right - note_width if rtl else left
+    brand.total_panel(pdf, total_x, y, total_width, label=L("total"),
+                      amount=f"{num(po.amount)} {po.currency}", rtl=rtl)
+    brand.note_panel(pdf, note_x, y, note_width, [L("tax_note")], rtl=rtl, min_height=23 * mm)
 
-    # ---------------------------------------------------------------- footer
-    hr(16 * mm)
-    draw_mixed(L("approval_note"), 11 * mm, 6.5, color=GRAY)
     pdf.showPage()
     pdf.save()
     return buffer.getvalue()
