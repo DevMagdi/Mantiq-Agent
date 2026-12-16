@@ -26,6 +26,7 @@ export default function BudgetDetailPage() {
   const lang = (i18n.language === "ar" ? "ar" : "en") as AppLang;
   const { id = "" } = useParams();
   const { can } = useAuth();
+  const queryClient = useQueryClient();
 
   const [kind, setKind] = useState<BudgetLedgerKind | "all">("all");
   const [refType, setRefType] = useState("");
@@ -332,6 +333,8 @@ export default function BudgetDetailPage() {
         onGranted={() => {
           void budget.refetch();
           void ledger.refetch();
+          // The grant must appear without a reload: a grant you cannot see is not auditable.
+          void queryClient.invalidateQueries({ queryKey: ["budget-overrides", id] });
         }}
       />
     </div>
