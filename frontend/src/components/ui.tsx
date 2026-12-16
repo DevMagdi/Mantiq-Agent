@@ -369,7 +369,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="pointer-events-none fixed bottom-4 end-4 z-[60] flex w-80 flex-col gap-2" role="status" aria-live="polite">
+      {/* Anchored to the inline-start edge, clear of the fixed sidebar (18rem) and of the
+          inline-end edge where drawers live: a toast must never cover a drawer's footer or its
+          close button, in either direction. */}
+      <div
+        className="pointer-events-none fixed bottom-4 start-72 z-[60] flex w-80 max-w-[calc(100vw-19rem)] flex-col gap-2"
+        role="status"
+        aria-live="polite"
+      >
         {toasts.map((toast) => (
           <div
             key={toast.id}

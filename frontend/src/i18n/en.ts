@@ -246,6 +246,22 @@ const en: typeof ar = {
     export: "Export Excel",
     period: "Period",
   },
+  extraction: {
+    unitPrice: "Unit price",
+    quantity: "Quantity",
+    uom: "Unit",
+    moq: "MOQ",
+    leadTime: "Lead time (days)",
+    validity: "Validity (days)",
+    paymentTerms: "Payment terms",
+    incoterm: "Incoterm",
+    deliveryTerms: "Delivery terms",
+    notes: "Notes",
+    currencyCandidates: "Currencies in the reply",
+    rejected: "Rejected {{field}} (not in the supplier text)",
+    alternativeOffer: "Alternative offer {{index}}: {{field}}",
+  },
+
   agents: {
     title: "Agent activity",
     subtitle: "Every step is auditable: input, decision, policy",

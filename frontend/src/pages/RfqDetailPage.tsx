@@ -764,6 +764,47 @@ function VerificationDrawer({ extraction, onClose, onSaved }: { extraction: Extr
   // No preselection: the parser's guess is the thing that was ambiguous, so the human picks.
   const [currency, setCurrency] = useState<string>("");
   const currencyRequired = currencyCandidates.length > 1;
+  const settledCurrency = (detail.data?.fields ?? []).find((field) => field.name === "currency")?.value;
+
+  // Field labels arrive from the API in English (they are the extraction's own labels). The drawer
+  // translates the known field names itself so the Arabic interface is not half English; an unknown
+  // name still falls back to the server label rather than showing a raw key.
+  const FIELD_KEYS: Record<string, string> = {
+    unit_price: "unitPrice", quantity: "quantity", uom: "uom", moq: "moq",
+    lead_time_days: "leadTime", validity_days: "validity", payment_terms: "paymentTerms",
+    incoterm: "incoterm", delivery_terms: "deliveryTerms", notes: "notes",
+    currency_candidates: "currencyCandidates",
+  };
+  // A canonical reading order: the price first, then the currency it is in, then the terms. The
+  // server returns them in insertion order, which puts a corrected price at the bottom of the list.
+  const FIELD_ORDER = ["unit_price", "currency", "quantity", "uom", "moq", "lead_time_days",
+    "validity_days", "payment_terms", "incoterm", "delivery_terms", "notes"];
+  const orderedFields = (fields: ExtractedField[]): ExtractedField[] =>
+    [...fields].sort((left, right) => {
+      const rank = (name: string) => {
+        const index = FIELD_ORDER.indexOf(name);
+        return index === -1 ? FIELD_ORDER.length : index;
+      };
+      return rank(left.name) - rank(right.name);
+    });
+
+  const fieldLabel = (field: ExtractedField): string => {
+    if (field.name === "currency") return t("common.currency");
+    const alternative = /^offer_(\d+)_(unit_price|lead_time_days)$/.exec(field.name);
+    if (alternative) {
+      const inner = alternative[2] === "unit_price" ? t("extraction.unitPrice") : t("extraction.leadTime");
+      return t("extraction.alternativeOffer", { index: alternative[1], field: inner });
+    }
+    const rejected = /^rejected_(.+)$/.exec(field.name);
+    if (rejected) {
+      const rejectedName = rejected[1] ?? "";
+      const innerKey = FIELD_KEYS[rejectedName];
+      const inner = innerKey ? t(`extraction.${innerKey}`) : rejectedName;
+      return t("extraction.rejected", { field: inner });
+    }
+    const key = FIELD_KEYS[field.name];
+    return key ? t(`extraction.${key}`) : field.label;
+  };
 
   const verifyField = async (field: ExtractedField) => {
     if (!extraction) return;
@@ -838,10 +879,10 @@ function VerificationDrawer({ extraction, onClose, onSaved }: { extraction: Extr
               </tr>
             </thead>
             <tbody>
-              {(detail.data.fields ?? []).map((field) => (
+              {orderedFields(detail.data.fields ?? []).map((field) => (
                 <tr key={field.id} className={field.low_confidence ? "bg-[color:var(--warn)]/10" : undefined}>
                   <td className="text-xs text-ink-muted">
-                    <p>{field.label}</p>
+                    <p>{fieldLabel(field)}</p>
                     {field.source_span ? (
                       <p className="max-w-56 truncate font-mono text-2xs text-ink-subtle" title={field.source_span} dir="auto">
                         {field.source_span}
@@ -854,9 +895,16 @@ function VerificationDrawer({ extraction, onClose, onSaved }: { extraction: Extr
                         className="input py-1 text-sm"
                         value={edits[field.id] ?? field.value}
                         onChange={(event) => setEdits((current) => ({ ...current, [field.id]: event.target.value }))}
-                        aria-label={field.label}
+                        aria-label={fieldLabel(field)}
                       />
-                      {field.name === "unit_price" && currencyRequired ? (
+                      {field.name === "unit_price" && field.verified_at && settledCurrency ? (
+                        // Once the buyer has confirmed, the currency is settled: a live select here
+                        // would read as "still undecided".
+                        <span className="rounded border border-line px-2 py-1 text-2xs text-ink-muted">
+                          {settledCurrency}
+                        </span>
+                      ) : null}
+                      {field.name === "unit_price" && currencyRequired && !field.verified_at ? (
                         <select
                           className="input py-1 text-sm"
                           value={currency}

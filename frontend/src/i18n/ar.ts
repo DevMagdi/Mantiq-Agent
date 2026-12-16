@@ -250,6 +250,22 @@ const ar = {
     export: "تصدير Excel",
     period: "الفترة",
   },
+  extraction: {
+    unitPrice: "سعر الوحدة",
+    quantity: "الكمية",
+    uom: "الوحدة",
+    moq: "أقل كمية",
+    leadTime: "مدة التوريد (أيام)",
+    validity: "صلاحية العرض (أيام)",
+    paymentTerms: "شروط السداد",
+    incoterm: "شرط التسليم",
+    deliveryTerms: "شروط التسليم",
+    notes: "ملاحظات",
+    currencyCandidates: "العملات المذكورة",
+    rejected: "{{field}} مرفوض (غير موجود في نص المورّد)",
+    alternativeOffer: "عرض بديل {{index}}: {{field}}",
+  },
+
   agents: {
     title: "نشاط الوكلاء",
     subtitle: "كل خطوة موثقة: المدخلات، القرار، والسياسة",
