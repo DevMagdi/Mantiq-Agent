@@ -1,11 +1,11 @@
 """The admin email sender over HTTP: write-only secret, a real test send, and honest error shapes."""
 from __future__ import annotations
 
+from smtp_sink import SmtpSink
 from sqlalchemy import select
 
 from app.db.models.entities import AuditLog, Tenant, TenantEmailConfig
 from app.db.session import SessionLocal
-from smtp_sink import SmtpSink
 
 SECRET = "smtp-password-that-must-never-come-back"
 
