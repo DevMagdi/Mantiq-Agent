@@ -761,8 +761,9 @@ function VerificationDrawer({ extraction, onClose, onSaved }: { extraction: Extr
     .find((field) => field.name === "currency_candidates")
     ?.value.split(",")
     .filter(Boolean) ?? [];
-  const parsedCurrency = (detail.data?.fields ?? []).find((field) => field.name === "currency")?.value;
-  const [currency, setCurrency] = useState<string>(parsedCurrency || currencyCandidates[0] || "EGP");
+  // No preselection: the parser's guess is the thing that was ambiguous, so the human picks.
+  const [currency, setCurrency] = useState<string>("");
+  const currencyRequired = currencyCandidates.length > 1;
 
   const verifyField = async (field: ExtractedField) => {
     if (!extraction) return;
@@ -770,7 +771,7 @@ function VerificationDrawer({ extraction, onClose, onSaved }: { extraction: Extr
     try {
       await api.post(`/api/v1/extractions/${extraction.id}/fields/${field.id}/verify`, {
         value: edits[field.id] ?? field.value,
-        ...(currencyCandidates.length > 1 && field.name === "unit_price" ? { currency } : {}),
+        ...(currencyRequired && field.name === "unit_price" ? { currency } : {}),
       });
       toast.push(`${field.name} ✓`, "ok");
       await detail.refetch();
@@ -855,13 +856,14 @@ function VerificationDrawer({ extraction, onClose, onSaved }: { extraction: Extr
                         onChange={(event) => setEdits((current) => ({ ...current, [field.id]: event.target.value }))}
                         aria-label={field.label}
                       />
-                      {field.name === "unit_price" && currencyCandidates.length > 1 ? (
+                      {field.name === "unit_price" && currencyRequired ? (
                         <select
                           className="input py-1 text-sm"
                           value={currency}
                           onChange={(event) => setCurrency(event.target.value)}
                           aria-label={t("common.currency")}
                         >
+                          <option value="">{t("common.none")}</option>
                           {currencyCandidates.map((code) => (
                             <option key={code} value={code}>{code}</option>
                           ))}
@@ -874,7 +876,12 @@ function VerificationDrawer({ extraction, onClose, onSaved }: { extraction: Extr
                     {field.verified_at ? <p className="text-[color:var(--ok-ink)]">{t("common.yes")}</p> : null}
                   </td>
                   <td>
-                    <button type="button" className="btn-ghost text-2xs" disabled={busy} onClick={() => void verifyField(field)}>
+                    <button
+                      type="button"
+                      className="btn-ghost text-2xs"
+                      disabled={busy || (field.name === "unit_price" && currencyRequired && !currency)}
+                      onClick={() => void verifyField(field)}
+                    >
                       {t("agents.verify")}
                     </button>
                   </td>

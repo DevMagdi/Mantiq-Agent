@@ -44,3 +44,8 @@ blob-report/
 # ---------------------------------------------------------------- os noise
 .DS_Store
 Thumbs.db
+
+# Playwright artefacts and the seeded drawer fixture (written by backend/scripts/seed_drawer_fixture.py)
+frontend/test-results/
+frontend/playwright-report/
+frontend/e2e/.seeded-rfq.json
