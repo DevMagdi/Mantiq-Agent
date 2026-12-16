@@ -1296,6 +1296,33 @@ class IdempotencyKey(Base, UUIDMixin, TimestampMixin):
     response: Mapped[dict] = mapped_column(JSONVariant, default=dict)
 
 
+class TenantEmailConfig(Base, UUIDMixin, TimestampMixin):
+    """The tenant's own sender: its mailbox on its own domain, and how it authenticates.
+
+    One row per tenant. The secret is stored encrypted with the tenant's data key (the same mechanism
+    the rest of the product uses) and never in plain text; `auth_type` says whether it is a password
+    (an app password) or an OAuth2 refresh token, because Microsoft 365 refuses basic SMTP auth.
+    """
+
+    __tablename__ = "tenant_email_config"
+    tenant_id: Mapped[str] = mapped_column(String(36), unique=True, index=True)
+    host: Mapped[str] = mapped_column(String(255), default="")
+    port: Mapped[int] = mapped_column(Integer, default=587)
+    use_tls: Mapped[bool] = mapped_column(Boolean, default=True)
+    from_address: Mapped[str] = mapped_column(String(255), default="")
+    from_name: Mapped[str] = mapped_column(String(160), default="")
+    reply_to: Mapped[str] = mapped_column(String(255), default="")
+    username: Mapped[str] = mapped_column(String(255), default="")
+    auth_type: Mapped[str] = mapped_column(String(16), default="password")  # password | oauth2
+    secret_ciphertext: Mapped[str] = mapped_column(Text, default="")
+    secret_key_id: Mapped[str] = mapped_column(String(64), default="")
+    oauth_tenant_id: Mapped[str] = mapped_column(String(120), default="")
+    oauth_client_id: Mapped[str] = mapped_column(String(120), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_test_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_test_result: Mapped[str] = mapped_column(String(400), default="")
+
+
 class OutboxEvent(Base, UUIDMixin, TimestampMixin):
     __tablename__ = "outbox_event"
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)

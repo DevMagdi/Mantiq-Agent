@@ -104,3 +104,30 @@ def test_a_refused_oauth2_credential_is_an_error_not_a_silent_send():
     with pytest.raises(EmailError) as raised:
         email_provider.send(sender, to=["a@b.example"], subject="s", body="b", transport=Refusing())
     assert "refused the OAuth2 credential" in str(raised.value)
+
+
+async def test_a_tenant_sender_is_stored_encrypted_and_loaded_back():
+    """The credential is configuration per tenant and never stored in plain text."""
+    from sqlalchemy import select
+
+    from app.db.models.entities import Tenant, TenantEmailConfig
+    from app.db.session import SessionLocal
+    from app.services import email_config
+    from app.services.email_provider import NotConfigured
+
+    async with SessionLocal() as session:
+        tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
+        with pytest.raises(NotConfigured):
+            await email_config.sender_for(session, tenant)
+        row = await email_config.save(session, tenant, host="smtp.gmail.com", port=587,
+                                      from_address="buyer@nile.example.com", from_name="شركة النيل",
+                                      username="buyer@nile.example.com", secret="app-password-123")
+        await session.commit()
+        assert "app-password-123" not in (row.secret_ciphertext or ""), row.secret_ciphertext
+        assert row.secret_ciphertext and row.secret_key_id
+        sender = await email_config.sender_for(session, tenant)
+        assert sender.from_address == "buyer@nile.example.com"
+        assert sender.credential.kind == "password"
+        assert sender.credential.password == "app-password-123"
+        stored = (await session.execute(select(TenantEmailConfig))).scalars().all()
+        assert len(stored) == 1
