@@ -388,9 +388,8 @@ async def submit_pr(pr_id: str, ctx: Context = Depends(require("pr:update"))):
                 actor_label=ctx.user.email, entity_type="purchase_requisition", entity_id=pr.id)
     await ctx.session.commit()
     return {"ok": True, "status": pr.status,
-            "budget": None if not budget_decision else budget_service.jsonable({
-                "budget_id": budget.id, "enforced": budget_decision["enforced"],
-                "allowed": budget_decision["allowed"], "state": budget_decision["state"]})}
+            "budget": None if not budget_decision else budget_service.jsonable(
+                {**budget_decision, "budget_id": budget.id})}
 
 
 class AssignIn(BaseModel):

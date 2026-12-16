@@ -135,7 +135,7 @@ async def test_enforcement_is_off_by_default_so_existing_installs_keep_working(m
             session, tenant, budget, amount=Decimal("500"), ref_type="requisition", ref_id="pr-5")
         assert decision["enforced"] is False
         assert decision["allowed"] is True
-        assert decision["state"]["committed"] == Decimal("500")
+        assert decision["state"]["committed"] == "500.0000"
 
 
 async def test_with_enforcement_on_an_over_budget_requisition_is_refused(monkeypatch):
@@ -149,7 +149,7 @@ async def test_with_enforcement_on_an_over_budget_requisition_is_refused(monkeyp
             session, tenant, budget, amount=Decimal("500"), ref_type="requisition", ref_id="pr-6")
         assert decision["enforced"] is True
         assert decision["allowed"] is False
-        assert decision["state"]["committed"] == Decimal("0")
+        assert decision["state"]["committed"] == "0.0000"
 
 
 async def test_the_same_reference_is_not_committed_twice():

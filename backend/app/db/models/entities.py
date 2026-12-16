@@ -593,6 +593,30 @@ class Budget(Base, UUIDMixin, AuditMixin, TenantMixin):
     notes: Mapped[str] = mapped_column(Text, default="")
 
 
+class BudgetOverride(Base, UUIDMixin, TenantMixin):
+    """A named person's grant that one document may exceed its budget, and why.
+
+    A grant is a record, not a flag: it names the document, the ceiling it allows, who granted it and
+    the reason, and the refusal path reads it before refusing. Revoking it keeps the row (append-only
+    history) and stops it from being honoured.
+    """
+
+    __tablename__ = "budget_override"
+    __table_args__ = (Index("ix_budget_override_ref", "ref_type", "ref_id"),)
+    budget_id: Mapped[str] = mapped_column(String(36), index=True)
+    ref_type: Mapped[str] = mapped_column(String(24))
+    ref_id: Mapped[str] = mapped_column(String(36))
+    amount: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
+    currency: Mapped[str] = mapped_column(String(3), default="EGP")
+    reason: Mapped[str] = mapped_column(String(400), default="")
+    granted_by: Mapped[str] = mapped_column(String(36))
+    granted_at: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    revoked_by: Mapped[str | None] = mapped_column(String(36))
+    revoke_reason: Mapped[str] = mapped_column(String(400), default="")
+    status: Mapped[str] = mapped_column(String(16), default="active")  # active|revoked
+
+
 class BudgetLedgerEntry(Base, UUIDMixin, TenantMixin):
     """Append-only movement against a budget. No update path, no delete path, ever.
 

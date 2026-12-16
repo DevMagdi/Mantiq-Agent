@@ -22,8 +22,9 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import audit
 from app.core.config import settings
-from app.db.models.entities import Budget, BudgetLedgerEntry, Tenant
+from app.db.models.entities import Budget, BudgetLedgerEntry, BudgetOverride, Tenant
 from app.services import numbers
 from app.services.common import get_fx_rate, next_code
 
@@ -280,6 +281,96 @@ async def release_document(session: AsyncSession, tenant: Tenant, *, cost_center
             "amount": str(held), "state": jsonable(await budget_state(session, tenant.id, budget.id))}
 
 
+async def grant_override(session: AsyncSession, tenant: Tenant, budget: Budget, *, ref_type: str,
+                         ref_id: str, amount: Decimal, reason: str, granted_by: str,
+                         currency: str | None = None) -> dict:
+    """Grant one document permission to exceed its budget, for a stated amount and a stated reason.
+
+    This is the public grant: it writes a `budget_override` row that `check_and_commit` reads before
+    it refuses anything, and it audits the grant so the trail names who allowed it. A grant without
+    a reason, an amount, or a named grantor is refused: an override nobody can explain is not an
+    override.
+    """
+    if not (reason or "").strip():
+        raise BudgetError("a budget override needs a reason")
+    if not (granted_by or "").strip():
+        raise BudgetError("a budget override needs the person granting it")
+    amount = numbers.money(amount)
+    if amount <= 0:
+        raise BudgetError("a budget override needs a positive amount")
+    currency = (currency or budget.currency).upper()[:3]
+    await _lock(session, tenant.id, budget.id)
+    existing = await find_override(session, tenant, budget, ref_type=ref_type, ref_id=ref_id)
+    if existing:
+        # One live grant per document: re-granting replaces the ceiling and the reason, in place.
+        row = (await session.execute(
+            select(BudgetOverride).where(BudgetOverride.id == existing["override_id"]))).scalar_one()
+        before = {"amount": str(row.amount), "reason": row.reason, "granted_by": row.granted_by}
+        row.amount, row.currency, row.reason, row.granted_by = amount, currency, reason.strip()[:400], granted_by
+        row.granted_at = datetime.now(UTC)
+        await session.flush()
+        await audit(session, tenant_id=tenant.id, action="budget.override_regranted", actor_id=granted_by,
+                    entity_type="budget_override", entity_id=row.id,
+                    before=before, after={"amount": str(amount), "reason": reason.strip()[:400]})
+        return {**existing, "amount": str(amount), "reason": reason.strip()[:400],
+                "granted_by": granted_by, "regranted": True}
+
+    row = BudgetOverride(tenant_id=tenant.id, budget_id=budget.id, ref_type=ref_type, ref_id=ref_id,
+                         amount=amount, currency=currency, reason=reason.strip()[:400],
+                         granted_by=granted_by, granted_at=datetime.now(UTC), status="active")
+    session.add(row)
+    await session.flush()
+    await audit(session, tenant_id=tenant.id, action="budget.override_granted", actor_id=granted_by,
+                entity_type="budget_override", entity_id=row.id,
+                after={"budget_id": budget.id, "ref_type": ref_type, "ref_id": ref_id,
+                       "amount": str(amount), "currency": currency, "reason": reason.strip()[:400],
+                       "granted_by": granted_by})
+    return {"granted": True, "override_id": row.id, "budget_id": budget.id, "ref_type": ref_type,
+            "ref_id": ref_id, "amount": str(amount), "currency": currency,
+            "reason": reason.strip()[:400], "granted_by": granted_by,
+            "state": jsonable(await budget_state(session, tenant.id, budget.id))}
+
+
+async def find_override(session: AsyncSession, tenant: Tenant, budget: Budget, *, ref_type: str,
+                        ref_id: str) -> dict | None:
+    """The live grant for one document, if any. Read by the refusal path before it refuses."""
+    row = (await session.execute(
+        select(BudgetOverride).where(BudgetOverride.tenant_id == tenant.id,
+                                     BudgetOverride.budget_id == budget.id,
+                                     BudgetOverride.ref_type == ref_type,
+                                     BudgetOverride.ref_id == ref_id,
+                                     BudgetOverride.status == "active")
+    )).scalars().first()
+    if not row:
+        return None
+    return {"override_id": row.id, "budget_id": row.budget_id, "ref_type": row.ref_type,
+            "ref_id": row.ref_id, "amount": str(numbers.money(row.amount)), "currency": row.currency,
+            "reason": row.reason, "granted_by": row.granted_by,
+            "granted_at": row.granted_at.isoformat() if row.granted_at else None}
+
+
+async def revoke_override(session: AsyncSession, tenant: Tenant, override_id: str, *, actor_id: str,
+                          reason: str = "") -> dict:
+    """Stop honouring a grant. The row stays: the history of who allowed what is not deletable."""
+    row = (await session.execute(
+        select(BudgetOverride).where(BudgetOverride.id == override_id,
+                                     BudgetOverride.tenant_id == tenant.id)
+    )).scalar_one_or_none()
+    if not row:
+        raise BudgetError(f"override {override_id} not found")
+    if row.status == "revoked":
+        return {"revoked": True, "override_id": row.id, "already": True}
+    row.status = "revoked"
+    row.revoked_at = datetime.now(UTC)
+    row.revoked_by = actor_id
+    row.revoke_reason = (reason or "")[:400]
+    await session.flush()
+    await audit(session, tenant_id=tenant.id, action="budget.override_revoked", actor_id=actor_id,
+                entity_type="budget_override", entity_id=row.id,
+                after={"reason": row.revoke_reason, "ref_type": row.ref_type, "ref_id": row.ref_id})
+    return {"revoked": True, "override_id": row.id, "ref_type": row.ref_type, "ref_id": row.ref_id}
+
+
 async def override_commit(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
                           ref_type: str, ref_id: str, reason: str, actor_id: str,
                           currency: str | None = None) -> dict:
@@ -316,17 +407,44 @@ async def check_and_commit(session: AsyncSession, tenant: Tenant, budget: Budget
     recorded and the caller keeps working exactly as it did before the feature existed.
     """
     enforced = bool(settings.budget_enforcement_enabled)
-    allowed = True
-    if enforced:
-        state = await budget_state(session, tenant.id, budget.id)
-        rate = await get_fx_rate(session, (currency or budget.currency).upper()[:3], budget.currency,
-                                 tenant_id=tenant.id)
-        if numbers.money(amount * rate) > state["available"]:
-            allowed = False
-            return {"enforced": True, "allowed": False, "budget": budget.id,
-                    "state": state, "requested": str(numbers.money(amount * rate))}
-    await commit(session, tenant, budget, amount=amount, ref_type=ref_type, ref_id=ref_id,
-                 currency=currency, actor_type=actor_type, actor_id=actor_id, reason=reason,
-                 enforce=False)
-    return {"enforced": enforced, "allowed": allowed, "budget": budget.id,
-            "state": await budget_state(session, tenant.id, budget.id)}
+    await _lock(session, tenant.id, budget.id)
+
+    # 1) The same document submitting again is not a second commitment: return what it already holds.
+    #    This has to come first, or a document that already holds a grant (or simply resubmits) is
+    #    refused for an amount it has already committed.
+    already = await _existing(session, budget.id, kind=COMMIT, ref_type=ref_type, ref_id=ref_id)
+    if already:
+        return {"enforced": enforced, "allowed": True, "budget": budget.id, "already_committed": True,
+                "entry_id": already.id, "state": jsonable(await budget_state(session, tenant.id, budget.id))}
+
+    rate = await get_fx_rate(session, (currency or budget.currency).upper()[:3], budget.currency,
+                             tenant_id=tenant.id)
+    requested = numbers.money(amount * rate)
+    state = await budget_state(session, tenant.id, budget.id)
+
+    if not enforced or requested <= state["available"]:
+        await commit(session, tenant, budget, amount=amount, ref_type=ref_type, ref_id=ref_id,
+                     currency=currency, actor_type=actor_type, actor_id=actor_id, reason=reason,
+                     enforce=False)
+        return {"enforced": enforced, "allowed": True, "budget": budget.id,
+                "state": jsonable(await budget_state(session, tenant.id, budget.id))}
+
+    # 2) The grant lookup happens *before* the refusal. A live grant that covers the request turns a
+    #    refusal into an allowed, recorded, attributed movement; without one the refusal stands.
+    grant = await find_override(session, tenant, budget, ref_type=ref_type, ref_id=ref_id)
+    if grant:
+        granted = numbers.parse_decimal(grant["amount"]) or Decimal("0")
+        granted_rate = await get_fx_rate(session, grant["currency"], budget.currency,
+                                         tenant_id=tenant.id)
+        if numbers.money(granted * granted_rate) >= requested:
+            decision = await override_commit(
+                session, tenant, budget, amount=amount, ref_type=ref_type, ref_id=ref_id,
+                reason=grant["reason"], actor_id=grant["granted_by"], currency=currency,
+            )
+            return {"enforced": True, "allowed": True, "budget": budget.id, "overridden": True,
+                    "override_id": grant["override_id"], "granted_by": grant["granted_by"],
+                    "reason": grant["reason"], "state": decision["after"]}
+
+    return {"enforced": True, "allowed": False, "budget": budget.id, "state": jsonable(state),
+            "requested": str(requested),
+            "shortfall": str(numbers.money(requested - state["available"]))}

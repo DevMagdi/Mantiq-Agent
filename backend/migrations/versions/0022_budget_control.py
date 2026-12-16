@@ -74,6 +74,26 @@ def upgrade() -> None:
         sa.Column("reason", sa.String(400), nullable=False, server_default=""),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     )
+    op.create_table(
+        "budget_override",
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("tenant_id", sa.String(36), nullable=False),
+        sa.Column("budget_id", sa.String(36), nullable=False),
+        sa.Column("ref_type", sa.String(24), nullable=False),
+        sa.Column("ref_id", sa.String(36), nullable=False),
+        sa.Column("amount", sa.Numeric(18, 4), nullable=False, server_default="0"),
+        sa.Column("currency", sa.String(3), nullable=False, server_default="EGP"),
+        sa.Column("reason", sa.String(400), nullable=False, server_default=""),
+        sa.Column("granted_by", sa.String(36), nullable=False),
+        sa.Column("granted_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("revoked_at", sa.DateTime(timezone=True)),
+        sa.Column("revoked_by", sa.String(36)),
+        sa.Column("revoke_reason", sa.String(400), nullable=False, server_default=""),
+        sa.Column("status", sa.String(16), nullable=False, server_default="active"),
+    )
+    op.create_index("ix_budget_override_tenant_id", "budget_override", ["tenant_id"])
+    op.create_index("ix_budget_override_budget_id", "budget_override", ["budget_id"])
+    op.create_index("ix_budget_override_ref", "budget_override", ["ref_type", "ref_id"])
     op.create_index("ix_budget_ledger_tenant_id", "budget_ledger_entry", ["tenant_id"])
     op.create_index("ix_budget_ledger_budget_id", "budget_ledger_entry", ["budget_id"])
     op.create_index("ix_budget_ledger_ref_id", "budget_ledger_entry", ["ref_id"])
@@ -82,6 +102,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_table("budget_override")
     op.drop_table("budget_ledger_entry")
     op.drop_table("budget")
     op.drop_index("ix_purchase_requisition_category_code", table_name="purchase_requisition")

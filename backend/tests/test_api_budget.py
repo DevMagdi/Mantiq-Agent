@@ -303,3 +303,83 @@ async def test_cancelling_the_request_releases_the_reservation(client, requester
     assert state["available"] == Decimal("10000")
     entries = await _ledger(budget_id)
     assert any(entry.kind == "release" for entry in entries)
+
+
+async def test_a_granted_override_lets_that_document_through_exactly_once(client, requester, monkeypatch):
+    """The case the other agent found: a grant must be read before the refusal, and only once."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="1000")
+        await session.commit()
+        budget_id, category = budget.id, budget.category_code
+
+    pr_id = await _requisition(client, requester, total="5000")
+    await _code_to_budget(pr_id, category=category, total="5000")
+
+    refused = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
+    assert refused.status_code == 409, refused.text
+    assert await _ledger(budget_id) == []
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        row = (await session.execute(select(Budget).where(Budget.id == budget_id))).scalar_one()
+        grant = await budget_service.grant_override(
+            session, tenant, row, ref_type="requisition", ref_id=pr_id, amount=Decimal("5000"),
+            reason="shutdown safety stock", granted_by="manager-1",
+        )
+        await session.commit()
+    assert grant["granted"] is True
+
+    allowed = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["budget"]["overridden"] is True
+    assert allowed.json()["budget"]["override_id"] == grant["override_id"]
+
+    again = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
+    assert again.status_code == 200, again.text
+    entries = await _ledger(budget_id)
+    assert len(entries) == 1, [entry.kind for entry in entries]
+    assert entries[0].reason.startswith("OVERRIDE: shutdown safety stock")
+    assert entries[0].actor_id == "manager-1"
+
+    other = await _requisition(client, requester, total="5000")
+    await _code_to_budget(other, category=category, total="5000")
+    blocked = await client.post(f"/api/v1/requests/{other}/submit", headers=requester["headers"])
+    assert blocked.status_code == 409, blocked.text
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        await budget_service.revoke_override(session, tenant, grant["override_id"], actor_id="manager-1",
+                                            reason="no longer needed")
+        await session.commit()
+    third = await _requisition(client, requester, total="5000")
+    await _code_to_budget(third, category=category, total="5000")
+    after_revoke = await client.post(f"/api/v1/requests/{third}/submit", headers=requester["headers"])
+    assert after_revoke.status_code == 409, after_revoke.text
+
+
+async def test_the_grant_is_looked_up_before_the_refusal(monkeypatch):
+    """Ordering guard: a live grant wins over a shortfall, and that is not allowed to regress."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="100")
+        row = (await session.execute(select(Budget).where(Budget.id == budget.id))).scalar_one()
+        await budget_service.grant_override(session, tenant, row, ref_type="requisition",
+                                            ref_id="pr-order", amount=Decimal("900"),
+                                            reason="approved by the CFO", granted_by="cfo")
+        decision = await budget_service.check_and_commit(
+            session, tenant, row, amount=Decimal("900"), ref_type="requisition", ref_id="pr-order")
+        assert decision["allowed"] is True, "the grant must be read before the availability refusal"
+        assert decision["overridden"] is True
+        assert decision["granted_by"] == "cfo"
+
+        denied = await budget_service.check_and_commit(
+            session, tenant, row, amount=Decimal("900"), ref_type="requisition", ref_id="pr-nogrant")
+        assert denied["allowed"] is False
+        assert "shortfall" in denied
