@@ -117,7 +117,8 @@ describe("admin email configuration", () => {
     fireEvent.click(save);
 
     await waitFor(() => expect(apiMock.put).toHaveBeenCalled());
-    const body = apiMock.put.mock.calls[0][1] as Record<string, unknown>;
+    const firstCall = apiMock.put.mock.calls[0] as unknown[] | undefined;
+    const body = (firstCall?.[1] ?? {}) as Record<string, unknown>;
     expect(body.secret).toBe("");
     expect(body.host).toBe("smtp.example.com");
     expect(body.port).toBe(587);
