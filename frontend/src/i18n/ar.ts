@@ -545,6 +545,10 @@ const ar = {
       paid: "تم تسجيل السداد",
       closed: "تم إغلاق أمر الشراء",
     },
+    documents: {
+      invoice: "الفاتورة PDF",
+      receipt: "محضر الاستلام PDF",
+    },
   },
 
   channels: {

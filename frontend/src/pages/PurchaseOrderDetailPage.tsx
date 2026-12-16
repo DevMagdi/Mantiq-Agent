@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Download,
   FileText,
   PackageCheck,
   RefreshCw,
@@ -269,6 +270,16 @@ export default function PurchaseOrderDetailPage() {
                       <div className="flex items-center gap-2">
                         <StatusChip status={receipt.status} />
                         <span className="text-2xs text-ink-muted">{dateTime(receipt.received_at, lang)}</span>
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm"
+                          title={t("purchaseOrders.documents.receipt")}
+                          aria-label={`${t("purchaseOrders.documents.receipt")} · ${receipt.code}`}
+                          onClick={() => void api.download(`/api/v1/receipts/${receipt.id}/document`,
+                                                            `${receipt.code}.pdf`)}
+                        >
+                          <Download className="size-3.5" aria-hidden />
+                        </button>
                         {receipt.status === "received" && can(PERM.receiptConfirm) ? (
                           <button type="button" className="btn-primary btn-sm" onClick={() => setConfirmTarget(receipt)}>
                             <ClipboardCheck className="size-3.5" aria-hidden />
@@ -531,6 +542,16 @@ function InvoiceRow({
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={tone}>{match.status ? t(`purchaseOrders.invoices.${match.status === "matched" ? "matched" : match.status === "mismatch" ? "mismatch" : "incomplete"}`) : "—"}</Badge>
           <StatusChip status={invoice.status} />
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            title={t("purchaseOrders.documents.invoice")}
+            aria-label={`${t("purchaseOrders.documents.invoice")} · ${invoice.number}`}
+            onClick={() => void api.download(`/api/v1/invoices/${invoice.id}/document`,
+                                              `${invoice.number}.pdf`)}
+          >
+            <Download className="size-3.5" aria-hidden />
+          </button>
           <button type="button" className="btn-ghost btn-sm" onClick={onRematch} disabled={busy} title={t("purchaseOrders.actions.rematch")}>
             {busy ? <Spinner /> : <RefreshCw className="size-3.5" aria-hidden />}
           </button>

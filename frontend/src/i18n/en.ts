@@ -541,6 +541,10 @@ const en: typeof ar = {
       paid: "Payment recorded",
       closed: "Purchase order closed",
     },
+    documents: {
+      invoice: "Invoice PDF",
+      receipt: "Receipt PDF",
+    },
   },
 
   channels: {
