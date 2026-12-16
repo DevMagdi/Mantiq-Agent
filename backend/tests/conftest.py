@@ -190,10 +190,17 @@ async def _no_tenant_email_config_leaks():
     clearing the table after each test restores the state every test expects.
     """
     yield
-    from app.db.models.entities import TenantEmailConfig
+    from app.db.models.entities import OutboxEvent, TenantEmailConfig, User
     from app.db.session import SessionLocal
 
     async with SessionLocal() as session:
         for row in (await session.execute(select(TenantEmailConfig))).scalars().all():
             await session.delete(row)
+        # Queued notifications and edited preferences are the same hazard: a test that turns email off or
+        # sets quiet hours would change what the next test sends.
+        for row in (await session.execute(select(OutboxEvent))).scalars().all():
+            await session.delete(row)
+        for row in (await session.execute(select(User))).scalars().all():
+            if row.notification_prefs:
+                row.notification_prefs = {}
         await session.commit()
