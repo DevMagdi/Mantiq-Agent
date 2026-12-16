@@ -179,3 +179,21 @@ async def second_tenant() -> Tenant:
 
 def unique(prefix: str = "t") -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _no_tenant_email_config_leaks():
+    """A test that configures a tenant's sender must not change what the next test sees.
+
+    Several suites save a real sender to prove delivery; left behind, the next test's "no sender" case
+    passes a configured tenant and fails on a different assertion. Nothing seeds an email config, so
+    clearing the table after each test restores the state every test expects.
+    """
+    yield
+    from app.db.models.entities import TenantEmailConfig
+    from app.db.session import SessionLocal
+
+    async with SessionLocal() as session:
+        for row in (await session.execute(select(TenantEmailConfig))).scalars().all():
+            await session.delete(row)
+        await session.commit()
