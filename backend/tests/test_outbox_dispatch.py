@@ -82,7 +82,7 @@ async def test_a_failed_send_is_retried_with_backoff_and_not_sent_twice(sink):
         assert "connection refused" in event.last_error
         # The same pass over the outbox does not pick it up again before its backoff expires.
         again = await outbox_dispatch.dispatch(session, handler=explode)
-        assert again == {"sent": 0, "retrying": 0, "dead": 0}, again
+        assert (again["sent"], again["retrying"], again["dead"]) == (0, 0, 0), again
         await session.refresh(event)
         assert event.attempts == 1
 
