@@ -23,6 +23,12 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # The requisition is where a need is declared, so it is where the budget scope is recorded.
+    op.add_column("purchase_requisition", sa.Column("cost_center_id", sa.String(36), nullable=True))
+    op.add_column("purchase_requisition", sa.Column("category_code", sa.String(60), nullable=True))
+    op.create_index("ix_purchase_requisition_cost_center_id", "purchase_requisition", ["cost_center_id"])
+    op.create_index("ix_purchase_requisition_category_code", "purchase_requisition", ["category_code"])
+
     op.create_table(
         "budget",
         sa.Column("id", sa.String(36), primary_key=True),
@@ -78,3 +84,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_table("budget_ledger_entry")
     op.drop_table("budget")
+    op.drop_index("ix_purchase_requisition_category_code", table_name="purchase_requisition")
+    op.drop_index("ix_purchase_requisition_cost_center_id", table_name="purchase_requisition")
+    op.drop_column("purchase_requisition", "category_code")
+    op.drop_column("purchase_requisition", "cost_center_id")

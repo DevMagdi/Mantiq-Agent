@@ -1,0 +1,166 @@
+"""Budget enforcement on the documents: a requisition is checked, a PO hardens the commitment.
+
+The requisition is coded to a budget scope (cost centre + category) and the submit endpoint checks
+it. With `BUDGET_ENFORCEMENT_ENABLED=false` the movement is recorded and nothing is refused, which is
+what keeps an existing install working unchanged.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+
+from app.db.models.entities import Budget, BudgetLedgerEntry, PurchaseRequisition, Tenant
+from app.db.session import SessionLocal
+from app.services import budget as budget_service
+
+
+async def _tenant(session) -> Tenant:
+    return (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
+
+
+async def _budget(session, tenant, *, amount: str, cost_center_id: str = "cc-1",
+                  category: str | None = None) -> Budget:
+    # A unique scope per call: the suite shares one database, and two envelopes cannot overlap.
+    category = category or f"CAT-{uuid.uuid4().hex[:8]}"
+    return await budget_service.create_budget(
+        session, tenant, code=f"B-{category}-{amount}", name="Steel", name_ar="صلب",
+        period_start=datetime(2026, 1, 1, tzinfo=UTC), period_end=datetime(2026, 12, 31, tzinfo=UTC),
+        cost_center_id=cost_center_id, category_code=category, amount=Decimal(amount),
+        currency="EGP", actor_id=None,
+    )
+
+
+async def _requisition(client, requester, *, total: str = "5000") -> str:
+    created = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
+        "text": f"Need 10 t rebar 16mm, target {total} EGP per ton.", "title": "Budget fixture",
+    })
+    pr_id = created.json()["id"]
+    detail = (await client.get(f"/api/v1/requests/{pr_id}", headers=requester["headers"])).json()
+    for question in detail.get("clarifications", []):
+        if question["status"] == "open":
+            await client.post(f"/api/v1/requests/{pr_id}/clarifications/{question['id']}/answer",
+                              headers=requester["headers"], json={"answer": "ASTM A615"})
+    return pr_id
+
+
+async def _code_to_budget(pr_id: str, *, cost_center_id: str = "cc-1", category: str,
+                          total: str | None = None) -> None:
+    """The scope coding step (cost centre + category). It has no screen yet; the API path is next."""
+    async with SessionLocal() as session:
+        pr = (await session.execute(
+            select(PurchaseRequisition).where(PurchaseRequisition.id == pr_id))).scalar_one()
+        pr.cost_center_id = cost_center_id
+        pr.category_code = category
+        if total is not None:
+            pr.total_estimate = Decimal(total)
+        await session.commit()
+
+
+async def _ledger(budget_id: str) -> list[BudgetLedgerEntry]:
+    async with SessionLocal() as session:
+        return list((await session.execute(
+            select(BudgetLedgerEntry).where(BudgetLedgerEntry.budget_id == budget_id))).scalars().all())
+
+
+async def test_an_over_budget_requisition_is_refused_when_enforcement_is_on(client, requester,
+                                                                           monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="1000")
+        await session.commit()
+        budget_id, category = budget.id, budget.category_code
+    pr_id = await _requisition(client, requester)
+    await _code_to_budget(pr_id, category=category, total="5000")
+
+    response = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
+    assert response.status_code == 409, response.text
+    assert "exceeds budget" in response.json()["detail"]
+
+    assert await _ledger(budget_id) == [], "a refused requisition must not move the ledger"
+
+
+async def test_the_same_requisition_is_recorded_but_not_refused_with_enforcement_off(client, requester,
+                                                                                    monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "budget_enforcement_enabled", False, raising=False)
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="1000")
+        await session.commit()
+        budget_id, category = budget.id, budget.category_code
+    pr_id = await _requisition(client, requester)
+    await _code_to_budget(pr_id, category=category, total="5000")
+
+    response = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
+    assert response.status_code == 200, response.text
+    assert response.json()["budget"]["enforced"] is False
+    entries = await _ledger(budget_id)
+    assert [entry.kind for entry in entries] == ["commit"]
+    assert entries[0].amount == Decimal("5000.0000")
+
+
+async def test_an_uncoded_requisition_is_untouched(client, requester, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
+    pr_id = await _requisition(client, requester)
+    response = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
+    assert response.status_code == 200, response.text
+    assert response.json()["budget"] is None
+
+
+@pytest.mark.parametrize("enforcement", [True, False])
+async def test_issuing_a_po_hardens_the_commitment(client, requester, buyer, monkeypatch, enforcement):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "budget_enforcement_enabled", enforcement, raising=False)
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant, amount="100000")
+        await session.commit()
+        budget_id, category = budget.id, budget.category_code
+    pr_id = await _requisition(client, requester, total="1000")
+    await _code_to_budget(pr_id, category=category, total="1000")
+    assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
+                              headers=requester["headers"])).status_code == 200
+
+    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+                                  params={"page_size": 1})).json()["items"]
+    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+        "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
+    })
+    rfq_id = rfq.json()["id"]
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    supplier_id = detail["suppliers"][0]["supplier_id"]
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+                      json={"supplier_id": supplier_id, "unit_price": "1000", "lead_time_days": 10})
+    offers = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    offer_id = next(o["id"] for o in offers["offers"] if o["supplier_id"] == supplier_id)
+
+    # Issuing the order is the hardening step (the approval path calls the same function).
+    from app.db.models.entities import RFQ, Offer
+    from app.services import po as po_service
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq_row = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
+        offer_row = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
+        await po_service.create_po_for_offer(session, tenant, rfq_row, offer_row, created_by=None)
+        await session.commit()
+
+    entries = await _ledger(budget_id)
+    kinds = [entry.kind for entry in entries]
+    assert "commit" in kinds and "release" in kinds, kinds
+    po_entries = [entry for entry in entries if entry.ref_type == "purchase_order"]
+    assert po_entries, "the PO must carry its own commitment"
+    released = [entry for entry in entries if entry.ref_type == "requisition" and entry.kind == "release"]
+    assert released, "the requisition reservation must be released when the order hardens it"

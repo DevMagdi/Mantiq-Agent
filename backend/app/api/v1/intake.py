@@ -354,12 +354,43 @@ async def submit_pr(pr_id: str, ctx: Context = Depends(require("pr:update"))):
     if open_questions:
         raise ValidationFailed("Resolve or waive all clarification questions before creating an RFQ.",
                                extra={"open_questions": [q.field for q in open_questions]})
+    # Commitment control: a requisition coded to a budget is checked against it before it moves.
+    # With the feature off nothing is refused (the movement is recorded only), so an install that
+    # never turns it on keeps behaving exactly as it did.
+    from app.services import budget as budget_service
+
+    budget = await budget_service.resolve_for(ctx.session, ctx.tenant,
+                                              cost_center_id=pr.cost_center_id,
+                                              category_code=pr.category_code)
+    budget_decision = None
+    if budget and pr.total_estimate and pr.total_estimate > 0:
+        budget_decision = await budget_service.check_and_commit(
+            ctx.session, ctx.tenant, budget, amount=pr.total_estimate, currency=pr.currency,
+            ref_type="requisition", ref_id=pr.id, actor_type="user", actor_id=ctx.user_id,
+            reason=f"requisition {pr.code}",
+        )
+        await audit(ctx.session, tenant_id=ctx.tenant_id, action="budget.requisition_checked",
+                    actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="budget",
+                    entity_id=budget.id,
+                    after={"pr_id": pr.id, "decision": budget_service.jsonable(budget_decision),
+                           "enforced": budget_decision["enforced"]})
+        if not budget_decision["allowed"]:
+            await ctx.session.commit()
+            raise Conflict(
+                f"Requisition {pr.code} exceeds budget {budget.code}: "
+                f"{budget_decision['requested']} requested, {budget_decision['state']['available']} "
+                f"{budget_decision['state']['currency']} available. A budget override with a reason "
+                "is required."
+            )
     pr.status = "ready"
     pr.clarification_resolved = True
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="pr.submitted", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="purchase_requisition", entity_id=pr.id)
     await ctx.session.commit()
-    return {"ok": True, "status": pr.status}
+    return {"ok": True, "status": pr.status,
+            "budget": None if not budget_decision else budget_service.jsonable({
+                "budget_id": budget.id, "enforced": budget_decision["enforced"],
+                "allowed": budget_decision["allowed"], "state": budget_decision["state"]})}
 
 
 class AssignIn(BaseModel):

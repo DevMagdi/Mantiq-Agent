@@ -290,6 +290,10 @@ class PurchaseRequisition(Base, UUIDMixin, AuditMixin, TenantMixin):
     needed_by: Mapped[datetime | None] = mapped_column(UTCDateTime)
     currency: Mapped[str] = mapped_column(String(3), default="EGP")
     total_estimate: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
+    # The budget scope the need is charged to. Nullable: a tenant that does not run budgets, or a
+    # requisition that has not been coded yet, keeps working exactly as before.
+    cost_center_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    category_code: Mapped[str | None] = mapped_column(String(60), index=True)
     notes: Mapped[str] = mapped_column(Text, default="")
     raw_input: Mapped[str] = mapped_column(Text, default="")
     confidence: Mapped[float] = mapped_column(Numeric(5, 4), default=1)

@@ -75,6 +75,35 @@ async def create_budget(session: AsyncSession, tenant: Tenant, *, code: str, nam
     return budget
 
 
+def jsonable(value):
+    """Decimals as strings, for audit payloads and API responses (JSON has no exact decimal)."""
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [jsonable(item) for item in value]
+    return value
+
+
+async def resolve_for(session: AsyncSession, tenant: Tenant, *, cost_center_id: str | None,
+                      category_code: str | None, on: datetime | None = None) -> Budget | None:
+    """The active envelope covering a document's scope on a date, or None.
+
+    None is a normal answer: most documents are not coded to a budget, and a tenant that never
+    creates one must never notice this code exists.
+    """
+    if not cost_center_id and not category_code:
+        return None
+    on = on or datetime.now(UTC)
+    query = select(Budget).where(Budget.tenant_id == tenant.id, Budget.deleted_at.is_(None),
+                                 Budget.status == "active", Budget.period_start <= on,
+                                 Budget.period_end >= on)
+    query = query.where(Budget.cost_center_id == cost_center_id) if cost_center_id else query
+    query = query.where(Budget.category_code == category_code) if category_code else query
+    return (await session.execute(query)).scalars().first()
+
+
 async def _sum(session: AsyncSession, budget_id: str, kind: str) -> Decimal:
     total = (await session.execute(
         select(func.coalesce(func.sum(BudgetLedgerEntry.amount_base), 0))

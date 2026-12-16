@@ -16,6 +16,7 @@ from app.db.models.entities import (
     Offer,
     OfferLine,
     PurchaseOrder,
+    PurchaseRequisition,
     Supplier,
     Tenant,
 )
@@ -64,7 +65,46 @@ async def create_po_for_offer(session: AsyncSession, tenant: Tenant, rfq: RFQ, o
                  title_ar=f"تم إصدار أمر شراء {po.code} للمورد {supplier.name}",
                  link=f"/purchase-orders/{po.id}")
     await p2p.touch(session, tenant.id, po, actor_id=created_by, source="po_issued")
+    await _harden_budget(session, tenant, rfq, po, created_by=created_by)
     return po
+
+
+async def _harden_budget(session: AsyncSession, tenant: Tenant, rfq: RFQ, po: PurchaseOrder, *,
+                         created_by: str | None) -> None:
+    """A PO hardens the commitment: the requisition's reservation becomes a PO commitment.
+
+    Silent when the requisition is not coded to a budget, and silent when the cap is breached with
+    the feature off (the movement is recorded; nothing is refused), so the award path is unchanged
+    for an install that does not run budgets.
+    """
+    from app.services import budget as budget_service
+
+    pr = (await session.execute(
+        select(PurchaseRequisition).where(PurchaseRequisition.id == rfq.pr_id)
+    )).scalar_one_or_none() if rfq.pr_id else None
+    if not pr:
+        return
+    budget = await budget_service.resolve_for(session, tenant, cost_center_id=pr.cost_center_id,
+                                              category_code=pr.category_code)
+    if not budget:
+        return
+    decision = await budget_service.check_and_commit(
+        session, tenant, budget, amount=po.amount, currency=po.currency,
+        ref_type="purchase_order", ref_id=po.id, actor_type="user", actor_id=created_by,
+        reason=f"PO {po.code}",
+    )
+    # The reservation on the requisition is now carried by the order, not both.
+    if pr.total_estimate and pr.total_estimate > 0:
+        try:
+            await budget_service.release(session, tenant, budget, amount=pr.total_estimate,
+                                         currency=pr.currency, ref_type="requisition", ref_id=pr.id,
+                                         actor_type="system", reason=f"hardened into {po.code}")
+        except budget_service.BudgetError:
+            log.warning("could not release requisition %s reservation on budget %s", pr.id, budget.id)
+    await audit(session, tenant_id=tenant.id, action="budget.po_committed", actor_id=created_by,
+                entity_type="budget", entity_id=budget.id,
+                after={"po_id": po.id, "decision": budget_service.jsonable(decision),
+                       "enforced": decision["enforced"]})
 
 
 def render_po_html(tenant: Tenant, rfq: RFQ, supplier: Supplier, po: PurchaseOrder) -> str:
