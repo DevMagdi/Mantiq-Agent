@@ -33,7 +33,7 @@ async def run_forever(interval: int = DEFAULT_INTERVAL_SECONDS, stop: asyncio.Ev
     while not stop.is_set():
         try:
             counts = await run_once()
-            if counts["sent"] or counts["retrying"] or counts["dead"]:
+            if counts["sent"] or counts["retrying"] or counts["dead"] or counts.get("deferred"):
                 log.info("outbox pass: %s", counts)
         except Exception:  # noqa: BLE001 - the loop must survive a failed pass
             log.exception("outbox pass failed; the next pass will retry")

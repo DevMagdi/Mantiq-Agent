@@ -13,6 +13,7 @@ tenant's own sender, and records the outcome:
 from __future__ import annotations
 
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -24,6 +25,10 @@ from app.services import documents, email_config, email_provider, notifications
 log = logging.getLogger("procureai.outbox")
 
 MAX_ATTEMPTS = 5
+# A pass stops claiming new events after this long and leaves the rest pending for the next pass, so one
+# slow mail server cannot turn a pass into an hour of silence. With SMTP_TIMEOUT_SECONDS at 20 this is
+# three hanging sends; anything still queued is picked up on the next fire.
+PASS_DEADLINE_SECONDS = 60
 BACKOFF_SECONDS = (60, 300, 900, 3600, 7200)  # one step per attempt
 
 
@@ -71,11 +76,16 @@ async def deliver_notification(session: AsyncSession, event: OutboxEvent) -> Non
                         reply_to=sender.reply_to)
 
 
-async def dispatch(session: AsyncSession, *, limit: int = 50, handler=None) -> dict:
+async def dispatch(session: AsyncSession, *, limit: int = 50, handler=None,
+                   deadline_seconds: float | None = PASS_DEADLINE_SECONDS) -> dict:
     """One pass over the outbox. Returns counts so a worker log says what happened."""
     handler = handler or deliver_notification
-    sent = failed = dead = 0
+    sent = failed = dead = deferred = 0
+    stop_at = (time.monotonic() + deadline_seconds) if deadline_seconds else None
     for event in await claim(session, limit):
+        if stop_at is not None and time.monotonic() > stop_at:
+            deferred += 1
+            continue
         try:
             await handler(session, event)
         except email_provider.NotConfigured as exc:
@@ -94,4 +104,4 @@ async def dispatch(session: AsyncSession, *, limit: int = 50, handler=None) -> d
             sent += 1
         await session.flush()
     await session.commit()
-    return {"sent": sent, "retrying": failed, "dead": dead}
+    return {"sent": sent, "retrying": failed, "dead": dead, "deferred": deferred}

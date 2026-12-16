@@ -44,6 +44,12 @@ class EmailCredential:
             raise ValueError("an oauth2 credential needs an access token")
 
 
+# How long one SMTP conversation may take before the send is abandoned. A hanging mail server is bounded
+# by this, not left to hold a worker for ever: 20 seconds to connect, greet, authenticate and hand over the
+# message. Named here so the bound is a number in the code rather than a claim in a report.
+SMTP_TIMEOUT_SECONDS = 20
+
+
 @dataclass(frozen=True)
 class SenderConfig:
     """The tenant's sender: its own mailbox, its own domain."""
@@ -55,7 +61,7 @@ class SenderConfig:
     use_tls: bool = True
     reply_to: str = ""
     credential: EmailCredential | None = None
-    timeout: int = 20
+    timeout: int = SMTP_TIMEOUT_SECONDS
 
     def assert_usable(self) -> None:
         if not (self.host or "").strip() or not (self.from_address or "").strip():
