@@ -585,6 +585,11 @@ async def import_suppliers(ctx: Context = Depends(require("supplier:import")), f
 @router.post("/suppliers/{supplier_id}/portal-link", summary="Signed, expiring supplier self-service link")
 async def portal_link(supplier_id: str, ctx: Context = Depends(require("supplier:update")),
                       purpose: str = Query("profile", pattern="^(profile|catalog)$")):
+    owned = (await ctx.session.execute(
+        select(Supplier.id).where(Supplier.id == supplier_id, Supplier.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if not owned:
+        raise NotFound("Supplier not found.")
     url = await create_portal_token(ctx.session, ctx.tenant, supplier_id, purpose=purpose)
     await ctx.session.commit()
     return {"url": url, "expires_in_days": 14,

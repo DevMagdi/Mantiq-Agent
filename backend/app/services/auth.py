@@ -335,13 +335,16 @@ async def list_sessions(session: AsyncSession, user: User) -> list[dict]:
              "user_agent": r.user_agent} for r in rows]
 
 
-async def revoke_session(session: AsyncSession, user: User, session_id: str) -> None:
+async def revoke_session(session: AsyncSession, user: User, session_id: str) -> bool:
+    """Revoke one of the user's own sessions. False when there is no such session for this user."""
     row = (await session.execute(
         select(RefreshSession).where(RefreshSession.id == session_id, RefreshSession.user_id == user.id)
     )).scalar_one_or_none()
-    if row:
-        row.revoked_at = datetime.now(UTC)
-        await session.flush()
+    if not row:
+        return False
+    row.revoked_at = datetime.now(UTC)
+    await session.flush()
+    return True
 
 
 def generate_password() -> str:

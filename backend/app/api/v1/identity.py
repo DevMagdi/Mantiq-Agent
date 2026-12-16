@@ -194,7 +194,8 @@ async def sessions(ctx: Context = Depends(current_context)):
 
 @router.delete("/auth/sessions/{session_id}", summary="Revoke a device session")
 async def revoke_session(session_id: str, ctx: Context = Depends(current_context)):
-    await auth_service.revoke_session(ctx.session, ctx.user, session_id)
+    if not await auth_service.revoke_session(ctx.session, ctx.user, session_id):
+        raise NotFound("Session not found.")
     await ctx.session.commit()
     return {"ok": True}
 

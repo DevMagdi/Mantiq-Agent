@@ -121,3 +121,16 @@ async def test_rate_limiter_blocks_repeated_logins(client, monkeypatch) -> None:
 async def test_logout_revokes_session(client, buyer) -> None:
     resp = await client.post("/api/v1/auth/logout", headers=buyer["headers"])
     assert resp.status_code in (200, 204)
+
+
+async def test_revoking_an_unknown_or_foreign_session_is_not_found(client, admin, buyer):
+    """Trial F2: DELETE /auth/sessions/{id} answered {"ok": true} for any id."""
+    mine = (await client.get("/api/v1/auth/sessions", headers=buyer["headers"])).json()
+    items = mine.get("items") or mine
+    foreign = items[0]["id"]
+    refused = await client.delete(f"/api/v1/auth/sessions/{foreign}", headers=admin["headers"])
+    assert refused.status_code == 404, refused.text
+    ghost = await client.delete("/api/v1/auth/sessions/00000000-0000-0000-0000-000000000000", headers=admin["headers"])
+    assert ghost.status_code == 404
+    still = (await client.get("/api/v1/auth/sessions", headers=buyer["headers"])).json()
+    assert any(row["id"] == foreign for row in (still.get("items") or still))

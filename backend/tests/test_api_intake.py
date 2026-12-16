@@ -151,3 +151,25 @@ async def test_prompt_injection_in_intake_is_neutralised(client, requester):
     assert detail["status"] != "rfq_created"
     blob = json.dumps(detail, ensure_ascii=False).lower()
     assert "developer mode" not in blob or detail["lines"]
+
+
+async def test_a_portal_link_is_only_minted_for_your_own_supplier(client, buyer, second_tenant):
+    """Trial F1: POST /suppliers/{id}/portal-link returned 200 for any supplier id."""
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.db.models.entities import Tenant
+    from app.db.session import SessionLocal
+    from app.services.suppliers import create_supplier
+
+    async with SessionLocal() as session:
+        other = (await session.execute(select(Tenant).where(Tenant.id == second_tenant.id))).scalar_one()
+        foreign = await create_supplier(session, other, name=f"Foreign Supplier {uuid.uuid4().hex[:6]}", name_ar="", country="EG",
+                                        city="", website="", categories=[], email="a@foreign.example", phone="",
+                                        language="en", source_url="", created_by=None)
+        await session.commit()
+    refused = await client.post(f"/api/v1/suppliers/{foreign.id}/portal-link", headers=buyer["headers"])
+    assert refused.status_code == 404, refused.text
+    ghost = await client.post("/api/v1/suppliers/00000000-0000-0000-0000-000000000000/portal-link", headers=buyer["headers"])
+    assert ghost.status_code == 404
