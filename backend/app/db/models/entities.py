@@ -1054,7 +1054,14 @@ class ToolCall(Base, UUIDMixin, TimestampMixin):
 
 
 class AuditLog(Base, UUIDMixin):
-    """Append-only (UPDATE/DELETE revoked in migration 0010)."""
+    """Append-only audit trail, hash-chained per tenant.
+
+    `row_hash` is `sha256(prev_hash + canonical row payload)` and `prev_hash` is the previous row's
+    `row_hash` in the same chain (the chain key is the tenant id; platform-level rows form their own
+    chain). `app.core.audit.verify_chain` recomputes the chain, so an UPDATE or a DELETE in the middle
+    of the trail is detectable. UPDATE/DELETE are also refused by trigger on PostgreSQL (migration
+    0010), and the application role has no UPDATE/DELETE grant.
+    """
     __tablename__ = "audit_log"
     tenant_id: Mapped[str | None] = mapped_column(String(36), index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
@@ -1068,6 +1075,8 @@ class AuditLog(Base, UUIDMixin):
     after: Mapped[dict | None] = mapped_column(JSONVariant)
     ip: Mapped[str] = mapped_column(String(64), default="")
     request_id: Mapped[str] = mapped_column(String(64), default="")
+    prev_hash: Mapped[str] = mapped_column(String(64), default="")
+    row_hash: Mapped[str] = mapped_column(String(64), default="")
 
 
 class Notification(Base, UUIDMixin, TimestampMixin):

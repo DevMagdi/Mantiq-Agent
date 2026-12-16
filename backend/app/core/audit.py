@@ -1,15 +1,39 @@
-"""Append-only audit trail (FR-AUTH-4, NFR-AI-2)."""
+"""Append-only, hash-chained audit trail (FR-AUTH-4, NFR-AI-2).
+
+Every row carries `row_hash = sha256(prev_hash + canonical payload)` and the `prev_hash` of the row
+before it in the same chain (one chain per tenant, plus a chain for platform-level rows where
+`tenant_id` is NULL). `verify_chain` walks a chain and reports the first row whose stored hashes do
+not match a recomputation, so an UPDATE or a DELETE in the middle of the trail is detectable — by a
+DBA, by a migration, or by anything else that can write to the table.
+
+What this does **not** do (and what the docs must not claim):
+
+* it does not stop a writer: the trigger on PostgreSQL does that for UPDATE/DELETE, and the
+  application role has no UPDATE/DELETE grant, but a superuser can still drop the trigger;
+* it cannot detect the deletion of the *last* row of a chain (there is nothing after it to disagree);
+  an external anchor (publishing the head hash, or shipping the trail to append-only storage) is what
+  closes that gap;
+* the hash is not a signature: it proves internal consistency, not who wrote it.
+"""
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.entities import AuditLog
 
 SENSITIVE_KEYS = {"password", "hashed_password", "totp_secret", "api_key", "token", "secret", "phone", "email"}
+
+#: Serialises appends per chain on backends without advisory locks (SQLite, dev and test only).
+_CHAIN_LOCKS: dict[str, asyncio.Lock] = {}
+
+GENESIS = ""
 
 
 def sanitize(payload: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -24,6 +48,56 @@ def sanitize(payload: dict[str, Any] | None) -> dict[str, Any] | None:
         return value
 
     return scrub(payload)
+
+
+def chain_key(tenant_id: str | None) -> str:
+    return tenant_id or ""
+
+
+def payload_for(*, tenant_id: str | None, created_at: datetime, actor_type: str, actor_id: str | None,
+                actor_label: str, action: str, entity_type: str, entity_id: str | None,
+                before: dict | None, after: dict | None, ip: str, request_id: str) -> dict[str, Any]:
+    """The hashed part of a row. Any field an attacker could change must be in here."""
+    return {
+        "tenant_id": tenant_id,
+        "created_at": created_at.isoformat(),
+        "actor_type": actor_type,
+        "actor_id": actor_id,
+        "actor_label": actor_label,
+        "action": action,
+        "entity_type": entity_type,
+        "entity_id": entity_id,
+        "before": before,
+        "after": after,
+        "ip": ip,
+        "request_id": request_id,
+    }
+
+
+def digest(prev_hash: str, payload: dict[str, Any]) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256((prev_hash + canonical).encode()).hexdigest()
+
+
+async def _lock_chain(session: AsyncSession, chain: str) -> asyncio.Lock | None:
+    """Serialise appends for one chain so two writers cannot fork it."""
+    if session.bind is not None and session.bind.dialect.name == "postgresql":
+        # Transaction-scoped: released when this transaction ends, committed or rolled back.
+        await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+                              {"key": f"procureai:audit:{chain}"})
+        return None
+    lock = _CHAIN_LOCKS.setdefault(chain, asyncio.Lock())
+    await lock.acquire()
+    return lock
+
+
+async def _last_hash(session: AsyncSession, tenant_id: str | None) -> str:
+    condition = AuditLog.tenant_id.is_(None) if tenant_id is None else AuditLog.tenant_id == tenant_id
+    row = (await session.execute(
+        select(AuditLog.row_hash).where(condition)
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(1)
+    )).scalar_one_or_none()
+    return row or GENESIS
 
 
 async def audit(
@@ -41,23 +115,66 @@ async def audit(
     ip: str = "",
     request_id: str = "",
 ) -> AuditLog:
-    entry = AuditLog(
-        tenant_id=tenant_id,
-        created_at=datetime.now(UTC),
-        actor_type=actor_type,
-        actor_id=actor_id,
-        actor_label=actor_label,
-        action=action,
-        entity_type=entity_type,
-        entity_id=entity_id,
-        before=sanitize(before),
-        after=sanitize(after),
-        ip=ip,
-        request_id=request_id,
-    )
-    session.add(entry)
-    await session.flush()
+    created_at = datetime.now(UTC)
+    clean_before, clean_after = sanitize(before), sanitize(after)
+    payload = payload_for(tenant_id=tenant_id, created_at=created_at, actor_type=actor_type,
+                          actor_id=actor_id, actor_label=actor_label, action=action,
+                          entity_type=entity_type, entity_id=entity_id, before=clean_before,
+                          after=clean_after, ip=ip, request_id=request_id)
+    lock = await _lock_chain(session, chain_key(tenant_id))
+    try:
+        prev_hash = await _last_hash(session, tenant_id)
+        entry = AuditLog(
+            tenant_id=tenant_id,
+            created_at=created_at,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            actor_label=actor_label,
+            action=action,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            before=clean_before,
+            after=clean_after,
+            ip=ip,
+            request_id=request_id,
+            prev_hash=prev_hash,
+            row_hash=digest(prev_hash, payload),
+        )
+        session.add(entry)
+        await session.flush()
+    finally:
+        if lock is not None:
+            lock.release()
     return entry
+
+
+async def verify_chain(session: AsyncSession, tenant_id: str | None, *, limit: int = 0) -> dict[str, Any]:
+    """Recompute one chain and report the first row that does not match.
+
+    `ok` means every stored hash matches a recomputation from the genesis hash. `checked` is how many
+    rows were walked, `head` is the current head hash (what an external anchor would publish).
+    """
+    condition = AuditLog.tenant_id.is_(None) if tenant_id is None else AuditLog.tenant_id == tenant_id
+    query = select(AuditLog).where(condition).order_by(AuditLog.created_at, AuditLog.id)
+    if limit:
+        query = query.limit(limit)
+    rows = list((await session.execute(query)).scalars().all())
+    prev = GENESIS
+    for index, row in enumerate(rows):
+        payload = payload_for(tenant_id=row.tenant_id, created_at=row.created_at,
+                              actor_type=row.actor_type, actor_id=row.actor_id,
+                              actor_label=row.actor_label, action=row.action,
+                              entity_type=row.entity_type, entity_id=row.entity_id,
+                              before=row.before, after=row.after, ip=row.ip,
+                              request_id=row.request_id)
+        expected = digest(prev, payload)
+        if row.prev_hash != prev or row.row_hash != expected:
+            return {"ok": False, "checked": index + 1, "total": len(rows), "broken_at": row.id,
+                    "broken_action": row.action, "broken_at_time": row.created_at.isoformat(),
+                    "reason": "prev_hash_mismatch" if row.prev_hash != prev else "row_hash_mismatch",
+                    "head": rows[-1].row_hash if rows else GENESIS}
+        prev = row.row_hash
+    return {"ok": True, "checked": len(rows), "total": len(rows), "head": prev}
 
 
 async def list_audit(

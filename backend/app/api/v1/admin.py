@@ -18,7 +18,7 @@ from app.api.deps import (
     platform_context,
     require,
 )
-from app.core.audit import audit, list_audit
+from app.core.audit import audit, list_audit, verify_chain
 from app.core.config import settings
 from app.core.crypto import encrypt_text
 from app.core.errors import NotFound, ValidationFailed
@@ -91,6 +91,17 @@ async def export_analytics(ctx: Context = Depends(require("report:read"))):
 
 
 # ------------------------------------------------------------------ audit & agent activity
+@router.get("/audit/verify", summary="Recompute the audit hash chain and report the first broken row")
+async def audit_verify(ctx: Context = Depends(require("audit:read"))):
+    """Tamper evidence for the audit trail.
+
+    Walks this tenant's chain, recomputes every row hash and returns the head hash. `ok: false` means
+    a row was altered or removed in the middle of the trail, and `broken_at` names it. The head hash
+    is what an operator can publish or ship to append-only storage to also cover tail deletions.
+    """
+    return await verify_chain(ctx.session, ctx.tenant_id)
+
+
 @router.get("/audit", summary="Append-only audit trail")
 async def audit_log(ctx: Context = Depends(require("audit:read")), action: str | None = None,
                     entity_type: str | None = None, entity_id: str | None = None,

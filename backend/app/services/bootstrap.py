@@ -183,8 +183,8 @@ async def seed_tenant_defaults(session: AsyncSession, tenant: Tenant) -> dict:
         created["chains"] += 1
 
     for role_code, amount in [("procurement_manager", "250000"), ("finance_approver", "5000000"),
-                              ("controller", "5000000"), ("auditor", "10000000"),
-                              ("admin", "10000000")]:
+                              ("controller", "5000000"), ("auditor", "25000000"),
+                              ("admin", "50000000")]:
         exists = (await session.execute(
             select(ApprovalLimit).where(ApprovalLimit.tenant_id == tenant.id,
                                         ApprovalLimit.role_code == role_code,

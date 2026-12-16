@@ -72,6 +72,42 @@ def test_concession_outside_policy_is_blocked() -> None:
     assert pe.CONCESSION_NOT_ALLOWED in decision.codes
 
 
+def test_default_policy_permits_no_concessions_at_all() -> None:
+    """The default allow-list is `nothing`, which must mean "no concessions" (regression).
+
+    Before the fix, `nothing` in the allow-list switched the check off, so a fresh policy silently
+    authorised every concession type a buyer never approved.
+    """
+    default_policy = pe.PolicySpec(target_price=Decimal("20000"), walkaway_price=Decimal("22500"))
+    assert default_policy.allowed_concessions == frozenset({"nothing"})
+    draft = pe.Draft(proposed_price=Decimal("21000"),
+                     concessions=["volume", "freight", "warranty", "lead_time", "payment_terms"])
+    decision = pe.evaluate_outgoing(draft, default_policy, CTX)
+    assert decision.allowed is False
+    assert decision.codes.count(pe.CONCESSION_NOT_ALLOWED) == 5
+
+
+def test_default_policy_still_permits_a_counter_offer_without_concessions() -> None:
+    default_policy = pe.PolicySpec(target_price=Decimal("20000"), walkaway_price=Decimal("22500"))
+    decision = pe.evaluate_outgoing(pe.Draft(proposed_price=Decimal("21000")), default_policy, CTX)
+    assert decision.allowed is True
+    assert decision.codes == []
+
+
+def test_explicit_allow_list_still_permits_listed_concessions() -> None:
+    decision = pe.evaluate_outgoing(
+        pe.Draft(proposed_price=Decimal("20500"), concessions=["payment_terms", "lead_time"]), POLICY, CTX)
+    assert decision.allowed is True
+    assert pe.CONCESSION_NOT_ALLOWED not in decision.codes
+
+
+def test_a_concession_named_nothing_is_a_no_op() -> None:
+    decision = pe.evaluate_outgoing(pe.Draft(proposed_price=Decimal("20500"), concessions=["nothing"]),
+                                    pe.PolicySpec(target_price=Decimal("20000"),
+                                                  walkaway_price=Decimal("22500")), CTX)
+    assert decision.allowed is True
+
+
 def test_competitor_disclosure_is_blocked() -> None:
     decision = pe.evaluate_outgoing(pe.Draft(proposed_price=Decimal("20500"),
                                              mentions_competitor_data=True,

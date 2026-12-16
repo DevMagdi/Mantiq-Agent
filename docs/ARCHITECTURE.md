@@ -115,7 +115,7 @@ stage is reachable from the UI and covered by an integration test (see `docs/TRA
 | `approval_chain` / `approval_step` / `approval` | amount/role banded chain and decisions |
 | `purchase_order` | award artefacts, split awards, ERP export state |
 | `agent_run` / `agent_step` / `tool_call` | full agent reasoning and tool audit trail |
-| `audit_log` | append-only, hash-chained security log (immutable by trigger) |
+| `audit_log` | append-only security log: UPDATE/DELETE refused by trigger, hash-chained per tenant (`prev_hash`/`row_hash`, verified by `GET /audit/verify` and `core.audit.verify_chain`) |
 | `usage_event` / `invoice` / `plan` | metering and billing |
 | `data_erasure_request` | GDPR/PDPL workflow with statutory deadlines |
 

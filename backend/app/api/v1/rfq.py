@@ -900,17 +900,19 @@ async def decide(approval_id: str, payload: DecisionIn, ctx: Context = Depends(r
     )).scalar_one_or_none()
     if not approval:
         raise NotFound("Approval not found.")
-    if approval.status == "pending" and approval.approver_role not in (ctx.user.roles or []) \
-            and "admin" not in (ctx.user.roles or []) and not ctx.user.is_superadmin:
-        raise ValidationFailed(f"This step requires the {approval.approver_role} role.")
     if payload.decision == "split_award" and not payload.split:
         raise ValidationFailed("Split award requires at least one {offer_id, share} entry.")
+    # Authority (role, segregation of duties, the approver's own limit) is enforced inside the
+    # service so every caller passes through it. There is no administrator bypass here.
     result = await approval_decide(ctx.session, ctx.tenant, approval, decision=payload.decision,
                                    comment=payload.comment, user=ctx.user,
                                    split=payload.split if payload.decision == "split_award" else None)
     if not result.get("ok"):
-        # A second decision on an already-decided step must not look like success to the UI.
-        raise ValidationFailed(result.get("error") or "This approval can no longer be decided.")
+        # A refusal (or a second decision on an already-decided step) must not look like success.
+        codes = result.get("codes") or []
+        raise ValidationFailed(result.get("error") or "This approval can no longer be decided.",
+                               code=codes[0].lower() if codes else "approval_refused",
+                               extra={"refusal_codes": codes})
     await audit(ctx.session, tenant_id=ctx.tenant_id, action=f"approval.{payload.decision}",
                 actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="approval",
                 entity_id=approval.id, after={"result": result, "comment": payload.comment}, ip=ctx.ip,
@@ -931,9 +933,17 @@ async def delegate(approval_id: str, payload: DelegateIn, ctx: Context = Depends
     )).scalar_one_or_none()
     if not approval:
         raise NotFound("Approval not found.")
-    await approval_delegate(ctx.session, ctx.tenant, approval, payload.to_user_id, ctx.user, payload.comment)
+    result = await approval_delegate(ctx.session, ctx.tenant, approval, payload.to_user_id, ctx.user,
+                                     payload.comment)
+    if not result.get("ok"):
+        raise ValidationFailed(result.get("error") or "This approval cannot be delegated.",
+                               code="approval_delegate_not_eligible")
+    await audit(ctx.session, tenant_id=ctx.tenant_id, action="approval.delegated", actor_id=ctx.user_id,
+                actor_label=ctx.user.email, entity_type="approval", entity_id=approval.id,
+                after={"delegated_to": payload.to_user_id, "comment": payload.comment}, ip=ctx.ip,
+                request_id=ctx.request_id)
     await ctx.session.commit()
-    return {"ok": True}
+    return result
 
 
 class RequestApprovalIn(BaseModel):

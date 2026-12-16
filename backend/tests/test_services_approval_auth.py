@@ -35,6 +35,20 @@ async def _user(session, email: str) -> User:
     return (await session.execute(select(User).where(User.email == email))).scalar_one()
 
 
+#: The demo tenant's approver for each role the seeded chains name. Used where a test has to decide
+#: a step as the role that owns it.
+APPROVER_EMAILS = {
+    "procurement_manager": "manager@nile.example.com",
+    "finance_approver": "finance@nile.example.com",
+    "controller": "controller@nile.example.com",
+    "auditor": "auditor@nile.example.com",
+}
+
+
+def _approver_email(role_code: str) -> str:
+    return APPROVER_EMAILS.get(role_code, "manager@nile.example.com")
+
+
 async def _fresh_rfq(session, tenant) -> tuple[RFQ, Offer]:
     """An RFQ whose offers are still open, so awarding it is observable."""
     rfq = (await session.execute(
@@ -146,10 +160,12 @@ async def test_a_split_award_issues_one_purchase_order_per_supplier():
             session, tenant, rfq, offer_ids=[offer.id], amount=offer.total_base or 0, split=split)
         for row in rows[:-1]:
             await approval_service.decide(session, tenant, row, decision="approve", comment="ok",
-                                          user=await _user(session, "manager@nile.example.com"))
-        final = await approval_service.decide(session, tenant, rows[-1], decision="approve",
-                                              comment="split approved",
-                                              user=await _user(session, "finance@nile.example.com"))
+                                          user=await _user(session, _approver_email(row.approver_role)))
+        # The last step is the one that commits spend, so it must be decided by the role the chain
+        # names (and by someone whose own limit covers the award).
+        final = await approval_service.decide(
+            session, tenant, rows[-1], decision="approve", comment="split approved",
+            user=await _user(session, _approver_email(rows[-1].approver_role)))
         assert len(final["purchase_orders"]) == 2
         assert all(row.status == "selected" for row in offers[:2])
         await session.rollback()
@@ -192,10 +208,20 @@ async def test_delegation_is_recorded_in_the_approval_trail():
         rows = await approval_service.request_approval(
             session, tenant, rfq, offer_ids=[offer.id], amount=offer.total_base or 0)
         manager = await _user(session, "manager@nile.example.com")
-        delegate_to = await _user(session, "buyer@nile.example.com")
-        await approval_service.delegate(session, tenant, rows[0], delegate_to.id, manager, comment="away")
+        # Delegation transfers authority, so the delegate must already be allowed to approve.
+        delegate_to = await _user(session, "finance@nile.example.com")
+        result = await approval_service.delegate(session, tenant, rows[0], delegate_to.id, manager,
+                                                 comment="away")
+        assert result["ok"] is True
         assert rows[0].delegated_to == delegate_to.id
         assert "delegated by" in rows[0].comment
+
+        # A user who cannot approve at all cannot be made an approver by delegation.
+        buyer = await _user(session, "buyer@nile.example.com")
+        refused = await approval_service.delegate(session, tenant, rows[0], buyer.id, manager)
+        assert refused["ok"] is False
+        assert approval_service.DELEGATE_NOT_ELIGIBLE in refused["codes"]
+        assert rows[0].delegated_to == delegate_to.id, "a refused delegation must not overwrite the first"
         await session.rollback()
 
 

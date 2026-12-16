@@ -184,11 +184,18 @@ def evaluate_outgoing(draft: Draft, policy: PolicySpec, ctx: PolicyContext) -> D
             warnings.append(WARN_ABOVE_TARGET)
             reasons.append(f"Proposed price {normalized} is above the target {policy.target_price}.")
 
-    # 6) concessions must be pre-authorised
+    # 6) concessions must be pre-authorised. `nothing` in the allow-list means "this policy allows
+    # no concessions at all" (it is the default), so it must block every concession rather than
+    # switch the allow-list off. A concession literally named `nothing` is a no-op.
+    allow_nothing = "nothing" in policy.allowed_concessions
     for concession in draft.concessions:
         key = str(concession).lower().strip()
-        if key and key not in policy.allowed_concessions and "nothing" not in policy.allowed_concessions:
-            block(CONCESSION_NOT_ALLOWED, f"Concession '{concession}' is not allowed by this policy.")
+        if not key or key == "nothing":
+            continue
+        if allow_nothing or key not in policy.allowed_concessions:
+            reason = f"Concession '{concession}' is not allowed by this policy"
+            reason += " (this policy permits no concessions)." if allow_nothing else "."
+            block(CONCESSION_NOT_ALLOWED, reason)
 
     # 7) competitor confidentiality (defence in depth on top of redaction)
     if draft.mentions_competitor_data or draft.competitor_references:

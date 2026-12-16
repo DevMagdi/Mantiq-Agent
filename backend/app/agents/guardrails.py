@@ -160,6 +160,58 @@ def redact_text(text: str, secrets: list[str]) -> str:
     return result
 
 
+#: Currency tokens we accept next to a figure. A number without one of these is not treated as an
+#: amount, which is what keeps phone numbers, dates and quantities out of the price check.
+CURRENCY_TOKENS = ("egp", "usd", "eur", "gbp", "sar", "aed", "qar", "kwd", "jod", "$", "€", "£",
+                   "ج.م", "جم", "جنيه", "دولار", "ريال", "درهم")
+
+_CURRENCY_ALTERNATION = "|".join(re.escape(token) for token in CURRENCY_TOKENS)
+_AMOUNT_BEFORE = re.compile(rf"(?:{_CURRENCY_ALTERNATION})\s*([0-9][0-9,\.]*)", re.IGNORECASE)
+_AMOUNT_AFTER = re.compile(rf"([0-9][0-9,\.]*)\s*(?:{_CURRENCY_ALTERNATION})", re.IGNORECASE)
+
+
+def currency_amounts(text: str) -> list[Decimal]:
+    """Money figures in free text, taken only where a currency token sits next to them.
+
+    Outbound agent text carries no structured price field, so the walk-away check needs the figures
+    that are actually money. Requiring a currency token on either side keeps `01145055555`, `16/12/2026`
+    and `30 t` out of the price envelope.
+    """
+    from app.services import numbers
+
+    normalized = numbers.normalize_digits(text or "")
+    found: list[Decimal] = []
+    for pattern in (_AMOUNT_BEFORE, _AMOUNT_AFTER):
+        for match in pattern.finditer(normalized):
+            token = match.group(1).strip().strip(",.")
+            if not token:
+                continue
+            value = numbers.parse_decimal(token)
+            if value is not None and value > 0:
+                found.append(value)
+    return found
+
+
+#: Phrases that read as a commitment rather than a question. An agent message carrying one is
+#: treated as an acceptance intent, which the policy engine blocks outright.
+COMMITMENT_PATTERNS = (
+    r"\bwe\s+accept\b", r"\baccepted\b", r"\bwe\s+agree\b", r"\bwe\s+confirm\s+(the\s+)?order\b",
+    r"\bplace\s+(the\s+)?order\b", r"\baward(ed)?\s+(you|the\s+order)\b", r"\bsigned?\b",
+    r"\bpo\s+(is\s+)?issued\b", r"\bwe\s+commit\b",
+    r"نقبل", r"نوافق", r"موافق(ين)?\s+على", r"تم\s+الاعتماد", r"تم\s+الترسية", r"نؤكد\s+الطلب",
+    r"إصدار\s+أمر\s+الشراء", r"اصدار\s+امر\s+الشراء",
+)
+
+
+def commitment_intent(text: str) -> str:
+    """`accept` when the text commits the company, otherwise `counter_offer`."""
+    cleaned = clean_text(text or "").lower()
+    for pattern in COMMITMENT_PATTERNS:
+        if re.search(pattern, cleaned, re.IGNORECASE):
+            return "accept"
+    return "counter_offer"
+
+
 def safe_prompt_value(value: str, limit: int = 400) -> str:
     """Single-line, delimiter-safe interpolation for structured prompt slots."""
     cleaned = clean_text(value).replace(UNTRUSTED_OPEN, "").replace(UNTRUSTED_CLOSE, "")

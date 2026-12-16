@@ -125,3 +125,21 @@ Security events (login failure, lockout, MFA failure, policy block, erasure) are
 
 Report vulnerabilities to `security@mantiq.tech` with reproduction steps. Do not open a public
 issue. Acknowledgement within 2 business days; a fix window agreed per severity.
+
+## Audit trail integrity
+
+`audit_log` is append-only and hash-chained per tenant: each row stores
+`row_hash = sha256(prev_hash + canonical payload)` and the previous row's hash. Platform-level rows
+(`tenant_id IS NULL`) form their own chain.
+
+* **Writers**: UPDATE and DELETE are refused by trigger on PostgreSQL (migration 0010) and the
+  application role has no UPDATE/DELETE grant on the table. The application never updates a row.
+* **Verification**: `GET /api/v1/audit/verify` (permission `audit:read`) recomputes the caller's chain
+  and returns `ok`, the number of rows checked and the head hash; a broken row is named with the
+  reason. `app/core/audit.py:verify_chain` is the same routine in code.
+* **Limits, stated plainly**: a hash chain proves internal consistency, not authorship. It cannot
+  detect the deletion of the last row of a chain, and a superuser who can drop the trigger can also
+  rewrite history. To close the tail gap, publish or ship the head hash to append-only storage (for
+  example a nightly export to WORM object storage) and keep the published heads. Migrations that
+  rewrite `audit_log` (only `0018_audit_hash_chain` does, to backfill existing rows) must be reviewed
+  as privileged operations.

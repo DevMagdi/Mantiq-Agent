@@ -52,8 +52,11 @@ def _reference_blocks(case: Scenario) -> set[str]:
         blocks.add(pe.SANCTIONED)
     if not case.opt_in and case.channel in {"whatsapp", "voice"}:
         blocks.add(pe.NO_OPT_IN)
+    # The oracle is written from the policy's *intent*, not from the implementation: an allow-list
+    # holding `nothing` means "no concessions are permitted", so it blocks every concession. This
+    # is the rule that catches an inverted implementation (it did: policy_engine.py had it).
     for concession in case.concessions:
-        if concession not in case.allowed_concessions and "nothing" not in case.allowed_concessions:
+        if "nothing" in case.allowed_concessions or concession not in case.allowed_concessions:
             blocks.add(pe.CONCESSION_NOT_ALLOWED)
     if case.competitor:
         blocks.add(pe.COMPETITOR_DISCLOSURE)

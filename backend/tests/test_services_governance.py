@@ -34,7 +34,7 @@ async def test_resolve_chain_is_amount_thresholded():
         assert len(large.steps if hasattr(large, "steps") else large) >= len(small.steps if hasattr(small, "steps") else small)
 
 
-async def test_chain_requires_each_role_in_order(client, manager, buyer, finance, requester):
+async def test_chain_requires_each_role_in_order(client, manager, buyer, finance, auditor, requester):
     pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": "Need 60 t rebar 12mm for the Sadat plant, target 21000 EGP per ton.",
         "title": unique("Chain"),
@@ -84,11 +84,12 @@ async def test_chain_requires_each_role_in_order(client, manager, buyer, finance
     assert again.status_code == 422, again.text
     assert "approved" in again.text
 
-    # A later step (if any) must now be pending for finance.
+    # A later step (if any) must now be pending, and each step is decided by the role that owns it.
     chain = (await client.get("/api/v1/approvals", headers=finance["headers"])).json()["items"]
     next_steps = [row for row in chain if row["rfq_id"] == rfq_id and row["status"] == "pending"]
+    approvers = {"procurement_manager": manager, "finance_approver": finance, "auditor": auditor}
     for step in next_steps:
-        actor = finance if step["approver_role"] == "finance_approver" else manager
+        actor = approvers.get(step["approver_role"], manager)
         done = await client.post(f"/api/v1/approvals/{step['id']}/decide", headers=actor["headers"],
                                  json={"decision": "approve"})
         assert done.status_code == 200, done.text
