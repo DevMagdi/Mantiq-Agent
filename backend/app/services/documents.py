@@ -47,7 +47,9 @@ LABELS: dict[str, dict[str, str]] = {
                  "en": "Included taxes are stated on the supplier invoice, not on this order."},
     "approval_note": {"ar": "صدر بعد موافقة بشرية. هذه الوثيقة ليست أمر دفع.",
                       "en": "Issued after human approval. This document is not a payment instruction."},
-    "brand": {"ar": "منطق — المشتريات الذكي", "en": "MANTIQ — Smart Procurement"},
+    # The product's Arabic name in full: الذكي agrees with نظام, so the bare "المشتريات الذكي" reads
+    # as a truncation to an Arabic speaker. It is never shortened for space on a document.
+    "brand": {"ar": "منطق — نظام المشتريات الذكي", "en": "MANTIQ — Smart Procurement"},
     "invoice": {"ar": "فاتورة", "en": "Invoice"},
     "goods_receipt": {"ar": "محضر استلام", "en": "Goods Receipt"},
     "invoice_number": {"ar": "رقم الفاتورة", "en": "Invoice number"},

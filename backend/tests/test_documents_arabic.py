@@ -205,7 +205,7 @@ def test_the_product_name_is_the_one_the_user_chose():
 
 
 def test_neither_the_old_arabic_nor_the_old_english_product_name_can_come_back():
-    """The product is "المشتريات الذكي" / "Smart Procurement". Both old names must stay gone."""
+    """The product is "نظام المشتريات الذكي" / "Smart Procurement". Both old names must stay gone."""
     import pathlib
 
     from app.services import documents
@@ -215,7 +215,9 @@ def test_neither_the_old_arabic_nor_the_old_english_product_name_can_come_back()
         for language in ("ar", "en"):
             for phrase in old:
                 assert phrase not in entry.get(language, ""), (key, language, phrase)
-    assert documents.label("brand", _tenant("ar")) == "منطق — المشتريات الذكي"
+    # The full name, not the truncation: الذكي agrees with نظام, and the bare "المشتريات الذكي" reads
+    # as a grammar error to an Arabic speaker.
+    assert documents.label("brand", _tenant("ar")) == "منطق — نظام المشتريات الذكي"
     assert documents.label("brand", _tenant("en")) == "MANTIQ — Smart Procurement"
     # The email footer carries the brand too.
     messaging = (pathlib.Path(__file__).resolve().parents[1] / "app/services/messaging.py").read_text()
