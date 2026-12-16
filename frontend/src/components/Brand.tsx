@@ -15,7 +15,7 @@ export function Brand({ compact = false, className }: { compact?: boolean; class
       {!compact ? (
         <span className="leading-tight">
           <span className="block text-[0.9375rem] font-semibold tracking-[0.01em] text-sidebar-ink">{name}</span>
-          <span className="block text-3xs uppercase tracking-[0.22em] text-sidebar-muted">{t("app.by")}</span>
+          <span className="block text-3xs uppercase tracking-[0.12em] whitespace-nowrap text-sidebar-muted">{t("app.by")}</span>
         </span>
       ) : null}
     </div>

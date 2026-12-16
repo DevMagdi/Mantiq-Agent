@@ -1,5 +1,5 @@
 const ar = {
-  app: { name: "المشتريات الذكي", tagline: "منصة المشتريات الذكي", by: "من Mantiq Technologies", loading: "جارٍ تحميل المشتريات الذكي…" },
+  app: { name: "المشتريات الذكي", tagline: "من الطلب إلى الدفع، بشفافية كاملة", by: "من Mantiq Technologies", loading: "جارٍ تحميل المشتريات الذكي…" },
   nav: {
     primary: "التنقل الرئيسي",
     open: "فتح القائمة",
