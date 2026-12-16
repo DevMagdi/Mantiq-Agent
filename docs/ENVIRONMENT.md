@@ -125,6 +125,7 @@ or `response_format=json_object` (OpenAI) and validate the answer against the ta
 | `WHATSAPP_QUOTE_FLOW_ID` | Flow id | Structured quote form; without it an approved template is used. |
 | `AWS_STORAGE_BUCKET` (+ `AWS_ENDPOINT`, `AWS_ACCESS_KEY`, `AWS_SECRET_KEY`) | empty (dev) \| bucket name | **Critical in staging/production**: empty bucket = local disk = boot failure. S3, Cloudflare R2, GCS (S3-interop) and MinIO are supported; `AWS_ENDPOINT` selects a non-AWS gateway (path-style addressing is used). The bucket must already exist; the application never creates it. |
 | `OCR_PROVIDER` | `fake` \| `tesseract` | Scanned quotations (the container image ships `tesseract-ocr` with `ara`). |
+| `BUDGET_ENFORCEMENT_ENABLED` | no (false) | Commitment control. While false, budget movements are recorded but never refused. While true, a requisition or award that would take a budget past its cap is refused (or routed to an audited override). Turning it on does not retroactively block documents already in flight. |
 | `STT_PROVIDER` | `fake` \| `whisper` | Reuses `LLM_BASE_URL` / `LLM_API_KEY`, i.e. any Whisper-compatible endpoint. |
 | `ERP_PROVIDER` | `file` \| `odoo` | Accounting export. |
 | `PAYMENT_PROVIDER` + `STRIPE_KEY` | `fake` \| `stripe` \| `paymob` | Recording an intent only: **execution is deliberately outside the platform**. |

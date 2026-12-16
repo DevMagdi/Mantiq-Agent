@@ -137,6 +137,9 @@ class Settings(BaseSettings):
     # journal side effects), and a tenant administrator has no way to discover or enable it. The
     # code, the tables and the migrations are kept; turning this on restores phase-2 behaviour.
     accounting_enabled: bool = False
+    # Commitment control (budgets). Off by default: an existing install keeps working, and turning
+    # it on never retroactively blocks a document that is already in flight.
+    budget_enforcement_enabled: bool = False
 
     # --- security ---
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"

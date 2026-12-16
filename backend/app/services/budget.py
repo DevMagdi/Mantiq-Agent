@@ -1,0 +1,227 @@
+"""Budget control: commitment, consumption and release against a spending envelope (FR-BUD-*).
+
+The rules this module enforces:
+
+* the budget row holds the cap only; committed, consumed and available are always derived from the
+  append-only ledger, so the two can never disagree;
+* a commitment that would exceed the cap is refused while enforcement is on, and recorded while it is
+  off (the feature is off by default so an existing install behaves exactly as before);
+* consuming a commitment turns it into actual spend without changing what is available;
+* a release returns a commitment to available and can never release more than was committed;
+* every movement stores the FX rate used at the moment it was made, so a later rate change cannot
+  rewrite history;
+* the budget row is locked for the duration of a movement, so two concurrent documents cannot both
+  pass the availability check.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.db.models.entities import Budget, BudgetLedgerEntry, Tenant
+from app.services import numbers
+from app.services.common import get_fx_rate, next_code
+
+log = logging.getLogger("procureai.budget")
+
+COMMIT = "commit"
+CONSUME = "consume"
+RELEASE = "release"
+ADJUST = "adjust"
+KINDS = frozenset({COMMIT, CONSUME, RELEASE, ADJUST})
+
+
+class BudgetError(RuntimeError):
+    """A budget movement that would corrupt the ledger."""
+
+
+class BudgetExceeded(BudgetError):
+    """The movement would take the budget past its cap."""
+
+
+async def create_budget(session: AsyncSession, tenant: Tenant, *, code: str, name: str, name_ar: str,
+                        period_start: datetime, period_end: datetime, cost_center_id: str | None,
+                        category_code: str | None, amount: Decimal, currency: str,
+                        actor_id: str | None, notes: str = "") -> Budget:
+    """Create an envelope. Two envelopes cannot overlap on the same scope and period."""
+    if period_end <= period_start:
+        raise BudgetError("period_end must be after period_start")
+    if amount < 0:
+        raise BudgetError("a budget amount cannot be negative")
+    overlapping = (await session.execute(
+        select(Budget).where(Budget.tenant_id == tenant.id,
+                             Budget.cost_center_id == cost_center_id,
+                             Budget.category_code == category_code,
+                             Budget.deleted_at.is_(None),
+                             Budget.period_start <= period_end,
+                             Budget.period_end >= period_start)
+    )).scalars().first()
+    if overlapping:
+        raise BudgetError(f"budget {overlapping.code} already covers that scope and period")
+    budget = Budget(
+        tenant_id=tenant.id, code=code or await next_code(session, Budget, tenant.id, "BUD"),
+        name=name, name_ar=name_ar, period_start=period_start, period_end=period_end,
+        cost_center_id=cost_center_id, category_code=category_code,
+        amount=numbers.money(amount), currency=currency.upper()[:3], created_by=actor_id,
+        notes=notes,
+    )
+    session.add(budget)
+    await session.flush()
+    return budget
+
+
+async def _sum(session: AsyncSession, budget_id: str, kind: str) -> Decimal:
+    total = (await session.execute(
+        select(func.coalesce(func.sum(BudgetLedgerEntry.amount_base), 0))
+        .where(BudgetLedgerEntry.budget_id == budget_id, BudgetLedgerEntry.kind == kind)
+    )).scalar_one()
+    return numbers.money(total)
+
+
+async def budget_state(session: AsyncSession, tenant_id: str, budget_id: str) -> dict:
+    """Committed, consumed and available, derived from the ledger every time."""
+    budget = (await session.execute(
+        select(Budget).where(Budget.id == budget_id, Budget.tenant_id == tenant_id)
+    )).scalar_one()
+    committed = await _sum(session, budget_id, COMMIT) - await _sum(session, budget_id, CONSUME) \
+        - await _sum(session, budget_id, RELEASE)
+    consumed = await _sum(session, budget_id, CONSUME)
+    committed = max(committed, Decimal("0"))
+    return {
+        "budget_id": budget.id,
+        "code": budget.code,
+        "currency": budget.currency,
+        "amount": numbers.money(budget.amount),
+        "committed": numbers.money(committed),
+        "consumed": numbers.money(consumed),
+        "available": numbers.money(budget.amount - committed - consumed),
+    }
+
+
+async def _lock(session: AsyncSession, tenant_id: str, budget_id: str) -> Budget:
+    """Lock the budget row so two documents cannot both pass the availability check."""
+    return (await session.execute(
+        select(Budget).where(Budget.id == budget_id, Budget.tenant_id == tenant_id).with_for_update()
+    )).scalar_one()
+
+
+async def _entry(session: AsyncSession, tenant: Tenant, budget: Budget, *, kind: str, amount: Decimal,
+                 currency: str, ref_type: str, ref_id: str, actor_type: str = "system",
+                 actor_id: str | None = None, reason: str = "") -> BudgetLedgerEntry:
+    if kind not in KINDS:
+        raise BudgetError(f"unknown ledger kind {kind}")
+    amount = numbers.money(amount)
+    if amount <= 0:
+        raise BudgetError("a ledger movement must be positive")
+    rate = await get_fx_rate(session, currency.upper()[:3], budget.currency, tenant_id=tenant.id)
+    entry = BudgetLedgerEntry(
+        tenant_id=tenant.id, budget_id=budget.id, kind=kind, amount=amount,
+        currency=currency.upper()[:3], rate_to_base=numbers.money(rate, 10),
+        amount_base=numbers.money(amount * rate), ref_type=ref_type, ref_id=ref_id,
+        actor_type=actor_type, actor_id=actor_id, reason=reason[:400],
+        created_at=datetime.now(UTC),
+    )
+    session.add(entry)
+    await session.flush()
+    return entry
+
+
+async def _existing(session: AsyncSession, budget_id: str, *, kind: str, ref_type: str,
+                    ref_id: str) -> BudgetLedgerEntry | None:
+    return (await session.execute(
+        select(BudgetLedgerEntry).where(BudgetLedgerEntry.budget_id == budget_id,
+                                        BudgetLedgerEntry.kind == kind,
+                                        BudgetLedgerEntry.ref_type == ref_type,
+                                        BudgetLedgerEntry.ref_id == ref_id)
+    )).scalars().first()
+
+
+async def commit(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
+                 ref_type: str, ref_id: str, currency: str | None = None, actor_type: str = "system",
+                 actor_id: str | None = None, reason: str = "",
+                 enforce: bool = True) -> BudgetLedgerEntry:
+    """Commit an amount. Idempotent per (kind, ref_type, ref_id); refused above the cap."""
+    await _lock(session, tenant.id, budget.id)
+    existing = await _existing(session, budget.id, kind=COMMIT, ref_type=ref_type, ref_id=ref_id)
+    if existing:
+        return existing
+    # Checked before anything is written, so a refusal leaves no partial state to roll back.
+    if enforce:
+        state = await budget_state(session, tenant.id, budget.id)
+        rate = await get_fx_rate(session, (currency or budget.currency).upper()[:3], budget.currency,
+                                 tenant_id=tenant.id)
+        if numbers.money(amount * rate) > state["available"]:
+            raise BudgetExceeded(
+                f"{ref_type} {ref_id} needs {numbers.money(amount * rate)} {budget.currency} but "
+                f"budget {budget.code} has {state['available']} available"
+            )
+    return await _entry(session, tenant, budget, kind=COMMIT, amount=amount,
+                        currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
+                        actor_type=actor_type, actor_id=actor_id, reason=reason)
+
+
+async def consume(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
+                  ref_type: str, ref_id: str, currency: str | None = None,
+                  actor_type: str = "system", actor_id: str | None = None,
+                  reason: str = "") -> BudgetLedgerEntry:
+    """Turn a commitment into actual spend (a receipt or an invoice arrived)."""
+    await _lock(session, tenant.id, budget.id)
+    existing = await _existing(session, budget.id, kind=CONSUME, ref_type=ref_type, ref_id=ref_id)
+    if existing:
+        return existing
+    return await _entry(session, tenant, budget, kind=CONSUME, amount=amount,
+                        currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
+                        actor_type=actor_type, actor_id=actor_id, reason=reason)
+
+
+async def release(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
+                  ref_type: str, ref_id: str, currency: str | None = None,
+                  actor_type: str = "system", actor_id: str | None = None,
+                  reason: str = "") -> BudgetLedgerEntry:
+    """Give a commitment back (the document was cancelled or rejected)."""
+    await _lock(session, tenant.id, budget.id)
+    existing = await _existing(session, budget.id, kind=RELEASE, ref_type=ref_type, ref_id=ref_id)
+    if existing:
+        return existing
+    state = await budget_state(session, tenant.id, budget.id)
+    requested = numbers.money(amount * await get_fx_rate(session, (currency or budget.currency).upper()[:3],
+                                                         budget.currency, tenant_id=tenant.id))
+    if requested > state["committed"]:
+        raise BudgetError(
+            f"cannot release {requested} {budget.currency} from budget {budget.code}: "
+            f"only {state['committed']} is committed"
+        )
+    return await _entry(session, tenant, budget, kind=RELEASE, amount=amount,
+                        currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
+                        actor_type=actor_type, actor_id=actor_id, reason=reason)
+
+
+async def check_and_commit(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
+                           ref_type: str, ref_id: str, currency: str | None = None,
+                           actor_type: str = "system", actor_id: str | None = None,
+                           reason: str = "") -> dict:
+    """The enforcement entry point: record the commitment, or refuse it when the cap is breached.
+
+    With `BUDGET_ENFORCEMENT_ENABLED=false` (the default) nothing is ever refused: the commitment is
+    recorded and the caller keeps working exactly as it did before the feature existed.
+    """
+    enforced = bool(settings.budget_enforcement_enabled)
+    allowed = True
+    if enforced:
+        state = await budget_state(session, tenant.id, budget.id)
+        rate = await get_fx_rate(session, (currency or budget.currency).upper()[:3], budget.currency,
+                                 tenant_id=tenant.id)
+        if numbers.money(amount * rate) > state["available"]:
+            allowed = False
+            return {"enforced": True, "allowed": False, "budget": budget.id,
+                    "state": state, "requested": str(numbers.money(amount * rate))}
+    await commit(session, tenant, budget, amount=amount, ref_type=ref_type, ref_id=ref_id,
+                 currency=currency, actor_type=actor_type, actor_id=actor_id, reason=reason,
+                 enforce=False)
+    return {"enforced": enforced, "allowed": allowed, "budget": budget.id,
+            "state": await budget_state(session, tenant.id, budget.id)}
