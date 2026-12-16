@@ -434,6 +434,83 @@ async def update_budget(budget_id: str, payload: BudgetPatch,
     return await _budget_view(ctx.session, budget, sums[budget.id])
 
 
+# ------------------------------------------------------------------ overrides
+#: The documents an override can be granted for. A grant names exactly one of them.
+OVERRIDE_REF_TYPES = ("requisition", "purchase_order", "award")
+MIN_OVERRIDE_REASON = 10
+
+
+class OverrideIn(BaseModel):
+    """A grant to let one named document exceed the cap, on a named person's authority."""
+
+    ref_type: Literal["requisition", "purchase_order", "award"]
+    ref_id: str = Field(min_length=1, max_length=36)
+    amount: Decimal
+    reason: str
+    currency: str | None = None
+
+
+class OverrideRevokeIn(BaseModel):
+    reason: str = ""
+
+
+@router.post("/budgets/{budget_id}/overrides", status_code=201,
+             summary="Grant one document permission to exceed the cap, with a reason")
+async def grant_budget_override(budget_id: str, payload: OverrideIn,
+                                ctx: Context = Depends(require("budget:override"))):
+    """Record a grant. The service writes the audit trail, so this endpoint must not write a second.
+
+    The reason floor matches the screen on purpose: a script should not be able to grant an override
+    with a one-word reason the UI would have refused.
+    """
+    if not _overrides_available():
+        raise _refuse("This deployment cannot record overrides yet.",
+                      code="budget_override_unavailable", status=503)
+    budget = await _tenant_budget(ctx, budget_id)
+    reason = (payload.reason or "").strip()
+    if len(reason) < MIN_OVERRIDE_REASON:
+        raise _refuse("An override needs a written reason.", code="budget_override_reason_required")
+    if payload.amount <= 0:
+        raise _refuse("An override ceiling must be positive.",
+                      code="budget_override_amount_invalid")
+    if payload.ref_type not in OVERRIDE_REF_TYPES:
+        raise _refuse(f"An override cannot be granted for {payload.ref_type}.",
+                      code="budget_override_unknown_document")
+    try:
+        result = await budget_service.grant_override(
+            ctx.session, ctx.tenant, budget,
+            ref_type=payload.ref_type, ref_id=payload.ref_id.strip(),
+            amount=numbers.money(payload.amount), reason=reason, granted_by=ctx.user_id,
+            currency=_check_currency(payload.currency or budget.currency),
+        )
+    except budget_service.BudgetError as exc:
+        raise _refuse(str(exc), code="budget_override_refused", status=409) from exc
+    await ctx.session.commit()
+    log.warning("budget %s override granted by %s for %s %s: %s", budget.code, ctx.user_id,
+                payload.ref_type, payload.ref_id, reason[:120])
+    return result
+
+
+@router.post("/budgets/{budget_id}/overrides/{override_id}/revoke",
+             summary="Stop honouring a grant, keeping the record of it")
+async def revoke_budget_override(budget_id: str, override_id: str, payload: OverrideRevokeIn,
+                                 ctx: Context = Depends(require("budget:override"))):
+    if not _overrides_available():
+        raise _refuse("This deployment cannot record overrides yet.",
+                      code="budget_override_unavailable", status=503)
+    budget = await _tenant_budget(ctx, budget_id)
+    try:
+        result = await budget_service.revoke_override(
+            ctx.session, ctx.tenant, override_id, actor_id=ctx.user_id,
+            reason=(payload.reason or "").strip(),
+        )
+    except budget_service.BudgetError as exc:
+        raise _refuse(str(exc), code="budget_override_refused", status=409) from exc
+    await ctx.session.commit()
+    log.warning("budget %s override %s revoked by %s", budget.code, override_id, ctx.user_id)
+    return result
+
+
 # ------------------------------------------------------------------ requisition coding
 class CodingIn(BaseModel):
     """The scope a requisition is charged to. Null clears the coding (the document leaves budgets)."""
