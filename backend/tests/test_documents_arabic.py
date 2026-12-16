@@ -180,6 +180,8 @@ def test_a_money_column_is_wide_enough_for_its_widest_amount():
     columns = ["الوصف", "الكمية", "الوحدة", "سعر الوحدة", "إجمالي البند"]
     rows = [["حديد تسليح 16 مم عالي المقاومة", "410", "طن", "5,000.00 EGP", "2,050,000.00 EGP"]]
     widths = _table_widths(columns, rows, usable)
+    # The drawing reserves 4mm inside each column, so the width must cover the amount plus that gap:
+    # measuring without it is what made the old fixed width truncate at 76.5pt.
     for index, cell in enumerate(rows[0]):
-        assert widths[index] >= _measure(cell, 8.5), (index, cell, widths[index])
+        assert widths[index] >= _measure(cell, 8.5) + 4 * mm, (index, cell, widths[index])
     assert sum(widths) <= usable + 0.5, sum(widths)

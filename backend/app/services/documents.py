@@ -196,7 +196,7 @@ def _measure(text: str, size: float) -> float:
 
 
 def _table_widths(columns: list[str], rows: list[list[str]], usable: float,
-                  padding: float = 12.0) -> list[float]:
+                  padding: float = 16.0) -> list[float]:
     """Column widths that fit the page and fit their content.
 
     Every column gets what its widest cell needs plus padding. If that overflows the page, the columns
