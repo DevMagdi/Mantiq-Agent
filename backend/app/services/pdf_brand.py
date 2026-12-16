@@ -3,10 +3,15 @@
 The colours and the mark are taken from the live site (https://mantiq.solutions and its English page
 at /en/), not invented. The palette is the site's own custom properties:
 
-    navy   #16273B   the band, and the ink of the body        gold     #BDA77E   the mark and the accents
-    deep   #0E1728   the deepest ink                          gold-hi  #E3D2A8   the light end of the strip
-    line   #243553   hairlines and secondary text             cream    #E8E2D4   warm text on navy
-    muted  #A9B1C2   the site's muted grey
+    navy     #16273B   the band, and the ink of the body
+    gold     #BDA77E   the mark, the accents and the rules
+    gold-hi  #E3D2A8   the light end of the gold strip
+    cream    #E8E2D4   warm text on navy, and the tint of the panels
+    line     #243553   hairlines and secondary text
+
+Those five are the whole palette these documents draw with. The site's remaining custom properties
+(#0E1728 deep, #A9B1C2 muted, #E8745F bad) are not used on a page, so they are not defined here: a
+colour that is declared but never drawn is a colour someone will eventually draw by mistake.
 
 The mark is the same geometry the site draws in its header: a gold hexagon with navy nodes on a
 connecting path, defined on a 64-unit grid (see `_HEXAGON`, `_PATH`, `_NODES`). It is drawn as vector
@@ -23,14 +28,10 @@ from reportlab.lib.units import mm
 
 # ---------------------------------------------------------------- the palette (from the site)
 NAVY = HexColor("#16273B")
-DEEP = HexColor("#0E1728")
 LINE = HexColor("#243553")
 GOLD = HexColor("#BDA77E")
 GOLD_HI = HexColor("#E3D2A8")
 CREAM = HexColor("#E8E2D4")
-MUTED = HexColor("#A9B1C2")
-BAD = HexColor("#E8745F")
-WHITE = HexColor("#FFFFFF")
 
 # ---------------------------------------------------------------- the grid
 MARGIN = 18 * mm          # the page's side margin, both directions
