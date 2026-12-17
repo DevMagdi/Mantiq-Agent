@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from sqlalchemy import event, text
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
@@ -80,6 +80,49 @@ def _apply_tenant_context(session, transaction, connection):  # noqa: ANN001
         # `exec_driver_sql` would need the driver's own placeholder style ($1 on asyncpg); the
         # SQLAlchemy-level execute translates the named parameter for whichever driver is in use.
         connection.execute(text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": tenant_id})
+
+
+async def bind_tenant(session: AsyncSession, tenant_id: str | None) -> None:
+    """Point an open session at one tenant, or release it with None.
+
+    Every query outside an HTTP request — a scheduled job, the outbox consumer, the CLI — runs under
+    the same row-level-security policies as a request does. Without this the policies evaluate
+    `current_setting('app.tenant_id')` as NULL, which matches no row: reads come back empty and
+    inserts are refused. Empty reads are the dangerous half, because "no work to do" and "cannot see
+    the work" look identical in a log.
+
+    Setting the GUC on the transaction already open is done explicitly, because the `after_begin`
+    hook has already run for it.
+    """
+    session.info["tenant_id"] = tenant_id
+    if _is_sqlite or not settings.tenant_rls_enabled:
+        return
+    await session.execute(text("SELECT set_config('app.tenant_id', :tid, true)"),
+                          {"tid": tenant_id or ""})
+
+
+@asynccontextmanager
+async def tenant_session(tenant_id: str) -> AsyncIterator[AsyncSession]:
+    """A session bound to one tenant for work that has no request to inherit it from."""
+    async with SessionLocal() as session:
+        await bind_tenant(session, tenant_id)
+        yield session
+
+
+async def active_tenant_ids() -> list[str]:
+    """Every active tenant id, for jobs that have to work tenant by tenant.
+
+    This read is deliberately unbound: the `tenant` policy lets a session with no tenant context see
+    the tenant rows (bootstrap and the sign-in lookup need the same), while every other table stays
+    invisible until a tenant is bound.
+    """
+    from app.db.models.entities import Tenant
+
+    async with SessionLocal() as session:
+        rows = (await session.execute(
+            select(Tenant.id).where(Tenant.status == "active").order_by(Tenant.created_at)
+        )).all()
+    return [row[0] for row in rows]
 
 
 async def create_schema_dev_only() -> None:

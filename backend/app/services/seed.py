@@ -175,6 +175,11 @@ async def seed_demo_tenant(
 
 
 async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str = "Demo!Pilot2026") -> dict:
+    from app.db.session import bind_tenant
+
+    # Every row below belongs to this tenant, and under row-level security a session with no tenant
+    # bound can neither read nor write them.
+    await bind_tenant(session, tenant.id)
     if (tenant.settings or {}).get("demo_seeded"):
         return {"skipped": True, "reason": "demo data already seeded"}
     if func is None:  # pragma: no cover
