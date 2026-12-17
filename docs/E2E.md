@@ -105,3 +105,31 @@ failed on the runner and the CDN-less path is what runs now — one browser sour
 `tests/test_api_p2p_accounting_e2e.py` and `tests/test_api_phase4_full_cycle.py` still walk the whole
 purchase-to-pay cycle over HTTP with eight personas. They are the fastest regression net; the two
 layers above add "the providers are real" and "a browser works".
+
+## The full journey: what the running product actually does
+
+Written down from driving the real stack (backend + vite + Chromium via `scripts/local_e2e.sh`), so
+the next person does not rediscover it click by click.
+
+**Leg 1, the requester (implemented in `e2e/journey.spec.ts`).**
+
+1. `/requests` → **New request** opens a drawer. `#intake-text` needs at least 12 characters;
+   **Analyse request** posts to `/api/v1/intake/text` and the drawer closes onto the new requisition.
+2. The requisition opens as a dialog titled with its code (`PR-YYYY-NNNNN`). It carries **Budget
+   coding** (cost centre, category) and the screen says a request that is not coded is never checked
+   against a budget, so a person codes it before submitting.
+3. **Clarifications** are answered one at a time (type, then **Save**) or waived. Waiving the last
+   open question is what makes the requisition ready: the **Submit to create RFQ** button disappears
+   and the footer offers **New RFQ** instead. There is no separate submit click to wait for.
+4. The requisition is now ready to source.
+
+**Leg 2, sourcing (not implemented yet).** **New RFQ** opens a drawer on `/rfqs` with: the purchase
+request preselected, an optional RFQ code, **Deadline** (days, default 7), **Negotiation mode**
+(draft only / semi-automatic / bounded autonomous), and a supplier checklist with each supplier's
+country and score. **Save** stays disabled until the required fields are set. The board behind the
+drawer has columns Draft, Sent, Replied, Negotiating, Closed.
+
+**Leg 3, money (not implemented yet).** After the award the approval chain is what creates the
+purchase order (`/purchase-orders` says so when empty). Invoices are recorded and matched on
+`/accounting`, payments recorded from the invoice, and the dashboard totals are the assertion that
+ties the whole journey together.
