@@ -660,6 +660,35 @@ async def inbound_verify(channel: str, request: Request):
     return Response(status_code=403, content="verification failed")
 
 
+def _email_webhook_refusal(body: bytes, signature: str) -> str:
+    """Why this e-mail webhook must be refused, or "" when it may proceed.
+
+    WhatsApp and Twilio sign their own payloads and the provider adapter verifies them. An e-mail relay
+    has no such signature: the request is whoever can reach the URL, and it names the tenant it writes
+    into with a header. Without a shared secret, anybody can inject a supplier reply — and with it an
+    offer at a price of their choosing — into a tenant's pipeline. Dev and test stay open (the relay
+    there is a local script); staging and production refuse an unsigned webhook, and refuse to serve at
+    all when no secret is configured, because "no secret" in a real deployment means "no check".
+    """
+    import hashlib
+    import hmac
+
+    from app.core.config import settings
+
+    secret = settings.inbound_email_secret
+    if not secret:
+        if settings.is_prod or settings.strict_providers:
+            return "INBOUND_EMAIL_SECRET is not configured, so this webhook cannot be authenticated"
+        return ""
+    if not signature:
+        return "missing x-inbound-signature"
+    expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    provided = signature.split("sha256=")[-1].strip().lower()
+    if not hmac.compare_digest(expected, provided):
+        return "bad_signature"
+    return ""
+
+
 @router.post("/inbound/{channel}", summary="Inbound webhook (email/WhatsApp) with signature verification")
 async def inbound(channel: str, request: Request):
     """Provider webhook. In production the signature is verified before any parsing.
@@ -701,6 +730,12 @@ async def inbound(channel: str, request: Request):
         payload = form_payload if form_payload is not None else json_payload
         number_id = whatsapp_channel.phone_number_id(payload) if channel == "whatsapp" else ""
         header_slug = request.headers.get("x-tenant-slug", "")
+
+        if channel not in {"whatsapp", "sms"}:
+            refusal = _email_webhook_refusal(body, request.headers.get("x-inbound-signature", ""))
+            if refusal:
+                log.warning("email webhook refused: %s", refusal)
+                return Response(status_code=401, content='{"error":"invalid signature"}')
 
         tenant = None
         if number_id:

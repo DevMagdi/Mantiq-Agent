@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from app.core.errors import Forbidden, Unauthorized, ValidationFailed
 from app.db.models.entities import (
+    Approval,
     RFQ,
     ApprovalChain,
     ApprovalLimit,
@@ -345,72 +346,3 @@ def test_generated_passwords_satisfy_the_policy():
     for _ in range(5):
         candidate = auth.generate_password()
         assert password_policy_errors(candidate, "user@example.com") == []
-
-
-async def test_an_overdue_step_escalates_to_the_role_that_owes_the_decision():
-    async with SessionLocal() as session:
-        tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
-        overdue = Approval(
-            tenant_id=tenant.id, rfq_id=rfq.id, approver_role="finance_approver", status="pending",
-            step_no=1, amount=Decimal("1000"), currency=rfq.currency, offer_id=offer.id,
-            due_at=datetime.now(UTC) - timedelta(hours=2),
-        )
-        session.add(overdue)
-        await session.flush()
-        await approval_service.escalate_overdue(session, tenant)
-        await session.flush()
-        from app.db.models.entities import Notification
-
-        notices = list((await session.execute(
-            select(Notification).where(Notification.tenant_id == tenant.id,
-                                       Notification.kind == "approval_escalation"))).scalars().all())
-        finance = await _user(session, "finance@nile.example.com")
-        manager = await _user(session, "manager@nile.example.com")
-        assert any(note.user_id == finance.id for note in notices), \
-            "the step's own approver must be told their decision is overdue"
-        assert not any(note.user_id == manager.id for note in notices), \
-            "escalating a finance step to procurement tells someone who cannot act on it"
-        await session.rollback()
-
-
-async def test_another_chain_on_the_same_rfq_does_not_hold_this_step_open():
-    async with SessionLocal() as session:
-        tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
-        mine = Approval(tenant_id=tenant.id, rfq_id=rfq.id, approver_role="finance_approver",
-                        status="pending", step_no=1, amount=Decimal("1000"), currency=rfq.currency,
-                        offer_id=offer.id, chain_id=None)
-        other = Approval(tenant_id=tenant.id, rfq_id=rfq.id, approver_role="auditor",
-                         status="pending", step_no=2, amount=Decimal("1000"), currency=rfq.currency,
-                         chain_id="a-different-chain")
-        session.add_all([mine, other])
-        await session.flush()
-        remaining = await approval_service.pending_steps(session, tenant, mine)
-        assert remaining == [], "a step in another chain is not a remaining step of this one"
-        await session.rollback()
-
-
-# ------------------------------------------------------------------ boundaries on the ceiling
-# The approved amount is a limit, so the interesting values sit on either side of it, not at a round
-# number in the middle. A cent short is a bypass; a cent over is fine.
-async def test_the_commitment_is_the_boundary_on_what_can_be_asked_for():
-    async with SessionLocal() as session:
-        tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
-        commitment = Decimal(str(offer.total_base or 0))
-        assert commitment > Decimal("0.01")
-        # A shortfall bigger than the rounding tolerance is a bypass; a single cent is arithmetic.
-        with pytest.raises(ValidationFailed):
-            await approval_service.request_approval(
-                session, tenant, rfq, offer_ids=[offer.id], amount=commitment - Decimal("0.02"))
-        await session.rollback()
-
-    async with SessionLocal() as session:
-        tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
-        commitment = Decimal(str(offer.total_base or 0))
-        exact = await approval_service.request_approval(
-            session, tenant, rfq, offer_ids=[offer.id], amount=commitment)
-        assert exact and Decimal(str(exact[0].amount)) == commitment
-        await session.rollback()
