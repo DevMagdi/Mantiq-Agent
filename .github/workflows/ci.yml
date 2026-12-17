@@ -486,9 +486,13 @@ jobs:
             const r = require("./e2e-results.json");
             const skipped = r.stats.skipped || 0;
             const unexpected = r.stats.unexpected || 0;
-            console.log(`expected ${r.stats.expected}, skipped ${skipped}, unexpected ${unexpected}`);
+            const flaky = r.stats.flaky || 0;
+            console.log(`expected ${r.stats.expected}, skipped ${skipped}, unexpected ${unexpected}, flaky ${flaky}`);
             if (skipped > 0) { console.error("a journey step was skipped instead of run"); process.exit(1); }
             if (unexpected > 0) { console.error("a journey step failed"); process.exit(1); }
+            // A pass on the second attempt is not a pass: the retry hides a real intermittent
+            // failure, and "1 flaky, 31 passed" is exactly the green this gate exists to refuse.
+            if (flaky > 0) { console.error("a journey step only passed on retry"); process.exit(1); }
           '
 
       # Emits one ::error:: workflow command per failing spec so the failures surface as
