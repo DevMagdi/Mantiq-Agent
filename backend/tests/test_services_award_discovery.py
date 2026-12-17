@@ -11,7 +11,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from app.agents.llm.base import LLMResponse
+from app.services.llm.base import LLMResponse
 from app.db.models.entities import (
     RFQ,
     AgentRun,

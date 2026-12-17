@@ -12,8 +12,6 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from app.agents import guardrails
-from app.agents.policy_engine import OUTSIDE_HOURS
 from app.db.models.entities import (
     RFQ,
     NegotiationMessage,
@@ -24,7 +22,8 @@ from app.db.models.entities import (
     Tenant,
 )
 from app.db.session import SessionLocal
-from app.services import negotiation
+from app.services import guardrails, negotiation
+from app.services.policy_engine import OUTSIDE_HOURS
 
 
 async def _seller(session) -> tuple[Tenant, RFQ, Supplier, Offer]:

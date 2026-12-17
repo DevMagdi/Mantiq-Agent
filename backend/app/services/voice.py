@@ -8,12 +8,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import ExtractionPayload
-from app.agents.policy_engine import check_dispatch
 from app.db.models.entities import RFQ, CountryCallPolicy, RFQSupplier, Supplier, Tenant, VoiceCall
 from app.services import integrations as integration_adapters
 from app.services.common import meter, notify
 from app.services.extraction import extract_offer
 from app.services.messaging import opt_in_status
+from app.services.policy_engine import check_dispatch
 from app.services.suppliers import contact_pii, primary_contact
 
 log = logging.getLogger("procureai.voice")

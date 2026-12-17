@@ -9,8 +9,6 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.llm import llm_for
-from app.agents.llm.base import LLMMessage, LLMRequest
 from app.db.models.entities import (
     RFQ,
     AgentRun,
@@ -25,6 +23,8 @@ from app.db.models.entities import (
 from app.services import numbers
 from app.services.catalog_data import DUTY_PROFILES
 from app.services.common import get_fx_rate
+from app.services.llm import llm_for
+from app.services.llm.base import LLMMessage, LLMRequest
 
 log = logging.getLogger("procureai.comparison")
 

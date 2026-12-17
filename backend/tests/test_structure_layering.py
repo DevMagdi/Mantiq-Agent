@@ -82,3 +82,28 @@ def test_there_is_exactly_one_publish_path():
     """The hub keeps its own broadcast; it must not grow a second fire-and-forget wrapper."""
     assert not hasattr(ws, "publish"), "app.api.ws.publish came back — use app.services.events.publish"
     assert callable(events.publish)
+
+
+def test_no_service_module_imports_the_agent_package():
+    """The policy engine and the guardrails are domain rules the agent orchestrates, not the reverse.
+
+    They lived in `app/agents/`, which the services they guard import back, so the arrow pointed both
+    ways at package level. Moving them to `app/services/` leaves `app/agents/` as orchestration that
+    depends on the rules, which is the direction the architecture claims.
+    """
+    offenders = {}
+    for path in sorted(SERVICES.rglob("*.py")):
+        agent_imports = sorted(
+            module for module in _imported_modules(path)
+            if module == "app.agents" or module.startswith("app.agents.")
+        )
+        if agent_imports:
+            offenders[path.name] = agent_imports
+    assert not offenders, f"services must not import the agent package: {offenders}"
+
+
+def test_the_rules_a_service_needs_live_in_the_service_layer():
+    from app.services import guardrails, policy_engine
+
+    assert callable(policy_engine.evaluate_outgoing)
+    assert callable(guardrails.wrap_untrusted)

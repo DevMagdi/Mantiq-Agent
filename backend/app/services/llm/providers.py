@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 
-from app.agents.llm.base import LLMRequest, LLMResponse, strict_json
+from app.services.llm.base import LLMRequest, LLMResponse, strict_json
 
 log = logging.getLogger("procureai.llm.providers")
 

@@ -18,7 +18,7 @@ import pytest
 from sqlalchemy import select
 
 from app.adapters.base import InboundMessage
-from app.agents.llm.base import LLMResponse
+from app.services.llm.base import LLMResponse
 from app.db.models.entities import RFQ, ExtractedField, ExtractionResult, Offer, Supplier, Tenant
 from app.db.session import SessionLocal
 from app.services import extraction

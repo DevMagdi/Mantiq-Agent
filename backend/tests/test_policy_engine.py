@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.agents import policy_engine as pe
+from app.services import policy_engine as pe
 
 POLICY = pe.PolicySpec(
     target_price=Decimal("20000"), walkaway_price=Decimal("22500"), max_rounds=3,

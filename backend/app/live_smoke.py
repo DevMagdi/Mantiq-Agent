@@ -72,8 +72,8 @@ async def check_llm() -> Check:
         strict = _strict_fail("llm", "LLM_PROVIDER is a fake")
         return strict or Check("llm", "SKIP", "LLM_PROVIDER=fake (set LLM_PROVIDER=anthropic|openai_compatible)")
 
-    from app.agents.llm import default_provider
-    from app.agents.llm.base import LLMMessage, LLMRequest
+    from app.services.llm import default_provider
+    from app.services.llm.base import LLMMessage, LLMRequest
 
     try:
         client = default_provider()
