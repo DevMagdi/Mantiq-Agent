@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models.entities import (
     RFQ,
     Approval,
+    BudgetOverride,
     GoodsReceipt,
     PurchaseOrder,
     PurchaseRequisition,
@@ -60,6 +61,11 @@ CANCELLED = "cancelled"
 #: value, an imported order) is still an order the company must be able to give back.
 NOT_CANCELLABLE = "cancelled"
 
+#: The order carries no link to the approval that authorised it, while its RFQ does carry approved
+#: steps. The authority is knowable but was not recorded, and guessing between chains is how the
+#: wrong person gets to give the money back, so this is a refusal with a way out.
+AWARD_AUTHORITY_UNKNOWN = "AWARD_AUTHORITY_UNKNOWN"
+
 #: What the cancellation leaves behind. The screen reads this to tell the truth about the state.
 ROUTE_NOTHING = "nothing_to_unwind"
 ROUTE_RETURN = "return_goods"
@@ -73,18 +79,34 @@ OPEN_INVOICE_STATUSES = ("received", "matched", "mismatched", "incomplete", "dis
 
 
 async def award_approval(session: AsyncSession, tenant: Tenant, po: PurchaseOrder) -> Approval | None:
-    """The approval step that committed the award this order came from.
+    """The approval step that authorised this order, looked up from the link the order carries.
 
-    The committing step is the last one in the chain, which is why it is the highest ``step_no`` and
-    not the first row: an earlier step reviewed the award, only the last one obliged the company.
+    The committing step is the last one in its chain, which is why it is the highest ``step_no`` of
+    that chain and not the first row: an earlier step reviewed the award, only the last one obliged
+    the company. That is now a fact recorded when the order is created (``award_approval_id``) and
+    looked up here, not a search: an RFQ can carry more than one chain (a re-award, a chain for
+    another amount), and searching the RFQ's approvals for the highest step number returned a
+    different award's step, which handed the cancelling authority to whoever held that chain's role
+    and refused the people who had actually committed this spend.
     """
-    if not po.rfq_id:
+    if not po.award_approval_id:
         return None
     return (await session.execute(
-        select(Approval).where(Approval.tenant_id == tenant.id, Approval.rfq_id == po.rfq_id,
-                               Approval.status == "approved")
-        .order_by(Approval.step_no.desc()).limit(1)
+        select(Approval).where(Approval.id == po.award_approval_id,
+                               Approval.tenant_id == tenant.id)
     )).scalars().first()
+
+
+async def _rfq_has_approved_award(session: AsyncSession, tenant: Tenant,
+                                 po: PurchaseOrder) -> bool:
+    """Whether the order's RFQ carries any approved step, i.e. an award exists to point at."""
+    if not po.rfq_id:
+        return False
+    found = (await session.execute(
+        select(Approval.id).where(Approval.tenant_id == tenant.id, Approval.rfq_id == po.rfq_id,
+                                  Approval.status == "approved").limit(1)
+    )).scalars().first()
+    return found is not None
 
 
 async def _requisition(session: AsyncSession, tenant: Tenant, po: PurchaseOrder):
@@ -140,6 +162,19 @@ async def cancel_authority(session: AsyncSession, tenant: Tenant, po: PurchaseOr
                 "basis": "approval_limit_award_authority_gone",
                 "approver_role": approval.approver_role,
                 "reasons": limit_gate["reasons"]}
+
+    # No link on the order. An order with no approving step at all (seeded, imported, or raised
+    # before approvals existed) is held to the limit an award of its size would need today. An order
+    # whose RFQ does carry approved steps is a different case: the authority is knowable but was not
+    # recorded on this order, and choosing a chain for it would be the guess that hands the money to
+    # the wrong person. Refused, with the missing fact named, until it is recorded.
+    if await _rfq_has_approved_award(session, tenant, po):
+        return {"ok": False, "codes": [AWARD_AUTHORITY_UNKNOWN], "limit": None, "delegated": False,
+                "committing": True, "basis": "award_approval_unrecorded",
+                "reasons": ["This order does not record which approval authorised it, so the "
+                            "authority to cancel it cannot be established. An administrator has to "
+                            "record that approval on the order first; guessing between approval "
+                            "chains would let the wrong person give the money back."]}
 
     return {**(await _limit_gate(session, tenant, po, user)), "basis": "approval_limit"}
 
@@ -394,6 +429,21 @@ async def cancel_purchase_order(session: AsyncSession, tenant: Tenant, po: Purch
                     entity_id=po.id,
                     after={"code": po.code, "release": budget_service.jsonable(released)})
 
+    # An override is a named permission to spend past the cap, and a cancelled order must not keep
+    # one: the money comes back but the grant would stay live on the budget screen, so a dead order
+    # would still be authorising spend. Revoked, never deleted - the history of who allowed what is
+    # part of the record.
+    overrides_revoked: list[str] = []
+    for row in (await session.execute(
+            select(BudgetOverride).where(BudgetOverride.tenant_id == tenant.id,
+                                         BudgetOverride.ref_type == "purchase_order",
+                                         BudgetOverride.ref_id == po.id,
+                                         BudgetOverride.status == "active"))).scalars().all():
+        await budget_service.revoke_override(
+            session, tenant, row.id, actor_id=user.id,
+            reason=f"order {po.code} cancelled: {po.cancel_reason}"[:400])
+        overrides_revoked.append(row.id)
+
     await audit(session, tenant_id=tenant.id, action="po.cancelled", actor_id=user.id,
                 actor_label=user.email, entity_type="purchase_order", entity_id=po.id,
                 after={"code": po.code, "amount": str(po.amount), "currency": po.currency,
@@ -403,6 +453,7 @@ async def cancel_purchase_order(session: AsyncSession, tenant: Tenant, po: Purch
                        "invoice_credits": [row["number"] for row in before["invoice_credits"]],
                        "invoices_disputed": disputed,
                        "erp_status": po.erp_status or "",
+                       "overrides_revoked": overrides_revoked,
                        "released": released.get("amount", "0"),
                        "released_currency": released.get("currency", po.currency),
                        "consumed_kept": released.get("consumed_kept", "0"),
@@ -413,7 +464,8 @@ async def cancel_purchase_order(session: AsyncSession, tenant: Tenant, po: Purch
     po.cancellation = {**(po.cancellation or {}),
                        "budget": {"released": released.get("amount", "0"),
                                   "currency": released.get("currency", po.currency),
-                                  "consumed_kept": released.get("consumed_kept", "0")}}
+                                  "consumed_kept": released.get("consumed_kept", "0"),
+                                  "overrides_revoked": len(overrides_revoked)}}
     await session.flush()
 
     if (po.erp_status or "") == "exported":

@@ -826,6 +826,10 @@ class PurchaseOrder(Base, UUIDMixin, AuditMixin, TenantMixin):
     rfq_id: Mapped[str] = mapped_column(String(36), index=True)
     supplier_id: Mapped[str] = mapped_column(String(36), index=True)
     offer_id: Mapped[str | None] = mapped_column(String(36))
+    #: The approval step that authorised this order. Written when the order is created and looked up
+    #: afterwards, never inferred: the cancelling authority is that step, and searching the RFQ's
+    #: approvals for a high step number can land on a different award on the same RFQ.
+    award_approval_id: Mapped[str | None] = mapped_column(String(36), index=True)
     amount: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
     currency: Mapped[str] = mapped_column(String(3), default="EGP")
     # delivery lifecycle: issued -> in_transit -> partially_received -> received -> confirmed -> closed

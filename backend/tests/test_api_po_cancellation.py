@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -27,9 +27,11 @@ from app.core.config import settings
 from app.db.models.entities import (
     RFQ,
     Approval,
+    ApprovalChain,
     AuditLog,
     Budget,
     BudgetLedgerEntry,
+    BudgetOverride,
     Offer,
     PurchaseOrder,
     Tenant,
@@ -119,7 +121,12 @@ async def _order(client, requester, buyer, *, unit_price: str = "1000",
         # cancellation is measured against, exactly as they were when the order was issued.
         session.add(Approval(tenant_id=tenant.id, rfq_id=rfq_id, offer_id=offer_id, step_no=1,
                              approver_role=approver_role, status="approved", amount=po.amount,
-                             currency="EGP", decision="approve"))
+                             currency="EGP", decision="approve", decided_at=datetime.now(UTC)))
+        await session.flush()
+        # The award path passes this step to create_po_for_offer; the fixture needs the order's own
+        # amount to build it, so it records the same link just after.
+        po.award_approval_id = (await session.execute(
+            select(Approval).where(Approval.rfq_id == rfq_id))).scalars().first().id
         await session.commit()
         qty = Decimal(str(po.lines[0]["quantity"]))
         price = Decimal(str(po.lines[0]["unit_price"]))
@@ -334,8 +341,12 @@ async def test_a_cancellation_with_no_award_on_record_still_needs_the_limit(clie
     """A seeded or imported order has no approving step: the award's limit is still the bar."""
     async with SessionLocal() as session:
         tenant = await _tenant(session)
-        rfq = (await session.execute(
-            select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at))).scalars().first()
+        # An RFQ with no approved step at all: the premise of this test is an order that has no
+        # award on record, so it must not borrow the demo RFQ's approvals.
+        rfq = RFQ(tenant_id=tenant.id, code=f"RFQ-NOAWARD-{uuid.uuid4().hex[:6]}",
+                  title="No award on record", status="closed", currency="EGP")
+        session.add(rfq)
+        await session.flush()
         po = PurchaseOrder(tenant_id=tenant.id, code=f"PO-SEED-{uuid.uuid4().hex[:6]}",
                            rfq_id=rfq.id, supplier_id="s-1", amount=Decimal("9000000"),
                            currency="EGP", status="issued", issued_at=datetime.now(UTC),
@@ -676,3 +687,118 @@ async def test_an_order_outside_any_budget_says_so_instead_of_promising_money(cl
     obligations = detail["cancellation_obligations"]
     assert obligations["budgeted"] is False, obligations
     assert Decimal(obligations["open_commitment"]) == Decimal("0"), obligations
+
+
+async def test_the_cancelling_authority_comes_from_the_chain_that_produced_the_order(
+        client, requester, buyer):
+    """A second chain on the same RFQ must not lend its authority to this order.
+
+    The committing step is the last step of the chain that awarded the order. Another chain on the
+    same RFQ - a re-award, a chain for a different category or amount - can carry a higher step
+    number, and if the authority is resolved across chains instead of within one, the cancel gate
+    ends up demanding that chain's role: the people who actually committed this spend are refused,
+    and whoever holds the foreign chain's role can unwind it. Two chains, one order, one answer.
+    """
+    order = await _order(client, requester, buyer)
+    issued = datetime.now(UTC) - timedelta(days=1)
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        po = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == order["po_id"]))).scalar_one()
+        # Start from the chains alone: the fixture's standalone step would make the answer ambiguous.
+        for row in (await session.execute(
+                select(Approval).where(Approval.rfq_id == po.rfq_id))).scalars().all():
+            await session.delete(row)
+        await session.flush()
+
+        award_chain = ApprovalChain(tenant_id=tenant.id, name="Award chain",
+                                    min_amount=Decimal("0"), currency="EGP", is_active=True)
+        session.add(award_chain)
+        await session.flush()
+        session.add(Approval(tenant_id=tenant.id, rfq_id=po.rfq_id, chain_id=award_chain.id,
+                             step_no=1, approver_role="controller", status="approved",
+                             amount=po.amount, currency="EGP", decision="approve",
+                             decided_at=issued - timedelta(days=2)))
+        committing = Approval(tenant_id=tenant.id, rfq_id=po.rfq_id, chain_id=award_chain.id,
+                              step_no=2, approver_role="procurement_manager", status="approved",
+                              amount=po.amount, currency="EGP", decision="approve",
+                              decided_at=issued - timedelta(days=1))
+        session.add(committing)
+
+        # A different award on the same RFQ: its own chain, a higher step number, another amount,
+        # decided after this order was issued.
+        other_chain = ApprovalChain(tenant_id=tenant.id, name="Re-award chain",
+                                    min_amount=Decimal("0"), currency="EGP", is_active=True)
+        session.add(other_chain)
+        await session.flush()
+        session.add(Approval(tenant_id=tenant.id, rfq_id=po.rfq_id, chain_id=other_chain.id,
+                             step_no=9, approver_role="auditor", status="approved",
+                             amount=Decimal(str(po.amount)) * 2, currency="EGP",
+                             decision="approve", decided_at=datetime.now(UTC)))
+        po.issued_at = issued
+        po.award_approval_id = committing.id
+        await session.commit()
+
+        from app.services import po_cancel
+
+        resolved = await po_cancel.award_approval(session, tenant, po)
+        assert resolved is not None
+        assert (resolved.chain_id, resolved.step_no, resolved.approver_role) == (
+            award_chain.id, 2, "procurement_manager"), (
+            "the cancelling authority was resolved outside the chain that produced this order: "
+            f"step {resolved.step_no}, role {resolved.approver_role}, chain {resolved.chain_id}")
+
+
+async def test_an_order_that_does_not_record_its_award_approval_is_refused_not_guessed(
+        client, requester, buyer, manager):
+    """The RFQ carries approved steps but the order does not say which one authorised it.
+
+    The authority is knowable and was not recorded. Picking a chain for it is how the wrong person
+    gets to give the money back, so the cancellation is refused with the missing fact named and
+    nothing is released, rather than resolved by a guess.
+    """
+    order = await _order(client, requester, buyer)
+    async with SessionLocal() as session:
+        po = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == order["po_id"]))).scalar_one()
+        po.award_approval_id = None
+        await session.commit()
+    refused = await _cancel(client, order["po_id"], manager)
+    assert refused.status_code == 403, refused.text
+    assert "does not record which approval" in refused.text, refused.text
+    assert await _releases(order["po_id"]) == []
+
+
+async def test_cancelling_an_order_revokes_the_budget_override_it_carried(
+        client, requester, buyer, manager):
+    """The commitment comes back, and the permission to spend past the cap does not stay behind.
+
+    An override is a named grant on a document. Cancelling the document leaves the budget screen
+    holding a live grant on a dead order, which is the release arithmetic's mirror image: the money
+    is back and something still says it may be spent.
+    """
+    order = await _order(client, requester, buyer)
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = (await session.execute(
+            select(Budget).where(Budget.id == order["budget_id"]))).scalar_one()
+        granted = await budget_service.grant_override(
+            session, tenant, budget, ref_type="purchase_order", ref_id=order["po_id"],
+            amount=Decimal("5000"), reason="urgent spares, approved by the plant manager",
+            granted_by="u-plant-manager")
+        await session.commit()
+        override_id = granted["override_id"]
+
+    allowed = await _cancel(client, order["po_id"], manager)
+    assert allowed.status_code == 200, allowed.text
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        row = (await session.execute(
+            select(BudgetOverride).where(BudgetOverride.id == override_id))).scalar_one()
+        assert row.status == "revoked", row.status
+        assert row.revoke_reason.startswith(f"order {order['code']}"), row.revoke_reason
+        budget = (await session.execute(
+            select(Budget).where(Budget.id == order["budget_id"]))).scalar_one()
+        assert await budget_service.find_override(
+            session, tenant, budget, ref_type="purchase_order", ref_id=order["po_id"]) is None

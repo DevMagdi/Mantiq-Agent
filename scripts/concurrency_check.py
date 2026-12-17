@@ -44,6 +44,7 @@ from sqlalchemy import func, select
 from app.db.models.entities import (
     RFQ,
     Approval,
+    ApprovalChain,
     BudgetLedgerEntry,
     GLAccount,
     JournalEntry,
@@ -98,9 +99,23 @@ async def _tenant_context():
         return tenant, rfq, supplier
 
 
-async def _seed_po(quantity: str = "100", unit_price: str = "1000") -> PurchaseOrder:
-    tenant, rfq, supplier = await _tenant_context()
+async def _seed_po(quantity: str = "100", unit_price: str = "1000",
+                   award_role: str | None = None) -> PurchaseOrder:
+    """A purchase order on its own RFQ, so no two scenarios share an approval chain.
+
+    The scenarios used to attach to the demo RFQ, and two of them seeded approved steps on it: a
+    later scenario then inherited an earlier one's chain and failed for a reason that had nothing to
+    do with what it was proving. One RFQ per order keeps the proofs independent.
+
+    With `award_role` the order also carries the approval that authorised it - the committing step of
+    its own single-step chain - recorded the way the award path records it.
+    """
+    tenant, _, supplier = await _tenant_context()
     async with SessionLocal() as session:
+        rfq = RFQ(tenant_id=tenant.id, code=f"RFQ-RACE-{uuid.uuid4().hex[:6]}",
+                  title="Race-condition fixture", status="closed", currency="EGP")
+        session.add(rfq)
+        await session.flush()
         po = PurchaseOrder(
             tenant_id=tenant.id, code=f"PO-RACE-{uuid.uuid4().hex[:6]}", rfq_id=rfq.id,
             supplier_id=supplier.id, amount=Decimal(quantity) * Decimal(unit_price),
@@ -110,6 +125,19 @@ async def _seed_po(quantity: str = "100", unit_price: str = "1000") -> PurchaseO
                     "line_total": str(Decimal(quantity) * Decimal(unit_price))}],
         )
         session.add(po)
+        await session.flush()
+        if award_role:
+            chain = ApprovalChain(tenant_id=tenant.id, name="Race award", min_amount=Decimal("0"),
+                                  currency="EGP", is_active=True)
+            session.add(chain)
+            await session.flush()
+            step = Approval(tenant_id=tenant.id, rfq_id=rfq.id, chain_id=chain.id, step_no=1,
+                            approver_role=award_role, status="approved",
+                            amount=Decimal(str(po.amount)), currency="EGP", decision="approve",
+                            decided_at=datetime.now(UTC))
+            session.add(step)
+            await session.flush()
+            po.award_approval_id = step.id
         await session.commit()
         return po
 
@@ -332,13 +360,16 @@ async def scenario_po_cancel(client, headers) -> None:
     """E: five cancellations of one order — one cancellation, one release of the commitment.
 
     Cancelling gives the order's commitment back to its budget, so the race that matters is the
-    money: two winners would release it twice and report a budget as free that is not. The order is
-    seeded with the approving step a real award leaves behind, and with a commitment on a budget of
-    its own, so the ledger movement is observable rather than inferred.
+    money: two winners would release it twice and report a budget as free that is not. The proof
+    builds its own RFQ, its own approval chain and its own budget, so the cancelling authority is
+    the committing step of the chain that awarded this order and nothing else has a say: the caller
+    is authorised, and a refusal here can only be about the race.
     """
     from app.services import budget as budget_service
 
-    po = await _seed_po("100")
+    # Its own RFQ and its own committing step, recorded on the order: the caller holds the award's
+    # authority, so a refusal here can only be about the race.
+    po = await _seed_po("100", award_role="procurement_manager")
     async with SessionLocal() as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.id == po.tenant_id))).scalar_one()
         category = f"RACE-{uuid.uuid4().hex[:8]}"
@@ -349,13 +380,9 @@ async def scenario_po_cancel(client, headers) -> None:
             category_code=category, amount=Decimal("1000000"), currency="EGP", actor_id=None)
         await budget_service.commit(session, tenant, budget, amount=Decimal(str(po.amount)),
                                     ref_type="purchase_order", ref_id=po.id)
-        # The step that committed the award: procurement's own role and limit cover this order, so a
-        # refusal here would be about the race and nothing else.
-        session.add(Approval(tenant_id=tenant.id, rfq_id=po.rfq_id, step_no=1,
-                             approver_role="procurement_manager", status="approved",
-                             amount=Decimal(str(po.amount)), currency="EGP", decision="approve"))
         await session.commit()
         budget_id = budget.id
+        po_id = po.id
 
     async def cancel(_index: int) -> tuple[int, str]:
         response = await client.post(f"/api/v1/purchase-orders/{po.id}/cancel",
