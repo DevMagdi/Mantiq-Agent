@@ -9,7 +9,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-import pytest
 from sqlalchemy import func, select
 
 from app.db.models.entities import RFQ, Approval, ApprovalChain, ApprovalStep, Tenant
@@ -197,8 +196,10 @@ async def test_finalize_award_issues_a_po_and_closes_the_rfq():
         approval = (await session.execute(
             select(Approval).where(Approval.tenant_id == tenant.id, Approval.offer_id.is_not(None))
         )).scalars().first()
-        if not approval:
-            pytest.skip("dataset has no approval rows linked to an offer")
+        assert approval is not None, (
+            "the demo seed must ship an approval linked to an offer: this is the only path that may "
+            "issue a purchase order, so a missing row would silently stop testing it"
+        )
         rfq = (await session.execute(select(RFQ).where(RFQ.id == approval.rfq_id))).scalar_one()
         manager = (await session.execute(
             select(User).where(User.tenant_id == tenant.id, User.email == "manager@nile.example.com")
