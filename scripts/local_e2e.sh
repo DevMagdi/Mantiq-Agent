@@ -30,7 +30,9 @@ curl -fsS http://127.0.0.1:8000/health >/dev/null 2>&1 || { echo "API NEVER HEAL
 echo "api up"
 
 cd "$ROOT/frontend" || { kill $API; exit 1; }
-npm run dev -- --port 5173 >/tmp/h-vite.log 2>&1 &
+# The built bundle, not the dev server: this is what a deployment ships, and it is faster.
+npm run build >/tmp/h-build.log 2>&1 || { echo "BUILD FAILED"; tail -20 /tmp/h-build.log; kill $API; exit 1; }
+npx vite preview --port 5173 --strictPort >/tmp/h-vite.log 2>&1 &
 VITE=$!
 for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:5173/ >/dev/null 2>&1 && break; sleep 1; done
 curl -fsS http://127.0.0.1:5173/ >/dev/null 2>&1 || { echo "VITE NEVER UP"; tail -20 /tmp/h-vite.log; kill $API $VITE; exit 1; }

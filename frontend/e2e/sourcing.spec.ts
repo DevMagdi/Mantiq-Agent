@@ -17,8 +17,8 @@ test.describe("sourcing", () => {
   // skipped rather than left failing so the e2e job stays meaningful until the budget is fixed -
   // either by a built frontend instead of the dev server, which is on the list, or by seeding the
   // requisition for this spec.
-  test.fixme("a ready requisition becomes an RFQ", async ({ page }) => {
-    test.setTimeout(85_000);
+  test("a ready requisition becomes an RFQ", async ({ page }) => {
+    test.setTimeout(100_000);
     const consoleErrors: string[] = [];
     const refused: string[] = [];
     page.on("console", (message) => {
