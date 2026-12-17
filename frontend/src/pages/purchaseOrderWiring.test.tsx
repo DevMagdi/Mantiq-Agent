@@ -172,7 +172,9 @@ describe("the order screen hands each panel the permission it acts on", () => {
     expect(screen.getByRole("button", { name: /تسجيل سداد/ })).toBeTruthy();
     // Carried into OrderHeader.tsx by hand during a rebase; a merge that takes main's version of
     // that file wholesale deletes it, and nothing else on the screen would notice.
-    expect(screen.getByText(/هذا الأمر نهائي/)).toBeTruthy();
+    // The finality sentence changed with cancellation (an issued order is cancellable in any
+    // state), so the pin moved onto the sentence the live state now renders.
+    expect(screen.getByText(/في أي حالة، حتى بعد إغلاقه/)).toBeTruthy();
   });
 
   it("hides the approve action, and only that, without invoice:approve", async () => {
