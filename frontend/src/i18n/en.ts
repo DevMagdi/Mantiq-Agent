@@ -484,7 +484,7 @@ const en: typeof ar = {
   purchaseOrders: {
     title: "Purchase orders",
     subtitle: "Delivery, three-way matching and settlement after the award",
-    finalNote: "This order can be cancelled while it is live, by the authority that approved the award. Cancelling gives back whatever it still holds; goods already received and invoices already recorded stay on the books and are settled by a return or a supplier credit.",
+    finalNote: "This order can be cancelled in any state, including after it is closed, by the authority that approved the award. Cancelling gives back whatever it still holds; goods already received and invoices already recorded stay on the books and are settled by a return or a supplier credit.",
     cancelNote: "Cancelling is available to whoever approved the award. It is not a delete: the order stays on the record with who cancelled it, when and why.",
     cancelTitle: "Cancel this purchase order?",
     cancelBody: "The order is marked cancelled and the commitment it still holds goes back to the budget. Anything that already happened stays: goods the warehouse received stay received and are routed to a return, and invoices already recorded are routed to a supplier credit. This cannot be undone in the app.",
