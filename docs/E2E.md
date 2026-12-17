@@ -142,3 +142,20 @@ over-receipt must be refused. The frontend form was once stricter than the servi
 receipts, which is why the pair belongs in the journey: two assertions, opposite directions, same
 boundary. Nothing above the approval decision has ever been exercised through HTTP either - the
 contract smoke stops there - so the journey is the only place the post-award half is covered.
+
+**Leg 4, the post-RFQ chain (branch `feat/post-rfq-journey`, not built yet).**
+
+Driven from the running product, so the next person does not rediscover it:
+
+- The RFQ detail screen carries tabs: **Details**, **Comparison matrix (n)**, **Negotiation**,
+  **Human verification**, **Messages**. The award is not on the Details tab; it belongs to the
+  comparison, so that is where the journey has to look.
+- Before an offer exists there is no award action and **Export** is disabled, which is correct.
+- **Dispatch to suppliers** appears only while the RFQ is undelivered. Each supplier row then has
+  **Send WhatsApp** and **Switch channel**.
+- There is no "simulate a supplier reply" control in the interface: replies arrive from the outside.
+  The journey therefore injects one with `POST /api/v1/rfqs/{id}/simulate-reply`
+  (`supplier_id`, `unit_price`, `lead_time_days`) and does everything else through the UI. A spec
+  that hides that would be claiming the supplier answered by clicking.
+- The approval chain is decided per role - the manager cannot decide the finance step, and the API
+  refuses with `APPROVAL_WRONG_ROLE` (`tests/test_approval_chain_roles.py` proves it at the API level).
