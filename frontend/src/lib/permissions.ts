@@ -11,6 +11,9 @@ export const PERM = {
   rfqRead: "rfq:read",
   rfqCreate: "rfq:create",
   rfqSend: "rfq:send",
+  //: Requesting approval posts to /rfqs/{id}/request-approval, which requires `rfq:update` as well
+  //: as `comparison:read`. A role can read the comparison and still not be allowed to start the chain.
+  rfqUpdate: "rfq:update",
   supplierRead: "supplier:read",
   comparisonRead: "comparison:read",
   negotiationDraft: "negotiation:draft",

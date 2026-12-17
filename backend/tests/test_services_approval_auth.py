@@ -59,8 +59,11 @@ async def _fresh_rfq(session, tenant) -> tuple[RFQ, Offer]:
     offer = (await session.execute(
         select(Offer).where(Offer.rfq_id == rfq.id).order_by(Offer.total_base.asc())
     )).scalars().first()
-    rfq.status = "open"
-    rfq.stage_history = [*(rfq.stage_history or []), {"stage": "open", "actor": "pytest"}]
+    # `replied` is the status the product writes once suppliers have answered, and one of the four
+    # the database's own open-RFQ predicate names. "open" is not a status anything writes; the
+    # approval endpoint refuses a chain on a status it cannot award in, so the fixture says replied.
+    rfq.status = "replied"
+    rfq.stage_history = [*(rfq.stage_history or []), {"stage": "replied", "actor": "pytest"}]
     for other in (await session.execute(select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all():
         other.status = "verified"
     await session.flush()

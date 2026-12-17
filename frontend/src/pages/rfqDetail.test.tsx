@@ -4,8 +4,10 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "../i18n";
 
-const { apiMock } = vi.hoisted(() => ({
+const { apiMock, authMock } = vi.hoisted(() => ({
   apiMock: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn(), download: vi.fn() },
+  //: Flipped by the tests that need a reader without the permissions the approval endpoint requires.
+  authMock: { can: (_permission: string): boolean => true },
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -26,7 +28,7 @@ vi.mock("@/lib/session", async () => {
       verifyMfa: vi.fn(),
       logout: vi.fn(),
       refreshUser: vi.fn(),
-      can: () => true,
+      can: (permission: string) => authMock.can(permission),
     }),
   };
 });
@@ -129,6 +131,22 @@ function mockApi() {
   });
 }
 
+/** The same API, with the RFQ or the comparison carrying what one test needs it to carry. */
+function mockApiVariant(patch: { rfq?: Record<string, unknown>; comparison?: Record<string, unknown> } = {}) {
+  const rfqData = { ...rfq, ...(patch.rfq ?? {}) };
+  const comparisonData = { ...comparison, ...(patch.comparison ?? {}) };
+  apiMock.get.mockImplementation((path: string) => {
+    const target = String(path);
+    if (target.endsWith("/comparison")) return Promise.resolve(comparisonData);
+    if (target.startsWith("/api/v1/extractions")) return Promise.resolve({ items: [], total: 0 });
+    if (target.endsWith("/channels")) return Promise.resolve({ rfq_id: "r1", rfq_code: "RFQ-2026-00007", items: [], channels_in_use: [], mixed_channels: false });
+    if (target.startsWith("/api/v1/templates/library")) return Promise.resolve({ channels: [], items: {}, total: 0 });
+    if (target.endsWith("/policy")) return Promise.resolve({ policy: null });
+    if (target.startsWith("/api/v1/rfqs/r1")) return Promise.resolve(rfqData);
+    return Promise.resolve({ items: [] });
+  });
+}
+
 function tabAt(index: number) {
   return screen.getAllByRole("tab")[index] as HTMLElement;
 }
@@ -138,6 +156,7 @@ describe("rfq detail", () => {
     apiMock.get.mockReset();
     apiMock.post.mockReset();
     apiMock.put.mockReset();
+    authMock.can = () => true;
     mockApi();
     apiMock.post.mockResolvedValue({ ok: true });
     apiMock.put.mockResolvedValue({ ok: true });
@@ -191,6 +210,35 @@ describe("rfq detail", () => {
     expect(within(bar).getByText(/Suez Metal Works/)).toBeTruthy();
   });
 
+  it("offers the award from the details screen, and it opens the comparison", async () => {
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    const award = await screen.findByRole("button", { name: /جاهز للترسية/ });
+    fireEvent.click(award);
+    // It lands on the comparison, where the offers and the approval bar are - and the bar keeps its
+    // own "Request approval", which is still the only thing that asks for anything.
+    expect(await screen.findByText(/مصنع السويس للمعادن/)).toBeTruthy();
+    expect(screen.getByRole("combobox")).toBeTruthy();
+  });
+
+  it("does not offer the award when no offer came back", async () => {
+    mockApi();
+    apiMock.get.mockImplementation((path: string) => {
+      const target = String(path);
+      if (target.endsWith("/comparison")) return Promise.resolve({ ...comparison, columns: [] });
+      if (target.startsWith("/api/v1/extractions")) return Promise.resolve({ items: [], total: 0 });
+      if (target.endsWith("/channels")) return Promise.resolve({ rfq_id: "r1", rfq_code: "RFQ-2026-00007", items: [], channels_in_use: [], mixed_channels: false });
+      if (target.startsWith("/api/v1/templates/library")) return Promise.resolve({ channels: [], items: {}, total: 0 });
+      if (target.endsWith("/policy")) return Promise.resolve({ policy: null });
+      if (target.startsWith("/api/v1/rfqs/r1")) return Promise.resolve(rfq);
+      return Promise.resolve({ items: [] });
+    });
+
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+  });
+
   it("renders the extraction tab and opens the verification drawer for one row", async () => {
     renderPage();
     await screen.findByText(/RFQ-2026-00007/);
@@ -209,6 +257,90 @@ describe("rfq detail", () => {
     fireEvent.mouseDown(tabAt(4));
     fireEvent.click(tabAt(4));
     expect(await screen.findByText(/245 EGP per ton/)).toBeTruthy();
+  });
+
+  it("claims the request is ready to award when an offer came back, and only opens the comparison", async () => {
+    renderPage();
+    const ready = await screen.findByRole("button", { name: /جاهز للترسية/ });
+    // The action is a claim plus a move. Nothing is sent by looking at the matrix.
+    expect(apiMock.post).not.toHaveBeenCalled();
+    fireEvent.click(ready);
+    expect(tabAt(1).getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByText(/مصنع السويس للمعادن/)).toBeTruthy();
+    // On the comparison itself the action has nowhere to take you, so it steps out of the way and
+    // the tab's own Request approval is the only primary action left.
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+    // The comparison's own Request approval is still there and still the only thing that asks.
+    expect(screen.getByRole("button", { name: /طلب اعتماد/ })).toBeTruthy();
+    expect(apiMock.post).not.toHaveBeenCalled();
+  });
+
+  it("does not claim readiness when no supplier answered", async () => {
+    mockApiVariant({ rfq: { offers: [] }, comparison: { columns: [], rows: [], ranking: [] } });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+  });
+
+  it("does not claim readiness when every quote that came back was rejected", async () => {
+    mockApiVariant({ comparison: { columns: [{ ...comparison.columns[0], status: "rejected" }] } });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+  });
+
+  it("does not claim readiness where the matrix says a price needs verifying first", async () => {
+    mockApiVariant({ comparison: { blocked_for_low_confidence: true } });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+    // The comparison itself stays reachable: the warning and the verification it asks for are there.
+    fireEvent.mouseDown(tabAt(1));
+    fireEvent.click(tabAt(1));
+    expect(await screen.findByRole("button", { name: /طلب اعتماد/ })).toBeTruthy();
+  });
+
+  it("does not claim readiness on an RFQ that is already awarded", async () => {
+    mockApiVariant({ rfq: { status: "closed" } });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+  });
+
+  it("does not claim readiness once an offer is marked selected, even if the stage lags", async () => {
+    mockApiVariant({
+      rfq: { status: "replied", offers: [{ id: "o1", supplier_id: "s1", currency: "EGP", subtotal: "9800", tco_total: "10100", lead_time_days: 14, validity_date: null, status: "selected" }] },
+    });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+  });
+
+  it("does not claim readiness on a cancelled RFQ", async () => {
+    mockApiVariant({ rfq: { status: "cancelled" } });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+  });
+
+  it("does not claim readiness on an expired RFQ", async () => {
+    mockApiVariant({ rfq: { status: "expired" } });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+  });
+
+  it("does not claim readiness to someone who cannot start the approval chain", async () => {
+    // Finance and the auditor can read the comparison but the endpoint refuses them `rfq:update`,
+    // so "ready to award" would be a promise this reader cannot act on.
+    authMock.can = (permission: string) => permission !== "rfq:update";
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+    // Nothing is taken away: the comparison tab and its own Request approval are still reachable.
+    fireEvent.mouseDown(tabAt(1));
+    fireEvent.click(tabAt(1));
+    expect(await screen.findByRole("button", { name: /طلب اعتماد/ })).toBeTruthy();
   });
 
   it("says the request could not be read instead of rendering an empty RFQ", async () => {
