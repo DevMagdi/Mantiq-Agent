@@ -1,14 +1,13 @@
 """the tenant's ETA taxpayer profile
 
 Revision ID: 0043_eta_profile
-Revises: 0041_supplier_performance (provisional; see below)
+Revises: 0042_supplier_registry_identity
 Create Date: 2026-12-17 00:00:00
 
-Revision number: 0042 is taken by the seeded-RFQ branch (`0042_supplier_registry_identity`), so this
-revision is 0043. The `down_revision` below names 0041 because 0042 does not exist on this branch;
-at landing it re-parents onto `0042_supplier_registry_identity`, exactly as 0041 landed on 0040. The
-supplier columns this revision adds (`governate`, `building_number`, `postal_code`) do not overlap
-that branch's (`commercial_registry_no`, `office`).
+Revision number: 0042 is the seeded-RFQ branch's `0042_supplier_registry_identity`, which landed
+first; this revision is 0043 and parents on it. The supplier columns this revision adds
+(`governate`, `building_number`, `postal_code`) do not overlap that branch's
+(`commercial_registry_no`, `commercial_registry_office`, `commercial_registry_office_ar`).
 
 The ETA submission needs facts the schema did not hold: the taxpayer registration number, the
 activity code, the branch id and a structured address. They are not platform constants and not
@@ -28,8 +27,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0043_eta_profile"
-#: Provisional: re-parent onto "0042_supplier_registry_identity" when that branch lands.
-down_revision: str | None = "0041_supplier_performance"
+down_revision: str | None = "0042_supplier_registry_identity"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

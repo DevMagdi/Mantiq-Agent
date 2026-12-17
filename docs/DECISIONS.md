@@ -911,6 +911,8 @@ mode rather than a preference.
     invoice is the supplier's document and cannot be filed by the buyer, while a tenant-issued
     document can be signed and submitted with the profile's seal — and only with the separate
     `eta:file_as_issuer` permission plus a recorded justification, because one request field should
-    not be enough to turn a purchase into a sale.
+    not be enough to turn a purchase into a sale. The invariant is "the holder of
+    `eta:file_as_issuer` may file", not "only an admin may file": no other role carries the
+    permission today, but the rule is the permission.
 
 ## Frontend theme

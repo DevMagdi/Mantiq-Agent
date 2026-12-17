@@ -209,7 +209,10 @@ is the **supplier's** invoice, recorded by the buyer. So:
   document, and the source of every document this build produces is a supplier invoice. Declaring
   `tenant` therefore needs the separate `eta:file_as_issuer` permission (not just
   `invoice:create` + `invoice:approve`) and a written justification of at least ten characters,
-  which is stored on the submission and written to the audit trail.
+  which is stored on the submission and written to the audit trail. The invariant is exactly this:
+  **the holder of `eta:file_as_issuer` may file**. No other role carries it today, but the rule is
+  the permission, not the role name — if role editing is ever added, a non-admin holding it would
+  pass.
 
 If the client is buyer-only, the right feature is not submission at all: it is **received-document
 reconciliation**. The buyer's ETA profile receives every invoice its suppliers file against its
