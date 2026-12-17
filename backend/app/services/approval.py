@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ValidationFailed
+from app.core.errors import Conflict, ValidationFailed
 from app.core.rbac import has_permission
 from app.db.models.entities import (
     RFQ,
@@ -40,6 +40,17 @@ DELEGATE_NOT_ELIGIBLE = "APPROVAL_DELEGATE_NOT_ELIGIBLE"
 SPLIT_OFFER_NOT_ON_RFQ = "APPROVAL_SPLIT_OFFER_NOT_ON_RFQ"
 SPLIT_SHARE_INVALID = "APPROVAL_SPLIT_SHARE_INVALID"
 AWARD_EXCEEDS_APPROVED = "APPROVAL_AWARD_EXCEEDS_APPROVED_AMOUNT"
+RFQ_NOT_OPEN = "APPROVAL_RFQ_NOT_OPEN"
+RFQ_HAS_NO_AWARDABLE_OFFER = "APPROVAL_RFQ_HAS_NO_AWARDABLE_OFFER"
+OFFER_REJECTED = "APPROVAL_OFFER_REJECTED"
+OFFER_COMMITS_NOTHING = "APPROVAL_OFFER_COMMITS_NOTHING"
+
+#: The statuses an RFQ can still be awarded in. `services/rfq.py:OPEN_RFQ_STATUSES` is the same list
+#: and `tests/test_api_request_approval_awardable.py` asserts the two agree, because they answer the
+#: same question: this one guards the endpoint, that one drives the board. It is an allowlist on
+#: purpose - a denylist of the terminal statuses reads as awardable for any status added later, and
+#: the sweep already writes one (`expired`) that the frontend type did not carry.
+AWARDABLE_RFQ_STATUSES = frozenset({"draft", "sent", "replied", "negotiating"})
 
 #: Rounding slack when an awarded total is compared with the approved amount: the approved amount is
 #: stored to four places and each line total is rounded to four places before the sum, so a cent of
@@ -282,9 +293,40 @@ async def resolve_chain(session: AsyncSession, tenant: Tenant, rfq: RFQ, amount:
     return None, [step]
 
 
+async def awardable_offers(session: AsyncSession, tenant: Tenant, rfq: RFQ) -> list[Offer]:
+    """The offers on this RFQ that an award could be built from.
+
+    A rejected quote is still a column on the comparison - the buyer is shown it, struck through, so
+    the decision that excluded it stays visible - but it is not something to award, and a comparison
+    with only rejected columns is a comparison with nothing in it.
+    """
+    rows = list((await session.execute(
+        select(Offer).where(Offer.rfq_id == rfq.id, Offer.tenant_id == tenant.id,
+                            Offer.status != "rejected")
+    )).scalars().all())
+    return rows
+
+
 async def request_approval(session: AsyncSession, tenant: Tenant, rfq: RFQ, *, offer_ids: list[str],
                            amount: Decimal, requested_by: str | None = None,
                            split: list[dict] | None = None) -> list[Approval]:
+    # Nothing below this line asks whether the request can be awarded at all, and without this the
+    # endpoint would open a chain on a closed, cancelled or expired RFQ, and a zero-amount chain on an
+    # RFQ nobody answered - a decision that cannot be carried out, offered to an approver who cannot
+    # see why. The RFQ screen's "ready to award" action is not the guard; it is a label.
+    if rfq.status not in AWARDABLE_RFQ_STATUSES:
+        raise Conflict(
+            f"{rfq.code} is {rfq.status}: there is nothing left to award, so no approval can be "
+            "requested for it.",
+            code=RFQ_NOT_OPEN.lower(),
+            extra={"status": rfq.status, "awardable_statuses": sorted(AWARDABLE_RFQ_STATUSES)},
+        )
+    if not await awardable_offers(session, tenant, rfq):
+        raise Conflict(
+            f"No offer on {rfq.code} can be awarded: none came back, or every one was rejected.",
+            code=RFQ_HAS_NO_AWARDABLE_OFFER.lower(),
+            extra={"rfq_id": rfq.id},
+        )
     # The amount a chain approves is the ceiling every award is checked against, so it is derived here
     # from the named offers and not taken on trust: a caller that asks for less than the award commits
     # is refused rather than quietly given a bigger number, because a silent adjustment would also
@@ -293,7 +335,22 @@ async def request_approval(session: AsyncSession, tenant: Tenant, rfq: RFQ, *, o
     if foreign:
         raise ValidationFailed("These offers are not on this RFQ: " + ", ".join(foreign),
                                code=SPLIT_OFFER_NOT_ON_RFQ.lower())
+    rejected = [offer.id for offer in offers if offer.status == "rejected"]
+    if rejected:
+        raise Conflict(
+            "A rejected offer cannot be awarded: " + ", ".join(rejected)
+            + ". The supplier was excluded on this request, so the chain would approve a decision "
+            "that has already been taken the other way.",
+            code=OFFER_REJECTED.lower(),
+            extra={"offer_ids": rejected},
+        )
     commitment = await award_commitment(session, tenant, rfq, offers)
+    if commitment <= 0:
+        raise ValidationFailed(
+            "These offers commit nothing, so there is no amount to approve.",
+            code=OFFER_COMMITS_NOTHING.lower(),
+            extra={"rfq_id": rfq.id},
+        )
     if Decimal(str(amount or 0)) + AMOUNT_TOLERANCE < commitment:
         raise ValidationFailed(
             "The amount asked for "

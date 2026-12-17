@@ -1,13 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Download, Send } from "lucide-react";
+import { ArrowLeft, Award, Download, Send } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams } from "react-router-dom";
 import { PageHeading } from "@/components/Shell";
 import { ErrorState, LoadingBlock, Spinner, StatusChip, TabList, TabPanel, Tabs, useToast } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
+import { PERM } from "@/lib/permissions";
+import { useAuth } from "@/lib/session";
 import type { Comparison, Extraction, Page, RFQDetail } from "@/lib/types";
 import { ApprovalBar } from "./rfq/ApprovalBar";
+import { awardBlocker } from "./rfq/awardReadiness";
 import { ComparisonMatrix } from "./rfq/ComparisonMatrix";
 import { ExtractionsTab } from "./rfq/ExtractionsTab";
 import { MessagesTab } from "./rfq/MessagesTab";
@@ -20,6 +23,7 @@ import { downloadComparison } from "./rfq/downloadComparison";
 export default function RfqDetailPage() {
   const { id = "" } = useParams();
   const { t } = useTranslation();
+  const { can } = useAuth();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const toast = useToast();
@@ -56,6 +60,17 @@ export default function RfqDetailPage() {
 
   const data = rfq.data;
   const offers = comparison.data?.columns ?? [];
+  // «جاهز للترسية» is a claim about this RFQ, so it is only made when the screen can back it: an
+  // offer came back, no award is recorded, the request is still open, and this person is allowed to
+  // start the approval chain. The action moves to the comparison and does nothing else - the chain
+  // itself starts from that tab's Request approval.
+  const awardHold = awardBlocker({
+    status: data.status,
+    comparison: comparison.data,
+    comparisonLoading: comparison.isLoading,
+    offers: data.offers ?? [],
+    canRequestApproval: can(PERM.comparisonRead) && can(PERM.rfqUpdate),
+  });
 
   return (
     <div className="space-y-4">
@@ -70,6 +85,11 @@ export default function RfqDetailPage() {
         actions={
           <>
             <StatusChip status={data.status} />
+            {awardHold === null && tab !== "comparison" ? (
+              <button type="button" className="btn-primary" onClick={() => setTab("comparison")}>
+                <Award className="size-4" aria-hidden /> {t("rfqs.readyToAward")}
+              </button>
+            ) : null}
             {data.status === "draft" ? (
               <button type="button" className="btn-primary" onClick={() => dispatch.mutate()} disabled={dispatch.isPending}>
                 {dispatch.isPending ? <Spinner /> : <Send className="size-4" aria-hidden />} {t("rfqs.dispatch")}

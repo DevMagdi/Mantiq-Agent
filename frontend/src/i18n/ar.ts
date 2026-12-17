@@ -230,6 +230,7 @@ const ar = {
     messages: "الرسائل",
     timeline: "الخط الزمني",
     recommend: "التوصية",
+    readyToAward: "جاهز للترسية",
     requestApproval: "طلب اعتماد",
     download: "تنزيل",
     columns: {

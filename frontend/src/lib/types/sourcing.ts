@@ -3,7 +3,10 @@
  * Domain module: sourcing. Re-exported by `src/lib/types.ts`.
  */
 
-export type RFQStatus = "draft" | "sent" | "replied" | "negotiating" | "closed" | "cancelled";
+//: `expired` is what the deadline sweep writes when it closes an RFQ nobody answered in time
+//: (`services/rfq.py:append_stage`). It was missing here, so a screen that switched on the
+//: status silently treated an expired RFQ as one of the open ones.
+export type RFQStatus = "draft" | "sent" | "replied" | "negotiating" | "closed" | "cancelled" | "expired";
 
 export type RFQSummary = {
   id: string;

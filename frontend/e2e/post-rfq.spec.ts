@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 import { DEMO, PASSWORD, login, openLanguage } from "./support/auth";
 import { createReadyRequisition } from "./support/requisition";
@@ -78,6 +78,51 @@ async function balanceFigure(page: Page, label: string): Promise<number> {
   return Number(((match as RegExpMatchArray)[1] ?? "").replace(/,/g, ""));
 }
 
+/** A bearer token for the demo buyer, for the two steps the interface cannot do. */
+async function buyerHeaders(request: APIRequestContext): Promise<{ authorization: string }> {
+  const auth = await request.post("/api/v1/auth/login", {
+    data: { email: DEMO.buyer, password: PASSWORD },
+  });
+  const token = (await auth.json()).access_token as string;
+  return { authorization: `Bearer ${token}` };
+}
+
+/** The buyer turns a requisition into an RFQ through the drawer and opens it. Returns its id. */
+async function newRfqFrom(page: Page, requisition: string): Promise<string> {
+  await page.goto("/requests");
+  await page.getByRole("cell", { name: requisition }).first().click();
+  // The toast from the last clarification sits over the footer and swallows the click.
+  await expect(page.getByRole("status")).toBeHidden({ timeout: 15_000 }).catch(() => undefined);
+  await page.getByRole("button", { name: "New RFQ" }).click({ timeout: 15_000 });
+  const drawer = page.locator("[role='dialog']").filter({ hasText: "New RFQ" }).first();
+  await expect(drawer).toBeVisible({ timeout: 15_000 });
+  await drawer.getByRole("checkbox").first().check();
+  await drawer.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText(/RFQ-\d{4}-\d+/).first()).toBeVisible({ timeout: 20_000 });
+  await page.getByText(/RFQ-\d{4}-\d+/).first().click();
+  await expect(page).toHaveURL(/\/rfqs\/[^/]+/);
+  const rfqId = (page.url().split("/rfqs/")[1] ?? "").split(/[?#]/)[0] ?? "";
+  expect(rfqId, "the new RFQ has no id in its address").toBeTruthy();
+  return rfqId;
+}
+
+/**
+ * A supplier answers. This is the one step the interface cannot do, so it is done where it can be:
+ * replies arrive from outside, and there is no control that invents one.
+ */
+async function supplierAnswers(request: APIRequestContext, rfqId: string): Promise<void> {
+  const headers = await buyerHeaders(request);
+  const detail = await request.get(`/api/v1/rfqs/${rfqId}`, { headers });
+  const suppliers = ((await detail.json()).suppliers ?? []) as Array<{ supplier_id: string }>;
+  const supplierId = suppliers[0]?.supplier_id;
+  if (!supplierId) throw new Error(`RFQ ${rfqId} has no invited supplier to answer`);
+  const answered = await request.post(`/api/v1/rfqs/${rfqId}/simulate-reply`, {
+    headers,
+    data: { supplier_id: supplierId, unit_price: "20500", lead_time_days: 14 },
+  });
+  expect(answered.ok(), `the reply was not accepted: ${answered.status()}`).toBeTruthy();
+}
+
 test.describe("post-RFQ chain", () => {
   test("an RFQ becomes a paid purchase order through the screens", async ({ page, request }) => {
     // CI measured 150s as too tight for this chain on a hosted runner: the first attempt ran out of
@@ -92,45 +137,30 @@ test.describe("post-RFQ chain", () => {
     const requisition = await createReadyRequisition(page);
     await signOut(page);
 
-    // A supplier answers. This is the one step the interface cannot do, so it is done where it can
-    // be: replies arrive from outside, and there is no control that invents one.
-    const auth = await request.post("/api/v1/auth/login", {
-      data: { email: DEMO.buyer, password: PASSWORD },
-    });
-    const token = (await auth.json()).access_token as string;
-    const headers = { authorization: `Bearer ${token}` };
-
     // 1. The buyer turns that requisition into an RFQ.
     await login(page, DEMO.buyer);
     await openLanguage(page, "en");
     const spendBefore = await dashboardTotal(page);
-    await page.goto("/requests");
-    await page.getByRole("cell", { name: requisition }).first().click();
-    // The toast from the last clarification sits over the footer and swallows the click.
-    await expect(page.getByRole("status")).toBeHidden({ timeout: 15_000 }).catch(() => undefined);
-    await page.getByRole("button", { name: "New RFQ" }).click({ timeout: 15_000 });
-    const drawer = page.locator("[role='dialog']").filter({ hasText: "New RFQ" }).first();
-    await expect(drawer).toBeVisible({ timeout: 15_000 });
-    await drawer.getByRole("checkbox").first().check();
-    await drawer.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByText(/RFQ-\d{4}-\d+/).first()).toBeVisible({ timeout: 20_000 });
-    await page.getByText(/RFQ-\d{4}-\d+/).first().click();
-    await expect(page).toHaveURL(/\/rfqs\/[^/]+/);
-    const rfqId = (page.url().split("/rfqs/")[1] ?? "").split(/[?#]/)[0];
-    expect(rfqId, "the new RFQ has no id in its address").toBeTruthy();
+    const rfqId = await newRfqFrom(page, requisition);
 
-    const detail = await request.get(`/api/v1/rfqs/${rfqId}`, { headers });
-    const suppliers = ((await detail.json()).suppliers ?? []) as Array<{ supplier_id: string }>;
-    const supplierId = suppliers[0]?.supplier_id;
-    if (!supplierId) throw new Error(`RFQ ${rfqId} has no invited supplier to answer`);
-    await request.post(`/api/v1/rfqs/${rfqId}/simulate-reply`, {
-      headers,
-      data: { supplier_id: supplierId, unit_price: "20500", lead_time_days: 14 },
-    });
+    // Nothing has been quoted yet, so the screen must not say the request is ready to award. The
+    // comparison tab's own count is the proof that the payload landed before the absence is read.
+    await expect(page.getByRole("tab", { name: /Comparison matrix \(0\)/ })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "Ready to award" })).toHaveCount(0);
 
-    // 2. The buyer reads the comparison and asks for approval. The platform never awards by itself.
+    await supplierAnswers(request, rfqId);
+
+    // 2. The buyer reaches the award from the Details screen. The action is a claim about this RFQ
+    //    and a move to the comparison - it starts no approval chain of its own.
     await page.goto(`/rfqs/${rfqId}`);
-    await page.getByRole("tab", { name: /Comparison matrix/i }).click();
+    const ready = page.getByRole("button", { name: "Ready to award" });
+    await expect(ready).toBeVisible({ timeout: 20_000 });
+    await ready.click();
+    await expect(page.getByRole("tab", { name: /Comparison matrix/i })).toHaveAttribute(
+      "aria-selected", "true",
+    );
+    // The chain itself is still the comparison's own Request approval: the platform never awards by
+    // itself, and the new action did not become a second way to ask.
     await page.getByRole("button", { name: "Request approval" }).click();
     await expect(page).toHaveURL(/\/approvals/);
     await expect(page.getByText(/procurement_manager|procurement manager/i).first()).toBeVisible();
@@ -192,6 +222,11 @@ test.describe("post-RFQ chain", () => {
     await signOut(page);
     await login(page, DEMO.buyer);
     await openLanguage(page, "en");
+    // The request has been awarded and is closed, so the claim it carried is no longer true: the
+    // same buyer who saw "Ready to award" an hour ago must not see it on a finished RFQ.
+    await page.goto(`/rfqs/${rfqId}`);
+    await expect(page.getByRole("tab", { name: /Comparison matrix/i })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "Ready to award" })).toHaveCount(0);
     await page.goto(poHref as string);
     await page.getByRole("button", { name: "Record invoice" }).click();
     const invoice = page.locator("[role='dialog']").filter({ hasText: "Record a supplier invoice" }).first();
@@ -248,5 +283,37 @@ test.describe("post-RFQ chain", () => {
     //    which is what tests/test_dashboard_totals_delta.py proves at the API. A payment that moved
     //    it would count the same money twice, so the two figures are asserted against each other.
     expect(await dashboardTotal(page), "recording the payment moved the spend total").toBe(spendAfterOrder);
+  });
+
+  /**
+   * The other entry path, on its own request: the comparison tab and the Request approval on it.
+   *
+   * The new Details action was added in front of this, and a shortcut that quietly replaced the
+   * surface underneath it would be worse than no shortcut: the comparison is where the evidence the
+   * approver reads lives, and this is the path that has always led there. It gets its own RFQ so a
+   * failure here cannot be the award above having already closed the request it ran on.
+   */
+  test("the comparison tab's own Request approval still starts the chain", async ({ page, request }) => {
+    test.setTimeout(200_000);
+
+    const requisition = await createReadyRequisition(page);
+    await signOut(page);
+
+    await login(page, DEMO.buyer);
+    await openLanguage(page, "en");
+    const rfqId = await newRfqFrom(page, requisition);
+    await supplierAnswers(request, rfqId);
+
+    await page.goto(`/rfqs/${rfqId}`);
+    await expect(page.getByRole("button", { name: "Ready to award" })).toBeVisible({ timeout: 20_000 });
+
+    // The path that existed before the shortcut: the tab, then the tab's own button.
+    await page.getByRole("tab", { name: /Comparison matrix/i }).click();
+    await expect(page.getByRole("tab", { name: /Comparison matrix/i })).toHaveAttribute(
+      "aria-selected", "true",
+    );
+    await page.getByRole("button", { name: "Request approval" }).click();
+    await expect(page).toHaveURL(/\/approvals/);
+    await expect(page.getByText(/procurement_manager|procurement manager/i).first()).toBeVisible();
   });
 });

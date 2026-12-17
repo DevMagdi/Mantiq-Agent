@@ -159,6 +159,15 @@ Driven from the running product, so the next person does not rediscover it:
   that hides that would be claiming the supplier answered by clicking.
 - The approval chain is decided per role - the manager cannot decide the finance step, and the API
   refuses with `APPROVAL_WRONG_ROLE` (`tests/test_approval_chain_roles.py` proves it at the API level).
+- Since `feat/rfq-award-placement` the Details screen also carries a primary **Ready to award** /
+  **جاهز للترسية** action. It is a claim about the RFQ, so it is only on screen when the claim is
+  true: an offer came back, no offer is `selected`, the status is one the RFQ can still be awarded in
+  (`draft`, `sent`, `replied`, `negotiating` - never `closed`, `cancelled` or `expired`), and the
+  reader holds `comparison:read` and `rfq:update`. It moves to the comparison and nothing else; the
+  chain still starts from that tab's **Request approval**, which is why the spec walks both entry
+  paths. The endpoint refuses a chain on a terminal RFQ or on an RFQ with nothing awardable
+  (`APPROVAL_RFQ_NOT_OPEN`, `APPROVAL_RFQ_HAS_NO_AWARDABLE_OFFER`, `APPROVAL_OFFER_REJECTED`), so the
+  label is no longer the only thing standing between a cancelled request and an approval.
 
 **The money path is gated by a confirmed receipt, not by the order.** Probed from the running
 product: the purchase-order screen offers **Record invoice**, and the drawer that opens says "No

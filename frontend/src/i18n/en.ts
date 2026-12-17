@@ -232,6 +232,7 @@ const en: typeof ar = {
     messages: "Messages",
     timeline: "Timeline",
     recommend: "Recommend",
+    readyToAward: "Ready to award",
     requestApproval: "Request approval",
     download: "Download",
     columns: { draft: "Draft", sent: "Sent", replied: "Replied", negotiating: "Negotiating", closed: "Closed" },
