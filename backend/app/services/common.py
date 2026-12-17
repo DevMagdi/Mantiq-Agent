@@ -195,9 +195,13 @@ async def get_fx_rate(session: AsyncSession, base: str, quote: str, *, tenant_id
     if base == quote:
         return Decimal("1")
     as_of = as_of or utcnow()
+    # The cache is per tenant when a tenant is given: a rate stored for one tenant (or a global row,
+    # which the application role cannot read anyway) must not answer another tenant's lookup, or the
+    # per-tenant snapshot the `fx-refresh` task writes never gets written at all.
+    scope = (FxRate.tenant_id == tenant_id,) if tenant_id else ()
     cached = (await session.execute(
         select(FxRate).where(FxRate.base == base, FxRate.quote == quote,
-                             FxRate.as_of <= as_of).order_by(FxRate.as_of.desc()).limit(1)
+                             FxRate.as_of <= as_of, *scope).order_by(FxRate.as_of.desc()).limit(1)
     )).scalar_one_or_none()
     if cached and (as_of - cached.as_of) < timedelta(days=3):
         return Decimal(cached.rate)
@@ -211,7 +215,8 @@ async def get_fx_rate(session: AsyncSession, base: str, quote: str, *, tenant_id
         return rate
     # Last resort: inverse pair, then static table.
     inverse = (await session.execute(
-        select(FxRate).where(FxRate.base == quote, FxRate.quote == base).order_by(FxRate.as_of.desc()).limit(1)
+        select(FxRate).where(FxRate.base == quote, FxRate.quote == base, *scope)
+        .order_by(FxRate.as_of.desc()).limit(1)
     )).scalar_one_or_none()
     if inverse and Decimal(inverse.rate) > 0:
         return (Decimal("1") / Decimal(inverse.rate)).quantize(Decimal("0.0000000001"))
