@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.core.config import settings  # noqa: E402
 from app.db.base import Base  # noqa: E402
-from app.db.models.entities import ALL_MODELS  # noqa: E402,F401  (register metadata)
+from app.db.models import ALL_MODELS  # noqa: E402,F401  (register metadata, contracts included)
 
 config = context.config
 if config.config_file_name is not None:

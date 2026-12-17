@@ -310,6 +310,12 @@ class PurchaseRequisition(Base, UUIDMixin, AuditMixin, TenantMixin):
     raw_input: Mapped[str] = mapped_column(Text, default="")
     confidence: Mapped[float] = mapped_column(Numeric(5, 4), default=1)
     clarification_resolved: Mapped[bool] = mapped_column(Boolean, default=True)
+    #: Buying against an agreement instead of running a competition. Set by the requester or the
+    #: buyer; `price_agreement_line_id` records which agreed price the need was priced at, so the
+    #: target price on the line stops being a number a human typed. Both nullable: a need that is
+    #: not covered by a contract works exactly as it did before migration 0039.
+    contract_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    price_agreement_line_id: Mapped[str | None] = mapped_column(String(36), index=True)
 
 
 class PRLine(Base, UUIDMixin, AuditMixin, TenantMixin):
@@ -802,7 +808,13 @@ class ApprovalStep(Base, UUIDMixin, TimestampMixin):
 
 class Approval(Base, UUIDMixin, AuditMixin, TenantMixin):
     __tablename__ = "approval"
-    rfq_id: Mapped[str] = mapped_column(String(36), index=True)
+    #: Nullable since migration 0039, for the same reason as `purchase_order.rfq_id`: an approval
+    #: raised on a call-off that breaches a contract ceiling has a contract and a call-off, not an
+    #: RFQ. `services.approval.authority` resolves the requester and the buyer through whichever of
+    #: the two is present, so segregation of duties still fires on a contract award.
+    rfq_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    contract_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    call_off_id: Mapped[str | None] = mapped_column(String(36), index=True)
     offer_id: Mapped[str | None] = mapped_column(String(36))
     chain_id: Mapped[str | None] = mapped_column(String(36))
     step_no: Mapped[int] = mapped_column(Integer, default=1)
@@ -823,7 +835,16 @@ class PurchaseOrder(Base, UUIDMixin, AuditMixin, TenantMixin):
     __tablename__ = "purchase_order"
     __table_args__ = (Index("uq_purchase_order_tenant_code", "tenant_id", "code", unique=True),)
     code: Mapped[str] = mapped_column(String(40), index=True)
-    rfq_id: Mapped[str] = mapped_column(String(36), index=True)
+    #: Nullable since migration 0039: an order raised as a call-off against a contract has no RFQ,
+    #: because the competition happened once when the agreement was awarded. The invariant that an
+    #: order comes from an RFQ or from a call-off, never from neither, is enforced in
+    #: `services.contracts` rather than as a CHECK constraint (see the 0039 docstring).
+    rfq_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    #: The agreement this order was placed under, and the call-off it releases. A contract order with
+    #: no call-off is possible (an order placed directly under a blanket schedule); a call-off with no
+    #: contract is not.
+    contract_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    call_off_id: Mapped[str | None] = mapped_column(String(36), index=True)
     supplier_id: Mapped[str] = mapped_column(String(36), index=True)
     offer_id: Mapped[str | None] = mapped_column(String(36))
     #: The approval step that authorised this order. Written when the order is created and looked up
