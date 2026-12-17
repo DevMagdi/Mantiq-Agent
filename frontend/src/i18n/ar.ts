@@ -226,11 +226,11 @@ const ar = {
     dispatch: "إرسال للموردين",
     preview: "معاينة الرسالة",
     comparison: "مصفوفة المقارنة",
+    readyToAward: "جاهز للترسية",
     negotiation: "التفاوض",
     messages: "الرسائل",
     timeline: "الخط الزمني",
     recommend: "التوصية",
-    readyToAward: "جاهز للترسية",
     requestApproval: "طلب اعتماد",
     download: "تنزيل",
     columns: {
