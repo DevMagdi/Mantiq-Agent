@@ -570,7 +570,10 @@ function formFrom(config: EmailConfig): EmailForm {
     use_tls: config.use_tls ?? true,
     oauth_tenant_id: config.oauth_tenant_id ?? "",
     oauth_client_id: config.oauth_client_id ?? "",
-    enabled: config.enabled ?? true,
+    // A tenant that has never saved a sender comes back with enabled=false from the API. Defaulting the
+    // box to that would save a config that reports "ready" and then refuses to send, so a first save
+    // starts enabled; a saved row keeps whatever the admin chose.
+    enabled: config.updated_at ? config.enabled : true,
   };
 }
 
@@ -736,8 +739,10 @@ function EmailPanel() {
           </label>
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3">
-          <Badge tone={configured ? "ok" : "warn"}>
-            {configured ? t("admin.email.configured") : t("admin.email.notConfigured")}
+          <Badge tone={configured && current.enabled ? "ok" : "warn"}>
+            {!configured
+              ? t("admin.email.notConfigured")
+              : current.enabled ? t("admin.email.configured") : t("admin.email.sendingDisabled")}
           </Badge>
           {config.data?.updated_at ? (
             <span className="text-2xs text-ink-muted">{t("admin.email.updated")} {date(config.data.updated_at)}</span>
