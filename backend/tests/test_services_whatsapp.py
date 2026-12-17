@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.adapters.base import registry
 from app.adapters.whatsapp import FakeWhatsAppProvider
@@ -22,7 +23,6 @@ from app.db.models.entities import (
     Supplier,
     Tenant,
 )
-from app.db.session import SessionLocal
 from app.services import whatsapp_channel
 from app.services.messaging import apply_delivery_status, set_opt_in
 from app.services.suppliers import upsert_contact
@@ -67,7 +67,7 @@ async def _scene(session, *, phone: str = ""):
 
 
 async def test_text_message_records_the_message_the_event_and_the_status():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, invitation, phone = await _scene(session)
         result = await whatsapp_channel.send_rich(session, tenant, rfq=rfq, supplier=supplier,
                                                   body="Hello, please quote RFQ 2026", kind="text")
@@ -90,7 +90,7 @@ async def test_text_message_records_the_message_the_event_and_the_status():
 
 
 async def test_an_approved_template_is_used_when_one_exists():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation, phone = await _scene(session)
         result = await whatsapp_channel.send_rich(session, tenant, rfq=rfq, supplier=supplier,
                                                   template_code="quote_request", locale="ar",
@@ -108,7 +108,7 @@ async def test_an_approved_template_is_used_when_one_exists():
 
 
 async def test_a_structured_quote_request_is_an_interactive_message():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation, phone = await _scene(session)
         result = await whatsapp_channel.send_rich(session, tenant, rfq=rfq, supplier=supplier,
                                                   body="Unit price, lead time, validity?",
@@ -126,7 +126,7 @@ async def test_a_structured_quote_request_is_an_interactive_message():
 
 
 async def test_a_document_can_be_sent_on_whatsapp():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation, phone = await _scene(session)
         payload = b"%PDF-1.4 quotation"
         result = await whatsapp_channel.send_rich(
@@ -142,7 +142,7 @@ async def test_a_document_can_be_sent_on_whatsapp():
 
 
 async def test_an_inbound_reply_becomes_a_verifiable_offer_and_marks_the_invitation_replied():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, invitation, phone = await _scene(session)
         body = (f"بخصوص {rfq.code}: سعر الطن 21000 جنيه، التسليم خلال 21 يوم، صلاحية العرض 14 يوم، "
                 "الدفع Net 30")
@@ -170,7 +170,7 @@ async def test_an_inbound_reply_becomes_a_verifiable_offer_and_marks_the_invitat
 
 
 async def test_replying_on_whatsapp_records_consent_even_if_none_was_recorded_before():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation, phone = await _scene(session)
         await set_opt_in(session, tenant.id, supplier.id, "whatsapp", "opted_out", source="test")
         inbound = _fake().queue_inbound(sender=phone, body=f"{rfq.code} unit price 20500")
@@ -185,7 +185,7 @@ async def test_replying_on_whatsapp_records_consent_even_if_none_was_recorded_be
 
 
 async def test_a_stop_keyword_opts_the_supplier_out_and_stops_the_pipeline():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation, phone = await _scene(session)
         inbound = _fake().queue_inbound(sender=phone, body="STOP")
         result = await whatsapp_channel.ingest_inbound_whatsapp(session, tenant, inbound)
@@ -205,7 +205,7 @@ async def test_a_stop_keyword_opts_the_supplier_out_and_stops_the_pipeline():
 
 
 async def test_delivery_and_read_receipts_move_forward_but_never_backwards():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, invitation, phone = await _scene(session)
         result = await whatsapp_channel.send_rich(session, tenant, rfq=rfq, supplier=supplier,
                                                   body="Reminder")
@@ -233,7 +233,7 @@ async def test_delivery_and_read_receipts_move_forward_but_never_backwards():
 
 
 async def test_a_webhook_delivery_processes_receipts_and_messages_in_one_call():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation, phone = await _scene(session)
         sent = await whatsapp_channel.send_rich(session, tenant, rfq=rfq, supplier=supplier,
                                                 body="Please quote")
@@ -260,7 +260,7 @@ async def test_a_webhook_delivery_processes_receipts_and_messages_in_one_call():
 
 
 async def test_an_inbound_document_is_stored_and_extracted():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation, phone = await _scene(session)
         text = (f"Quotation for {rfq.code}\nUnit price: 20750\nLead time: 18 days\n"
                 "Validity: 30 days\nPayment terms: Net 45")
@@ -279,7 +279,7 @@ async def test_an_inbound_document_is_stored_and_extracted():
 
 
 async def test_a_disabled_whatsapp_flag_blocks_the_send_before_the_provider():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation, phone = await _scene(session)
         tenant.settings = {**(tenant.settings or {}), "features": {"whatsapp": False}}
         result = await whatsapp_channel.send_rich(session, tenant, rfq=rfq, supplier=supplier,

@@ -11,10 +11,10 @@ from __future__ import annotations
 import io
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.adapters.base import ExtractionPayload, InboundMessage
 from app.db.models.entities import RFQ, Supplier, Tenant
-from app.db.session import SessionLocal
 from app.services import extraction
 
 
@@ -113,20 +113,46 @@ def test_validate_fields_flags_missing_and_implausible_values():
     assert any(code.startswith("PRICE") for code in mismatch)
 
 
-async def test_inbound_without_match_is_reported_not_crashed():
-    async with SessionLocal() as session:
+async def test_inbound_without_match_is_reported_not_crashed(client, buyer, requester):
+    """A stranger's reply is reported unmatched, and the same call matches a known supplier.
+
+    The negative half on its own is satisfied by a session that can see no suppliers at all: "not
+    matched" is exactly what an empty table produces. The positive control in the same test proves
+    the matcher had something to match against before it declined the stranger.
+    """
+    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
+        rfq = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
+        supplier = (await session.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one()
+        from app.services.suppliers import contact_pii, primary_contact
+
+        contact = await primary_contact(session, tenant, supplier.id)
+        assert contact is not None, "the invited supplier needs a contact to reply from"
+        sender, _ = await contact_pii(session, tenant, contact)
+        assert sender, "the invited supplier's contact needs an address"
+
+        known = await extraction.ingest_inbound(session, tenant, InboundMessage(
+            channel="email", external_id="ext-known", sender=sender,
+            subject=f"Re: {rfq.code}", body=("Unit price: 20,500 EGP per ton\nLead time: 21 days\n"
+                                             "Validity: 14 days\nPayment terms: Net 30"),
+            attachments=[], in_reply_to="", received_at="",
+        ))
+        assert known["matched"] is True, known
+        assert known["rfq_id"] == rfq_id
+
         result = await extraction.ingest_inbound(session, tenant, InboundMessage(
             channel="email", external_id="ext-1", sender="stranger@unknown.example",
             subject="Hello", body="Do you buy steel?", attachments=[], in_reply_to="", received_at="",
         ))
         assert result["matched"] is False
         assert result["rfq_id"] is None
+        await session.rollback()
 
 
 async def test_inbound_reply_creates_offer_with_provenance(client, buyer, requester):
     rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
         supplier = (await session.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one()

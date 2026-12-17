@@ -10,6 +10,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.core.errors import Forbidden, Unauthorized, ValidationFailed
 from app.db.models.entities import (
@@ -22,7 +23,6 @@ from app.db.models.entities import (
     Tenant,
     User,
 )
-from app.db.session import SessionLocal
 from app.services import approval as approval_service
 from app.services import auth
 
@@ -69,7 +69,7 @@ async def _fresh_rfq(session, tenant) -> tuple[RFQ, Offer]:
 
 # ------------------------------------------------------------------ approvals
 async def test_chain_falls_back_to_approval_limits_when_no_chain_matches():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, _offer = await _fresh_rfq(session, tenant)
         from decimal import Decimal
@@ -98,7 +98,7 @@ async def test_chain_falls_back_to_approval_limits_when_no_chain_matches():
 
 
 async def test_request_approval_is_idempotent_while_a_request_is_open():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         first = await approval_service.request_approval(
@@ -114,7 +114,7 @@ async def test_request_approval_is_idempotent_while_a_request_is_open():
 
 
 async def test_chain_advances_step_by_step_then_awards_and_issues_a_purchase_order():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         rows = await approval_service.request_approval(
@@ -153,7 +153,7 @@ async def test_chain_advances_step_by_step_then_awards_and_issues_a_purchase_ord
 
 
 async def test_a_split_award_issues_one_purchase_order_per_supplier():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         offers = list((await session.execute(select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all())
@@ -176,7 +176,7 @@ async def test_a_split_award_issues_one_purchase_order_per_supplier():
 
 
 async def test_deciding_an_already_decided_approval_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         rows = await approval_service.request_approval(
@@ -191,7 +191,7 @@ async def test_deciding_an_already_decided_approval_is_refused():
 
 
 async def test_overdue_approvals_are_escalated_once_and_rescheduled():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         rows = await approval_service.request_approval(
@@ -206,7 +206,7 @@ async def test_overdue_approvals_are_escalated_once_and_rescheduled():
 
 
 async def test_delegation_is_recorded_in_the_approval_trail():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         rows = await approval_service.request_approval(
@@ -231,7 +231,7 @@ async def test_delegation_is_recorded_in_the_approval_trail():
 
 # ------------------------------------------------------------------ authentication
 async def test_repeated_failures_lock_the_account_and_lockout_is_enforced():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         await _tenant(session)
         user = await _user(session, "requester@nile.example.com")
         user.failed_logins = 0
@@ -250,7 +250,7 @@ async def test_repeated_failures_lock_the_account_and_lockout_is_enforced():
 
 
 async def test_unknown_email_and_disabled_account_are_rejected():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         with pytest.raises(Unauthorized):
             await auth.login(session, email="ghost@nile.example.com", password="whatever")
         user = await _user(session, "buyer@nile.example.com")
@@ -262,7 +262,7 @@ async def test_unknown_email_and_disabled_account_are_rejected():
 
 
 async def test_refresh_tokens_rotate_and_cannot_be_replayed():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         user = await _user(session, "buyer@nile.example.com")
         tokens = await auth.issue_tokens(session, user, tenant, user_agent="pytest", ip="127.0.0.1")
@@ -279,7 +279,7 @@ async def test_refresh_tokens_rotate_and_cannot_be_replayed():
 
 
 async def test_sessions_can_be_listed_and_revoked():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         user = await _user(session, "buyer@nile.example.com")
         await auth.issue_tokens(session, user, tenant, user_agent="pytest", ip="10.0.0.9")
@@ -294,7 +294,7 @@ async def test_sessions_can_be_listed_and_revoked():
 
 
 async def test_password_change_requires_the_current_password_and_policy_compliance():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         user = await _user(session, "buyer@nile.example.com")
         original = user.hashed_password
         with pytest.raises(Unauthorized):
@@ -310,7 +310,7 @@ async def test_password_change_requires_the_current_password_and_policy_complian
 
 
 async def test_password_reset_does_not_leak_account_existence():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         assert await auth.request_password_reset(session, "nobody@nowhere.invalid") == {"sent": True}
 
         tenant = await _tenant(session)
@@ -328,7 +328,7 @@ async def test_password_reset_does_not_leak_account_existence():
 
 
 async def test_expired_reset_token_is_rejected():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         user = await _user(session, "requester@nile.example.com")
         await auth.request_password_reset(session, user.email)
@@ -356,7 +356,7 @@ def test_generated_passwords_satisfy_the_policy():
 # less than the award commits is refused, and an award that would commit more than the approval says
 # is refused at the decision, not discovered afterwards in the ledger.
 async def test_requesting_approval_for_less_than_the_offer_commits_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         commitment = Decimal(str(offer.total_base or 0))
@@ -369,7 +369,7 @@ async def test_requesting_approval_for_less_than_the_offer_commits_is_refused():
 
 
 async def test_requesting_approval_for_an_offer_on_another_rfq_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, _offer = await _fresh_rfq(session, tenant)
         foreign = (await session.execute(
@@ -384,7 +384,7 @@ async def test_requesting_approval_for_an_offer_on_another_rfq_is_refused():
 
 
 async def test_a_split_that_awards_more_than_the_whole_request_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, _offer = await _fresh_rfq(session, tenant)
         offers = list((await session.execute(
@@ -398,7 +398,7 @@ async def test_a_split_that_awards_more_than_the_whole_request_is_refused():
 
 
 async def test_a_negative_or_zero_share_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         for share in (-0.5, 0, 5):
@@ -409,7 +409,7 @@ async def test_a_negative_or_zero_share_is_refused():
 
 
 async def test_an_award_that_commits_more_than_was_approved_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         finance = await _user(session, "finance@nile.example.com")

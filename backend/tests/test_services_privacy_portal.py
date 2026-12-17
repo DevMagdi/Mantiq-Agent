@@ -6,9 +6,12 @@ instructions. Each must fail closed or land in review — never auto-approve.
 """
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
+from conftest import unique
 from sqlalchemy import func, select
+from tenant_db import bound_session
 
 from app.db.models.entities import (
     RFQ,
@@ -19,7 +22,6 @@ from app.db.models.entities import (
     Tenant,
     WebFormToken,
 )
-from app.db.session import SessionLocal
 from app.services import portal, privacy
 from app.services.suppliers import contact_pii, upsert_contact
 
@@ -43,8 +45,19 @@ async def _open_rfq_with_token(client, buyer, requester) -> tuple[str, str, dict
     submitted = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
     assert submitted.status_code in {200, 201}, submitted.text
 
-    supplier = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
-                                 params={"page_size": 1})).json()["items"][0]
+    # A supplier created for this test: a public form token left on a supplier the rest of the suite
+    # shares would decide that supplier's channel in every later run (a supplier holding a form link
+    # resolves to web_form), and the fixture would be answering for somebody else's test.
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        own = Supplier(tenant_id=tenant.id, name=unique("Portal Supplier"), status="approved",
+                       country="EG", city="Cairo", preferred_language="ar")
+        session.add(own)
+        await session.flush()
+        await upsert_contact(session, tenant, own, name="Portal Contact",
+                             email=f"portal.{uuid.uuid4().hex[:8]}@example.com", phone="")
+        await session.commit()
+        supplier = {"id": own.id, "name": own.name}
     rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
         "pr_id": pr_id, "supplier_ids": [supplier["id"]], "deadline_days": 7,
     })
@@ -53,7 +66,7 @@ async def _open_rfq_with_token(client, buyer, requester) -> tuple[str, str, dict
     dispatched = await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
     assert dispatched.status_code in {200, 201}, dispatched.text
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         row = await portal.form_token_for(session, tenant.id, rfq_id, supplier["id"], days=7)
         await session.commit()
@@ -107,14 +120,14 @@ async def test_public_form_rejects_unknown_expired_and_closed_tokens(client, buy
     assert (await client.get("/api/v1/public/form/not-a-real-token")).status_code == 404
 
     token, rfq_id, _supplier = await _open_rfq_with_token(client, buyer, requester)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         row = (await session.execute(select(WebFormToken).where(WebFormToken.token == token))).scalar_one()
         row.expires_at = datetime.now(UTC) - timedelta(hours=1)
         await session.commit()
     expired = await client.get(f"/api/v1/public/form/{token}")
     assert expired.status_code in {400, 409, 422}, expired.text
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         row = (await session.execute(select(WebFormToken).where(WebFormToken.token == token))).scalar_one()
         row.expires_at = datetime.now(UTC) + timedelta(days=7)
         rfq = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
@@ -137,7 +150,7 @@ async def test_public_form_neutralises_injected_instructions(client, buyer, requ
     # Supplier content is untrusted: it always reaches a human verification queue.
     assert hostile.json()["needs_review"] is True
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         rfq = (await session.execute(select(RFQ).where(RFQ.id == _rfq_id))).scalar_one()
         assert rfq.status != "awarded", "injected text must never move commercial state"
 
@@ -151,21 +164,21 @@ async def test_public_form_upload_is_refused_rather_than_priced(client, buyer, r
     invented quote; storing and parsing the file is a service change, written up separately.
     """
     token, rfq_id, _supplier = await _open_rfq_with_token(client, buyer, requester)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         before = int((await session.execute(
             select(func.count()).select_from(Offer).where(Offer.rfq_id == rfq_id))).scalar_one())
     upload = await client.post(f"/api/v1/public/form/{token}/upload",
                                files={"file": ("quote.pdf", b"%PDF-1.4 fake quote", "application/pdf")})
     assert upload.status_code == 422, upload.text
     assert upload.json()["code"] == "public_form_attachment_unsupported"
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         after = int((await session.execute(
             select(func.count()).select_from(Offer).where(Offer.rfq_id == rfq_id))).scalar_one())
     assert after == before, "an attachment must not create an offer"
 
 
 async def test_supplier_portal_link_masks_contact_details(client):
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = (await session.execute(
             select(Supplier).where(Supplier.tenant_id == tenant.id))).scalars().first()
@@ -196,7 +209,7 @@ async def test_portal_rejects_invalid_link(client):
 
 
 async def test_privacy_export_and_erasure_redact_without_losing_history():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = (await session.execute(
             select(Supplier).where(Supplier.tenant_id == tenant.id))).scalars().first()
@@ -206,7 +219,7 @@ async def test_privacy_export_and_erasure_redact_without_losing_history():
         await session.commit()
         contact_id = contact.id
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         bundle = await privacy.export_subject_data(session, tenant, "Subject.Privacy@example.com")
         assert bundle["subject_email"] == "subject.privacy@example.com"
@@ -244,7 +257,7 @@ async def test_privacy_export_and_erasure_redact_without_losing_history():
 
 
 async def test_privacy_erasure_is_idempotent():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         request = DataErasureRequest(tenant_id=tenant.id, subject_email="nobody@nowhere.invalid",
                                      subject_type="contact", status="pending",
@@ -260,7 +273,7 @@ async def test_privacy_erasure_is_idempotent():
 
 
 async def test_portal_tokens_are_unique_and_long():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = (await session.execute(
             select(Supplier).where(Supplier.tenant_id == tenant.id))).scalars().first()

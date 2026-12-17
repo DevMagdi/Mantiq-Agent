@@ -17,10 +17,11 @@ modules are the only part of the suite that runs against PostgreSQL; everything 
 from __future__ import annotations
 
 from sqlalchemy import select
+from tenant_db import bound_session, unbind
 
 from app.core.security import create_access_token
 from app.db.models.entities import Tenant, User
-from app.db.session import SessionLocal, bind_tenant
+from app.db.session import SessionLocal
 from app.services.auth import find_user
 
 
@@ -33,14 +34,16 @@ async def _user(session, email: str) -> User:
 
 
 async def test_a_token_carrying_another_tenant_is_refused(client):
-    async with SessionLocal() as session:
-        nile = await _tenant(session, "nile")
-        other = (await session.execute(select(Tenant).where(Tenant.id != nile.id))).scalars().first()
-        # `app_user` is tenant-scoped: under row-level security it is invisible to an unbound session,
-        # so the lookup binds nile first. That is the same step the request path performs.
-        await bind_tenant(session, nile.id)
-        manager = await _user(session, "manager@nile.example.com")
+    async with SessionLocal() as lookup:
+        # The tenant table is the one an unbound session may read (bootstrap and the sign-in lookup
+        # need exactly that), and this test needs a tenant other than the one it signs in as.
+        nile = await _tenant(lookup, "nile")
+        other = (await lookup.execute(select(Tenant).where(Tenant.id != nile.id))).scalars().first()
         assert other is not None
+    # `app_user` is tenant-scoped: under row-level security it is invisible to an unbound session,
+    # so the lookup binds nile first. That is the same step the request path performs.
+    async with bound_session(nile.id) as session:
+        manager = await _user(session, "manager@nile.example.com")
 
     forged = create_access_token(user_id=manager.id, tenant_id=other.id, roles=["procurement_manager"])
     response = await client.get("/api/v1/suppliers", headers={"authorization": f"Bearer {forged}"})
@@ -52,6 +55,9 @@ async def test_a_token_carrying_another_tenant_is_refused(client):
 
 
 async def test_sign_in_binds_the_tenant_on_the_session():
+    # A bare session on purpose, and with no statement run on it first: the sign-in lookup binds the
+    # tenant through the session's own transaction, so a statement before it would open that
+    # transaction and the binding would arrive too late to be applied.
     async with SessionLocal() as session:
         found = await find_user(session, "manager@nile.example.com")
         assert found is not None
@@ -62,6 +68,8 @@ async def test_sign_in_binds_the_tenant_on_the_session():
 
 async def test_sign_in_with_an_unknown_email_returns_none_and_leaves_no_binding():
     async with SessionLocal() as session:
+        # Deliberately unbound: the second assertion is that a failed sign-in leaves no binding.
+        await unbind(session, purpose="the assertion is that a failed sign-in binds nothing")
         assert await find_user(session, "nobody@nile.example.com") is None
         assert session.info.get("tenant_id") is None
 

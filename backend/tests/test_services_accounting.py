@@ -10,6 +10,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import (
     RFQ,
@@ -21,7 +22,6 @@ from app.db.models.entities import (
     SupplierInvoice,
     Tenant,
 )
-from app.db.session import SessionLocal
 from app.services import accounting, audit_package, numbers
 
 
@@ -95,7 +95,7 @@ async def _approved_invoice(session, tenant, po, *, quantities: list[str], price
 
 # ------------------------------------------------------------------ chart & validation
 async def test_the_standard_chart_is_seeded_per_tenant():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         accounts = {row.code: row for row in await accounting.list_accounts(session, tenant.id)}
         for code in (accounting.ACCOUNT_INVENTORY, accounting.ACCOUNT_GRIR, accounting.ACCOUNT_AP,
@@ -107,7 +107,7 @@ async def test_the_standard_chart_is_seeded_per_tenant():
 
 
 async def test_an_unbalanced_entry_is_refused_before_it_exists():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         with pytest.raises(accounting.AccountingError) as excinfo:
             await accounting.create_entry(
@@ -121,7 +121,7 @@ async def test_an_unbalanced_entry_is_refused_before_it_exists():
 
 
 async def test_unknown_and_inactive_accounts_are_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         with pytest.raises(accounting.AccountingError) as unknown:
             await accounting.create_entry(
@@ -143,7 +143,7 @@ async def test_unknown_and_inactive_accounts_are_refused():
 
 
 async def test_a_cost_debit_without_a_cost_centre_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         with pytest.raises(accounting.AccountingError) as excinfo:
             await accounting.create_entry(
@@ -157,7 +157,7 @@ async def test_a_cost_debit_without_a_cost_centre_is_refused():
 
 
 async def test_an_account_with_posted_lines_cannot_be_deactivated():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         spare = await accounting.create_account(session, tenant, code="160100", name="Prepayments",
                                                 name_ar="مدفوعات مقدمة", kind="asset")
@@ -181,7 +181,7 @@ async def test_an_account_with_posted_lines_cannot_be_deactivated():
 
 # ------------------------------------------------------------------ GR/IR accrual
 async def test_receipt_accrual_debits_inventory_and_credits_grir_at_po_cost():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["4", "100"])
@@ -207,7 +207,7 @@ async def test_receipt_accrual_debits_inventory_and_credits_grir_at_po_cost():
 
 
 async def test_a_partial_receipt_only_accrues_the_new_quantity():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["2", "50"], suffix="-A")
@@ -225,7 +225,7 @@ async def test_a_partial_receipt_only_accrues_the_new_quantity():
 
 
 async def test_accrual_needs_a_confirmed_receipt():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         with pytest.raises(accounting.AccountingError) as excinfo:
@@ -236,7 +236,7 @@ async def test_accrual_needs_a_confirmed_receipt():
 
 # ------------------------------------------------------------------ invoice posting
 async def test_invoice_posting_recognises_cost_when_the_receipt_was_not_accrued():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["10", "200"])
@@ -263,7 +263,7 @@ async def test_invoice_posting_recognises_cost_when_the_receipt_was_not_accrued(
 
 
 async def test_invoice_posting_clears_grir_when_the_receipt_was_accrued():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["10", "200"])
@@ -286,7 +286,7 @@ async def test_invoice_posting_clears_grir_when_the_receipt_was_accrued():
 
 
 async def test_a_price_variance_posts_to_variance_and_keeps_the_invoice_balanced():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["10", "200"])
@@ -306,7 +306,7 @@ async def test_a_price_variance_posts_to_variance_and_keeps_the_invoice_balanced
 
 
 async def test_a_favourable_variance_is_a_credit():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["10", "200"])
@@ -322,7 +322,7 @@ async def test_a_favourable_variance_is_a_credit():
 
 
 async def test_posting_requires_an_accepted_audit_package():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["10", "200"])
@@ -335,7 +335,7 @@ async def test_posting_requires_an_accepted_audit_package():
 
 
 async def test_an_unapproved_invoice_cannot_be_posted():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["10", "200"])
@@ -356,7 +356,7 @@ async def test_an_unapproved_invoice_cannot_be_posted():
 
 
 async def test_the_same_invoice_cannot_be_posted_twice():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["10", "200"])
@@ -372,7 +372,7 @@ async def test_the_same_invoice_cannot_be_posted_twice():
 
 # ------------------------------------------------------------------ posting & reversal
 async def test_posting_writes_lines_and_a_balanced_trial_balance():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["10", "200"])
@@ -390,7 +390,7 @@ async def test_posting_writes_lines_and_a_balanced_trial_balance():
 
 
 async def test_posting_twice_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         entry = await accounting.create_entry(
             session, tenant, memo="Bank vs equity", memo_ar="",
@@ -405,7 +405,7 @@ async def test_posting_twice_is_refused():
 
 
 async def test_a_manual_entry_needs_a_second_person_to_post():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         entry = await accounting.create_entry(
             session, tenant, memo="Correction", memo_ar="تصحيح",
@@ -422,7 +422,7 @@ async def test_a_manual_entry_needs_a_second_person_to_post():
 
 
 async def test_reversal_mirrors_the_entry_and_marks_the_original():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["10", "200"])
@@ -451,7 +451,7 @@ async def test_reversal_mirrors_the_entry_and_marks_the_original():
 
 
 async def test_reversal_needs_a_reason_and_a_posted_entry():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         entry = await accounting.create_entry(
             session, tenant, memo="Draft", memo_ar="",
@@ -470,7 +470,7 @@ async def test_reversal_needs_a_reason_and_a_posted_entry():
 
 # ------------------------------------------------------------------ payment & analytics
 async def test_payment_posting_settles_the_payable_against_the_bank():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["10", "200"])
@@ -494,7 +494,7 @@ async def test_payment_posting_settles_the_payable_against_the_bank():
 
 
 async def test_cost_report_groups_posted_cost_by_centre_and_item():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         center = await accounting.ensure_cost_center(session, tenant, code="CC-PLANT-1",
                                                      name="Sadat plant", name_ar="مصنع السادات")
@@ -517,7 +517,7 @@ async def test_cost_report_groups_posted_cost_by_centre_and_item():
 
 
 async def test_supplier_account_shows_the_payable_from_posted_entries():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _confirmed_receipt(session, tenant, po, ["10", "200"])
@@ -534,7 +534,7 @@ async def test_supplier_account_shows_the_payable_from_posted_entries():
 
 
 async def test_an_inactive_cost_centre_is_visible_but_not_offered():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         center = await accounting.create_cost_center(session, tenant, code="CC-TEMP", name="Temporary")
         await accounting.update_cost_center(session, center, is_active=False)
