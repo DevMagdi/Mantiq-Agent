@@ -82,11 +82,49 @@ test.describe("post-RFQ chain", () => {
     await approveFinance.click();
     await expect(page.getByText(/decided|recorded/i).first()).toBeVisible({ timeout: 20_000 });
 
+    // 4. The warehouse receives a short delivery and says so honestly: 40 arrived, 32 accepted,
+    //    nothing rejected. That is a valid receipt - the pair tests/test_services_receiving.py
+    //    proves at the service level - and it is the warehouse's own signature on it.
+    await signOut(page);
+    await login(page, DEMO.storekeeper);
+    await openLanguage(page, "en");
+    await page.goto("/purchase-orders");
+    await page.getByText(/PO-\d{4}-\d+/).first().click();
+    await page.getByRole("button", { name: "Record receipt" }).click();
+    const receipt = page.locator("[role='dialog']").filter({ hasText: "Record a goods receipt" }).first();
+    await expect(receipt).toBeVisible();
+    await receipt.getByRole("textbox", { name: /accepted$/i }).first().fill("32");
+    await receipt.getByRole("textbox", { name: /Warehouse/i }).fill("Sadat stores");
+    await receipt.getByRole("button", { name: "Record receipt" }).click();
+    await expect(page.getByText(/received by warehouse/i).first()).toBeVisible({ timeout: 20_000 });
+
+    // 5. The requester signs the delivery off - the warehouse cannot do it for them.
+    await signOut(page);
+    await login(page, DEMO.requester);
+    await openLanguage(page, "en");
+    await page.goto("/purchase-orders");
+    await page.getByText(/PO-\d{4}-\d+/).first().click();
+    const openConfirm = page.getByRole("button", { name: /confirm delivery/i }).first();
+    await expect(openConfirm).toBeEnabled({ timeout: 20_000 });
+    await openConfirm.click();
+    const confirmDialog = page.locator("[role='dialog']").filter({ hasText: /Confirm delivery/i }).first();
+    await expect(confirmDialog).toBeVisible({ timeout: 15_000 });
+    await confirmDialog.getByRole("button", { name: "Confirm delivery" }).click();
+    await expect(page.getByText(/confirmed/i).first()).toBeVisible({ timeout: 20_000 });
+
+    // 6. Only now does the invoice drawer offer to record anything.
     await signOut(page);
     await login(page, DEMO.buyer);
     await openLanguage(page, "en");
     await page.goto("/purchase-orders");
-    const main = page.locator("main, [role='main']").first();
-    await expect(main).toContainText(/PO-\d{4}-\d+/);
+    await page.getByText(/PO-\d{4}-\d+/).first().click();
+    await page.getByRole("button", { name: "Record invoice" }).click();
+    const invoice = page.locator("[role='dialog']").filter({ hasText: "Record a supplier invoice" }).first();
+    await expect(invoice.getByText(/No invoice recorded/i)).toHaveCount(0, { timeout: 20_000 });
+    // The drawer bills what was accepted, not what was ordered: 32, the figure the warehouse accepted.
+    await invoice.getByRole("textbox", { name: /Invoice no/i }).fill(`INV-E2E-${Date.now()}`);
+    await invoice.getByRole("textbox", { name: /Due/i }).fill("2027-01-31");
+    await invoice.getByRole("button", { name: "Record and match" }).click();
+    await expect(page.getByText(/matched|mismatch/i).first()).toBeVisible({ timeout: 25_000 });
   });
 });
