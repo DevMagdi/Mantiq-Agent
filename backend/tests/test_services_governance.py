@@ -60,7 +60,7 @@ async def test_chain_requires_each_role_in_order(client, manager, buyer, finance
     matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
 
     requested = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"], json={
-        "offer_ids": [matrix["columns"][0]["offer_id"]], "amount": "6000000",
+        "offer_ids": [matrix["columns"][0]["offer_id"]],
     })
     assert requested.status_code in {200, 201}, requested.text
 
@@ -117,7 +117,7 @@ async def test_rejection_blocks_award_and_records_reason(client, manager, buyer,
                       json={"supplier_id": rfq_detail["suppliers"][0]["supplier_id"], "unit_price": "23000"})
     matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
     await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"], json={
-        "offer_ids": [matrix["columns"][0]["offer_id"]], "amount": "115000",
+        "offer_ids": [matrix["columns"][0]["offer_id"]],
     })
     pending = [row for row in (await client.get("/api/v1/approvals", headers=manager["headers"])).json()["items"]
                if row["rfq_id"] == rfq_id and row["status"] == "pending"]
@@ -151,7 +151,7 @@ async def test_request_revision_then_resubmission(client, manager, buyer, reques
                       json={"supplier_id": rfq_detail["suppliers"][0]["supplier_id"], "unit_price": "430"})
     matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
     await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"], json={
-        "offer_ids": [matrix["columns"][0]["offer_id"]], "amount": "1290",
+        "offer_ids": [matrix["columns"][0]["offer_id"]],
     })
     pending = [row for row in (await client.get("/api/v1/approvals", headers=manager["headers"])).json()["items"]
                if row["rfq_id"] == rfq_id and row["status"] == "pending"]

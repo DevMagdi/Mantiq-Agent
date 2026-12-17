@@ -163,7 +163,7 @@ async def test_full_rfq_workspace_walkthrough(client, requester, buyer, manager,
 
     # --- approval chain, decisions, purchase order
     requested = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
-                                  json={"offer_ids": [column["offer_id"]], "amount": column["tco_total"]})
+                                  json={"offer_ids": [column["offer_id"]]})
     assert requested.status_code == 200, requested.text
     steps = requested.json()["approvals"]
     assert len(steps) >= 2

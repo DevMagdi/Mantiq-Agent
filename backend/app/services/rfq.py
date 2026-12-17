@@ -260,7 +260,11 @@ async def send_reminders(session: AsyncSession, tenant: Tenant, *, now: datetime
                          rfq_id: str | None = None) -> dict:
     """Reminder cadence for non-responding suppliers; auto-close at the deadline (FR-RFQ-4).
 
+<<<<<<< HEAD
     ``rfq_id`` narrows the sweep to one RFQ, which is the path the API route uses. That path never closes
+=======
+    ``rfq_id`` narrows the sweep to one RFQ. That is the path the API route uses, and it never closes
+>>>>>>> parent of e106a08 (Revert "approvals: the amount that authorises a spend is the amount the award records")
     anything: expiry belongs to the scheduled tenant sweep, not to a reminder someone asked for on one
     request.
     """

@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PageHeading } from "@/components/Shell";
 import {
-  Badge, Card, CardHeader, Drawer, EmptyState, ErrorState, InlineError, LoadingBlock, Spinner, TabList,
+  Badge, Card, CardHeader, ConfirmDialog, Drawer, EmptyState, ErrorState, InlineError, LoadingBlock, Spinner, TabList,
   TabPanel, Tabs, cn, useToast,
 } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
@@ -95,6 +95,7 @@ function UsersPanel({ lang }: { lang: AppLang }) {
   const queryClient = useQueryClient();
   const [inviting, setInviting] = useState(false);
   const [editing, setEditing] = useState<AdminUser | null>(null);
+  const [deactivating, setDeactivating] = useState<AdminUser | null>(null);
 
   const users = useQuery({
     queryKey: ["admin-users"],
@@ -181,7 +182,12 @@ function UsersPanel({ lang }: { lang: AppLang }) {
                         type="button"
                         className="btn-ghost h-7 px-2 text-2xs"
                         disabled={toggle.isPending}
-                        onClick={() => toggle.mutate(user)}
+                        onClick={() => {
+                          // Locking someone out is reversible, but only by an admin who notices.
+                          // Reactivating goes straight through; deactivating is confirmed.
+                          if (user.is_active) setDeactivating(user);
+                          else toggle.mutate(user);
+                        }}
                       >
                         {user.is_active ? t("admin.users.deactivate") : t("admin.users.activate")}
                       </button>
@@ -193,6 +199,25 @@ function UsersPanel({ lang }: { lang: AppLang }) {
           </table>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deactivating)}
+        onClose={() => setDeactivating(null)}
+        onConfirm={() => {
+          const target = deactivating;
+          setDeactivating(null);
+          if (target) toggle.mutate(target);
+        }}
+        title={t("admin.users.deactivateConfirmTitle")}
+        body={t("admin.users.deactivateConfirmBody")}
+        confirmLabel={t("admin.users.deactivate")}
+        cancelLabel={t("common.cancel")}
+        busy={toggle.isPending}
+      >
+        <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 text-sm text-ink">
+          {deactivating ? `${deactivating.full_name} · ${deactivating.email}` : ""}
+        </p>
+      </ConfirmDialog>
 
       <UserDrawer
         open={inviting || Boolean(editing)}

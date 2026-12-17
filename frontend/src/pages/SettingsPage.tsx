@@ -419,13 +419,14 @@ function Billing({ lang }: { lang: AppLang }) {
     enabled: can(PERM.adminBilling),
   });
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
   const generate = async () => {
     setBusy(true);
     try {
       await api.post("/api/v1/billing/invoices");
       await queryClient.invalidateQueries({ queryKey: ["invoices"] });
-      toast.push(t("common.save"), "ok");
+      toast.push(t("settings.invoiceIssued"), "ok");
     } catch (error) {
       toast.push(errorMessage(error), "danger");
     } finally {
@@ -472,12 +473,33 @@ function Billing({ lang }: { lang: AppLang }) {
         </div>
         <div className="flex items-center justify-between border-t border-line px-4 py-3 text-2xs text-ink-subtle">
           <span>{`${t("settings.billing")}: ${date(usage.data?.subscription?.period_end, lang)} · ${num(usage.data?.subscription?.seats ?? 0, lang)} ${t("users.title")}`}</span>
-          <button type="button" className="btn-secondary" onClick={() => void generate()} disabled={busy}>
+          <button type="button" className="btn-secondary" onClick={() => setConfirming(true)} disabled={busy}>
             {busy ? <Spinner /> : null}
             {t("settings.invoices")}
           </button>
         </div>
       </Card>
+
+      {/* Issuing an invoice is a document the tenant will be asked to pay: it cannot be withdrawn
+          from this screen, so it is confirmed before it goes out. */}
+      <ConfirmDialog
+        open={confirming}
+        onClose={() => setConfirming(false)}
+        onConfirm={() => {
+          setConfirming(false);
+          void generate();
+        }}
+        title={t("settings.invoiceConfirmTitle")}
+        body={t("settings.invoiceConfirmBody")}
+        confirmLabel={t("settings.invoices")}
+        cancelLabel={t("common.cancel")}
+        tone="primary"
+        busy={busy}
+      >
+        <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 text-sm text-ink">
+          {`${usage.data?.plan ?? ""} · ${money(usage.data?.plan_price, "EGP", lang)}`}
+        </p>
+      </ConfirmDialog>
 
       <Card>
         <CardHeader title={t("settings.invoices")} subtitle={`${invoices.data?.items.length ?? 0}`} />

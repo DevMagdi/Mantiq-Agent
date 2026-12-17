@@ -252,7 +252,7 @@ async def test_the_cycle_runs_on_whatsapp_email_and_voice_up_to_posted_accounts(
     requested = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval",
                                   headers=manager["headers"],
                                   json={"offer_ids": [best["offer_id"]],
-                                        "amount": best["tco_total"]})
+                                        })
     assert requested.status_code in {200, 201}, requested.text
     assert await _approve_chain(client, rfq_id, personas) >= 2
 
@@ -483,7 +483,7 @@ async def test_an_unverified_offer_blocks_the_comparison_and_a_mismatch_blocks_t
     matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
     column = next(col for col in matrix["columns"] if col["offer_id"] == offer_id)
     await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
-                      json={"offer_ids": [offer_id], "amount": column["tco_total"]})
+                      json={"offer_ids": [offer_id]})
     await _approve_chain(client, rfq_id, {"procurement_manager": manager,
                                           "finance_approver": finance, "auditor": auditor,
                                           "admin": admin})

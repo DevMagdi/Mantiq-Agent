@@ -152,6 +152,22 @@ describe("purchase order detail", () => {
     expect(apiMock.post.mock.calls[0]?.[0]).toBe("/api/v1/purchase-orders/po1/close");
   });
 
+  it("records the carrier it was given when marking an order in transit", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "تسجيل الشحن" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("تسجيل الأمر كمجاري الشحن؟")).toBeTruthy();
+    expect(apiMock.post).not.toHaveBeenCalled();
+
+    fireEvent.change(within(dialog).getByLabelText("الناقل"), { target: { value: "Suez Logistics" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "تسجيل الشحن" }));
+
+    await waitFor(() => expect(apiMock.post).toHaveBeenCalledTimes(1));
+    // The old code always sent carrier="", so the shipment record never said who moved the goods.
+    expect(apiMock.post.mock.calls[0]?.[0]).toBe("/api/v1/purchase-orders/po1/ship?carrier=Suez%20Logistics");
+  });
+
   it("refuses a receipt the receiving service would refuse, and only that", async () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "تسجيل استلام" }));

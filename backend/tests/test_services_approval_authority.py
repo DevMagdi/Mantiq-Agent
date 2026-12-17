@@ -86,6 +86,20 @@ async def _set_limit(session, tenant, role_code: str, amount: str) -> None:
     await session.flush()
 
 
+async def _request(session, tenant, rfq, offer, amount: Decimal):
+    """Ask for approval of `offer` priced at `amount`.
+
+    The award amount is derived from the offer's ``total_base``, so a fixture that probes a limit at
+    5,000,000 prices the offer at 5,000,000: the number the approval authorises is the number the award
+    records, and a test that passed a different one was testing the old bug.
+    """
+    offer.total_base = amount
+    offer.subtotal = amount
+    await session.flush()
+    return await approval_service.request_approval(session, tenant, rfq, offer_ids=[offer.id],
+                                                   amount=amount)
+
+
 async def _order_count(session, rfq_id: str) -> int:
     return int((await session.execute(
         select(func.count()).select_from(PurchaseOrder).where(PurchaseOrder.rfq_id == rfq_id)
@@ -101,8 +115,7 @@ async def test_an_award_above_the_committing_approvers_limit_is_refused():
         finance = await _user(session, "finance@nile.example.com")
 
         before = await _order_count(session, rfq.id)
-        rows = await approval_service.request_approval(
-            session, tenant, rfq, offer_ids=[offer.id], amount=Decimal("5000000"))
+        rows = await _request(session, tenant, rfq, offer, Decimal("5000000"))
 
         result = await approval_service.decide(session, tenant, rows[0], decision="approve",
                                                comment="Looks fine to me", user=finance)
@@ -130,8 +143,7 @@ async def test_an_approver_with_no_configured_limit_is_refused():
         await _set_limit(session, tenant, "procurement_manager", "5000000")
         finance = await _user(session, "finance@nile.example.com")
 
-        rows = await approval_service.request_approval(
-            session, tenant, rfq, offer_ids=[offer.id], amount=Decimal("1000"))
+        rows = await _request(session, tenant, rfq, offer, Decimal("1000"))
         before = await _order_count(session, rfq.id)
         result = await approval_service.decide(session, tenant, rows[0], decision="approve",
                                                comment="ok", user=finance)
@@ -151,8 +163,7 @@ async def test_the_buyer_cannot_approve_the_award_they_buy():
         await _one_step_chain(session, tenant, "procurement_manager")
         await _set_limit(session, tenant, "procurement_manager", "25000000")
 
-        rows = await approval_service.request_approval(
-            session, tenant, rfq, offer_ids=[offer.id], amount=Decimal("100000"))
+        rows = await _request(session, tenant, rfq, offer, Decimal("100000"))
         before = await _order_count(session, rfq.id)
         result = await approval_service.decide(session, tenant, rows[0], decision="approve",
                                                comment="my own request", user=manager)
@@ -181,8 +192,7 @@ async def test_the_requester_cannot_approve_their_own_requisition():
         await _one_step_chain(session, tenant, "procurement_manager")
         await _set_limit(session, tenant, "procurement_manager", "25000000")
 
-        rows = await approval_service.request_approval(
-            session, tenant, rfq, offer_ids=[offer.id], amount=Decimal("100000"))
+        rows = await _request(session, tenant, rfq, offer, Decimal("100000"))
         result = await approval_service.decide(session, tenant, rows[0], decision="approve",
                                                comment="approved by me", user=requester)
         assert result["ok"] is False
@@ -200,8 +210,7 @@ async def test_a_delegate_can_decide_and_everyone_else_still_cannot():
         finance = await _user(session, "finance@nile.example.com")
         controller = await _user(session, "controller@nile.example.com")
 
-        rows = await approval_service.request_approval(
-            session, tenant, rfq, offer_ids=[offer.id], amount=Decimal("100000"))
+        rows = await _request(session, tenant, rfq, offer, Decimal("100000"))
 
         # Before delegation, the finance approver does not own this step.
         refused = await approval_service.decide(session, tenant, rows[0], decision="approve",
@@ -223,8 +232,7 @@ async def test_a_delegate_can_decide_and_everyone_else_still_cannot():
         assert await _order_count(session, rfq.id) == before + 1
 
         # A user who was neither the role holder nor the delegate still cannot decide a fresh step.
-        other = await approval_service.request_approval(
-            session, tenant, rfq, offer_ids=[offer.id], amount=Decimal("100000"))
+        other = await _request(session, tenant, rfq, offer, Decimal("100000"))
         if other:
             blocked = await approval_service.decide(session, tenant, other[0], decision="approve",
                                                     comment="", user=controller)
@@ -244,8 +252,7 @@ async def test_admin_does_not_bypass_the_step_role():
         await _one_step_chain(session, tenant, "finance_approver")
         await _set_limit(session, tenant, "admin", "50000000")
 
-        rows = await approval_service.request_approval(
-            session, tenant, rfq, offer_ids=[offer.id], amount=Decimal("100000"))
+        rows = await _request(session, tenant, rfq, offer, Decimal("100000"))
         result = await approval_service.decide(session, tenant, rows[0], decision="approve",
                                                comment="admin override", user=admin)
         assert result["ok"] is False
@@ -285,8 +292,7 @@ async def test_every_refusal_is_written_to_the_audit_trail():
         await _set_limit(session, tenant, "finance_approver", "1000")
         finance = await _user(session, "finance@nile.example.com")
 
-        rows = await approval_service.request_approval(
-            session, tenant, rfq, offer_ids=[offer.id], amount=Decimal("5000000"))
+        rows = await _request(session, tenant, rfq, offer, Decimal("5000000"))
         await approval_service.decide(session, tenant, rows[0], decision="approve", comment="",
                                       user=finance)
 

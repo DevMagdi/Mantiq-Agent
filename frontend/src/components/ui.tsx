@@ -158,7 +158,7 @@ export function StatusChip({ status, label }: { status: string; label?: string }
   const tone = STATUS_TONE[status] ?? "neutral";
   return (
     <span className={cn("chip", TONE_CLASS[tone])}>
-      {label ?? t(`statuses.${status}`, { defaultValue: status.replaceAll("_", " ") })}
+      {(label && label.trim()) || t(`statuses.${status}`, { defaultValue: status.replaceAll("_", " ") })}
     </span>
   );
 }

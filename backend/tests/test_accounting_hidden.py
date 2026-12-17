@@ -187,7 +187,7 @@ async def test_the_whole_cycle_works_and_writes_no_accounting_rows(hidden_app):
     # 3. approval chain (no accounting permission in the loop)
     requested = await hidden_app.post(f"/api/v1/rfqs/{rfq_id}/request-approval",
                                       headers=manager["headers"],
-                                      json={"offer_ids": [best["offer_id"]], "amount": best["tco_total"]})
+                                      json={"offer_ids": [best["offer_id"]]})
     assert requested.status_code in {200, 201}, requested.text
     persona_by_role = {"procurement_manager": manager, "finance_approver": finance, "auditor": auditor,
                        "admin": admin}

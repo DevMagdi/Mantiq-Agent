@@ -204,6 +204,40 @@ describe("API key panel", () => {
   });
 });
 
+describe("billing panel", () => {
+  beforeEach(() => {
+    apiMock.get.mockReset();
+    apiMock.post.mockReset();
+    state.permissions = ["admin:billing"];
+  });
+
+  it("asks before issuing an invoice, and says so plainly afterwards", async () => {
+    apiMock.get.mockImplementation((path: string) => {
+      if (String(path).startsWith("/api/v1/billing/usage")) {
+        return Promise.resolve({ plan: "growth", plan_price: "2500", limits: {}, usage: {}, subscription: null });
+      }
+      if (String(path).startsWith("/api/v1/billing/invoices")) {
+        return Promise.resolve({ items: [], total: 0, page: 1, page_size: 50 });
+      }
+      return Promise.resolve({ items: [] });
+    });
+    apiMock.post.mockResolvedValue({ ok: true });
+
+    renderPage(<SettingsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "الفواتير" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("إصدار هذه الفاتورة؟")).toBeTruthy();
+    expect(apiMock.post).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "الفواتير" }));
+
+    await waitFor(() => expect(apiMock.post).toHaveBeenCalledWith("/api/v1/billing/invoices"));
+    // Not "Save": the screen issued a document, and the toast should say which one.
+    expect(await screen.findByText("تم إصدار الفاتورة.")).toBeTruthy();
+  });
+});
+
 describe("language model panel", () => {
   beforeEach(() => {
     apiMock.get.mockReset();
