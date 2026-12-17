@@ -1,4 +1,5 @@
 import { lazy, Suspense, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Shell } from "./components/Shell";
 import { RequirePermission } from "./components/Guard";
@@ -65,6 +66,9 @@ function CapabilityRoute({ permission, children }: { permission: string; childre
 
 function Protected({ children }: { children: ReactNode }) {
   const { status, refreshUser } = useAuth();
+  // Subscribed rather than read from the singleton: this panel is shown while the API is
+  // unreachable, which is exactly when the user might switch language.
+  const { t } = useTranslation();
   const location = useLocation();
   if (status === "loading") {
     return (
@@ -83,7 +87,7 @@ function Protected({ children }: { children: ReactNode }) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-surface px-4">
         <div className="w-full max-w-lg">
-          <ErrorState message={i18n.t("auth.unavailable")} onRetry={() => void refreshUser()} />
+          <ErrorState message={t("auth.unavailable")} onRetry={() => void refreshUser()} />
         </div>
       </div>
     );

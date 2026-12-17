@@ -78,6 +78,8 @@ export default function PurchaseOrderDetailPage() {
   const [approveTarget, setApproveTarget] = useState<SupplierInvoice | null>(null);
   const [payTarget, setPayTarget] = useState<SupplierInvoice | null>(null);
   const [closeOpen, setCloseOpen] = useState(false);
+  const [shipOpen, setShipOpen] = useState(false);
+  const [carrier, setCarrier] = useState("");
 
   const query = useQuery({
     queryKey: ["purchase-order", id],
@@ -107,8 +109,12 @@ export default function PurchaseOrderDetailPage() {
   const download = (path: string, filename: string) => downloadOrReport(path, filename, toast.push);
 
   const ship = useMutation({
-    mutationFn: () => api.post(`/api/v1/purchase-orders/${id}/ship?carrier=${encodeURIComponent("")}`),
+    // The carrier used to be sent as an empty string on every shipment, so the record of who moved
+    // the goods was always blank. It is asked for now, and stays optional because a collection can
+    // be arranged after dispatch.
+    mutationFn: () => api.post(`/api/v1/purchase-orders/${id}/ship?carrier=${encodeURIComponent(carrier.trim())}`),
     onSuccess: async () => {
+      setCarrier("");
       toast.push(t("purchaseOrders.toast.shipped"), "ok");
       await invalidate();
     },
@@ -155,7 +161,7 @@ export default function PurchaseOrderDetailPage() {
           <div className="flex flex-wrap items-center gap-2">
             <StatusChip status={po.status} label={lang === "ar" ? po.status_label_ar : po.status_label} />
             {can(PERM.poUpdate) && po.status === "issued" ? (
-              <button type="button" className="btn-secondary btn-sm" onClick={() => ship.mutate()} disabled={ship.isPending}>
+              <button type="button" className="btn-secondary btn-sm" onClick={() => setShipOpen(true)} disabled={ship.isPending}>
                 {ship.isPending ? <Spinner /> : <Ship className="size-3.5" aria-hidden />}
                 {t("purchaseOrders.actions.ship")}
               </button>
@@ -408,6 +414,26 @@ export default function PurchaseOrderDetailPage() {
           </Card>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={shipOpen}
+        onClose={() => setShipOpen(false)}
+        onConfirm={() => {
+          setShipOpen(false);
+          ship.mutate();
+        }}
+        title={t("purchaseOrders.shipConfirmTitle")}
+        body={t("purchaseOrders.shipConfirmBody")}
+        confirmLabel={t("purchaseOrders.actions.ship")}
+        cancelLabel={t("common.cancel")}
+        tone="primary"
+        busy={ship.isPending}
+      >
+        <label className="block">
+          <span className="label">{t("purchaseOrders.receipts.carrier")}</span>
+          <input className="input" value={carrier} onChange={(event) => setCarrier(event.target.value)} />
+        </label>
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={closeOpen}
