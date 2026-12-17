@@ -252,6 +252,9 @@ jobs:
           alembic upgrade head
           python -m app.cli bootstrap --demo
           python -m app.cli seed-demo
+          # A second tenant for the cross-tenant proof. Its users' addresses come from its slug.
+          python -m app.cli create-tenant "E2E Two" e2e-two
+          python -m app.cli seed-demo --slug e2e-two
 
       # Fails loudly rather than falling back to the owner: a stack that cannot run as the
       # application role is a deployment bug, and running the suite as a superuser would hide it.
@@ -292,7 +295,7 @@ jobs:
         working-directory: frontend
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: e2e-results.json
-        run: npm run e2e:local -- e2e/journey.spec.ts e2e/sourcing.spec.ts --reporter=line,json
+        run: npm run e2e:local -- e2e/journey.spec.ts e2e/sourcing.spec.ts e2e/cross-tenant.spec.ts --reporter=line,json
 
       # A skipped spec is a leg that did not run, and a green job that quietly skipped the leg just
       # added is the failure this job exists to catch. `test.fixme` left in after a fix is the usual

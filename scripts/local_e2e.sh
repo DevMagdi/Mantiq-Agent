@@ -22,6 +22,9 @@ rm -f "$DB"
 .venv/bin/alembic upgrade head >/tmp/h-migrate.log 2>&1 || { echo "MIGRATE FAILED"; tail -5 /tmp/h-migrate.log; exit 1; }
 .venv/bin/python -m app.cli bootstrap --demo >/tmp/h-bootstrap.log 2>&1 || { echo "BOOTSTRAP FAILED"; tail -5 /tmp/h-bootstrap.log; exit 1; }
 .venv/bin/python -m app.cli seed-demo >/tmp/h-seed.log 2>&1 || { echo "SEED FAILED"; tail -5 /tmp/h-seed.log; exit 1; }
+# A second tenant, so the cross-tenant spec has somebody to be.
+.venv/bin/python -m app.cli create-tenant "E2E Two" e2e-two >/tmp/h-tenant.log 2>&1 || true
+.venv/bin/python -m app.cli seed-demo --slug e2e-two >>/tmp/h-tenant.log 2>&1 || true
 
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning >/tmp/h-api.log 2>&1 &
 API=$!
