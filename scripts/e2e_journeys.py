@@ -286,14 +286,46 @@ def prepare_database(database_url: str, env: dict[str, str]) -> None:
 
 
 
+def assert_staging_refuses_public_demo_password(base_env: dict[str, str]) -> None:
+    """Prove a staging process refuses the published demo login before serving traffic."""
+    env = dict(base_env)
+    env.update({
+        "APP_ENV": "staging",
+        "BOOTSTRAP_DEMO_PASSWORD": "Demo!Pilot2026",
+        "ALLOW_FAKE_PROVIDERS": "true",
+        "SEARCH_PROVIDER": "serpapi",
+        "SEARCH_API_KEY": "startup-guard-not-used",
+    })
+    port = free_port()
+    result = subprocess.run(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+         "--port", str(port)],
+        cwd=BACKEND, env=env, capture_output=True, text=True, timeout=30,
+    )
+    output = result.stdout + result.stderr
+    expected = "BOOTSTRAP_DEMO_PASSWORD is still the public demo default"
+    if result.returncode == 0:
+        fail("staging demo-password guard", "the process started with the public demo password")
+    if expected not in output:
+        fail("staging demo-password guard",
+             f"process exited {result.returncode} for the wrong reason: {output[-2000:]}")
+    say("staging demo-password guard", "startup refused the public demo password")
+
+
 def replica_env(base_env: dict[str, str], vendor_url: str, redis_url: str | None,
                 public_url: str) -> dict[str, str]:
     env = dict(base_env)
     env.update({
-        "APP_ENV": "staging",
-        # A staging box is strict by default; this run deliberately keeps the *optional* providers
-        # on their fakes (search, OCR, ERP) while the ones under test are real.
-        "ALLOW_FAKE_PROVIDERS": "true",
+        "APP_ENV": "dev",
+        # The journeys test integrations, not public search or OCR/STT. These replicas run in dev
+        # so their local synthetic providers are allowed with explicit per-provider opt-ins. The
+        # separate staging process above verifies that the public demo password still blocks boot.
+        "ALLOW_FAKE_SEARCH": "true",
+        "ALLOW_FAKE_OCR": "true",
+        "ALLOW_FAKE_STT": "true",
+        "SEARCH_PROVIDER": "fake",
+        "OCR_PROVIDER": "fake",
+        "STT_PROVIDER": "fake",
         # The platform itself is left on the fakes: everything real in this run has to come from the
         # Integrations screen, which is exactly what the journeys below then verify.
         "WHATSAPP_PROVIDER": "fake",
@@ -636,6 +668,7 @@ async def run(args: argparse.Namespace) -> None:
     if base_env["ALLOW_SQLITE_FALLBACK"] == "true":
         base_env["TENANT_RLS_ENABLED"] = "false"
 
+    assert_staging_refuses_public_demo_password(base_env)
     prepare_database(database_url, base_env)
 
     vendor = Vendor()
