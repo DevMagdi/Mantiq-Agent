@@ -208,6 +208,12 @@ class Supplier(Base, UUIDMixin, AuditMixin, TenantMixin):
     # always returned None and Arabic purchase orders printed the English city.
     city_ar: Mapped[str | None] = mapped_column(String(120))
     address: Mapped[str] = mapped_column(String(255), default="")
+    # The ETA's receiver address takes the governorate, street, building number and city as separate
+    # fields; a single free-text line cannot fill it. 0042 adds these beside `city` (regionCity) and
+    # `address` (street).
+    governate: Mapped[str] = mapped_column(String(120), default="")
+    building_number: Mapped[str] = mapped_column(String(40), default="")
+    postal_code: Mapped[str] = mapped_column(String(20), default="")
     website: Mapped[str] = mapped_column(String(255), default="")
     domain: Mapped[str | None] = mapped_column(String(160), index=True)
     #: The tax registration number. In Egypt this is nine digits and is the same number as the VAT
@@ -1446,6 +1452,88 @@ class IntegrationConfig(Base, UUIDMixin, TimestampMixin):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     last_error: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
     last_tested_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class TenantEtaProfile(Base, UUIDMixin, TimestampMixin):
+    """The taxpayer facts an ETA submission needs, entered by the tenant's administrator.
+
+    These are not guesses and not platform constants: the registration number, the activity code and
+    the branch id belong to the taxpayer, and the ETA validates them against its own registers. The
+    columns are separate (not one address line) because the ETA's address structure takes country,
+    governate, regionCity, street and buildingNumber as distinct fields.
+
+    Secrets (the ERP system's client secret, the eSeal certificate and its private key, and the key's
+    password if it has one) live encrypted in ``secrets_enc`` with the tenant's data key, exactly as
+    the integration store does; nothing secret is ever returned by the API.
+    """
+
+    __tablename__ = "tenant_eta_profile"
+    __table_args__ = (UniqueConstraint("tenant_id", name="uq_tenant_eta_profile"),)
+
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    #: preprod | prod — the two environments the ETA publishes.
+    environment: Mapped[str] = mapped_column(String(16), default="preprod")
+    taxpayer_registration_number: Mapped[str] = mapped_column(String(20), default="")
+    taxpayer_name: Mapped[str] = mapped_column(String(240), default="")
+    #: A code from the ETA's published activity table (`app/services/eta/activity_codes.py`).
+    activity_code: Mapped[str] = mapped_column(String(10), default="")
+    branch_id: Mapped[str] = mapped_column(String(20), default="")
+    country: Mapped[str] = mapped_column(String(2), default="EG")
+    governate: Mapped[str] = mapped_column(String(120), default="")
+    region_city: Mapped[str] = mapped_column(String(120), default="")
+    street: Mapped[str] = mapped_column(String(255), default="")
+    building_number: Mapped[str] = mapped_column(String(40), default="")
+    postal_code: Mapped[str] = mapped_column(String(20), default="")
+    floor: Mapped[str] = mapped_column(String(20), default="")
+    room: Mapped[str] = mapped_column(String(20), default="")
+    landmark: Mapped[str] = mapped_column(String(255), default="")
+    additional_information: Mapped[str] = mapped_column(String(255), default="")
+    #: The Client ID the ETA issues to this ERP system when it is registered on the taxpayer profile.
+    client_id: Mapped[str] = mapped_column(String(160), default="")
+    #: JSON: client_secret, seal_certificate_pem, seal_private_key_pem, seal_key_password.
+    secrets_enc: Mapped[str] = mapped_column(Text, default="")
+    key_id: Mapped[str] = mapped_column(String(40), default="")
+    #: Only for an intermediary (a service provider submitting on the taxpayer's behalf).
+    on_behalf_of: Mapped[str] = mapped_column(String(20), default="")
+    #: When the credentials last produced a token from the ETA identity service, and what went wrong
+    #: if they did not. A save never claims the credentials work.
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+
+
+class EtaSubmission(Base, UUIDMixin, TimestampMixin):
+    """One prepared or filed ETA document for one supplier invoice, and what the ETA said about it.
+
+    ``payload`` is the exact text that was signed and sent, kept as text rather than JSON: PostgreSQL's
+    JSONB reorders object keys, and the ETA's signature is over the canonical order of those keys, so
+    a round trip through JSONB would invalidate a stored signature.
+    """
+
+    __tablename__ = "eta_submission"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "invoice_id", name="uq_eta_submission_invoice"),
+    )
+
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    invoice_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    environment: Mapped[str] = mapped_column(String(16), default="preprod")
+    #: supplier | tenant — who the document says issued it. Recorded, because it decides who may sign.
+    issuer_role: Mapped[str] = mapped_column(String(16), default="supplier")
+    internal_id: Mapped[str] = mapped_column(String(60), default="")
+    #: draft | invalid | ready | submitted | valid | invalid_document | rejected | cancelled | error
+    status: Mapped[str] = mapped_column(String(24), default="draft")
+    payload: Mapped[str] = mapped_column(Text, default="")
+    payload_sha256: Mapped[str] = mapped_column(String(64), default="")
+    signature: Mapped[str] = mapped_column(Text, default="")
+    validation: Mapped[dict] = mapped_column(JSONVariant, default=dict)
+    submission_uuid: Mapped[str] = mapped_column(String(40), default="")
+    document_uuid: Mapped[str] = mapped_column(String(40), default="")
+    long_id: Mapped[str] = mapped_column(String(60), default="")
+    eta_status: Mapped[str] = mapped_column(String(24), default="")
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    submitted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_by: Mapped[str | None] = mapped_column(String(36))
 
 
 class IdempotencyKey(Base, UUIDMixin, TimestampMixin):

@@ -890,5 +890,25 @@ mode rather than a preference.
     writes each RFQ's timeline once, in order (`services/seed.py:_backdate_rfq`), and
     `tests/test_seed_open_rfq_offers.py` asserts every direction, including that the tests fail on the
     seed they were written against.
+161. **The ETA wire format follows the Postman collection, and the taxpayer facts are a per-tenant
+    profile rather than a constant.** The ETA publishes two descriptions of the same API and they
+    disagree: the prose Invoice v1.0 page writes `i`, `internalId`, `branchId` and a signature `type`,
+    while the R3.0 Postman collection and the ETA's sample document write `I`, `internalID`, `branchID`
+    and `signatureType`, and put submission on `/api/v1/documentsubmissions`. The collection is the
+    wire, so the collection wins and `services/eta/spec.py` records every disagreement next to the
+    constant; validation reads either spelling so an older client's document is checked rather than
+    rejected on a capital letter. The collection's invoice sample is version 0.9, so the version
+    string and the field set still come from the v1.0 prose page. Separately: the ETA needs a
+    registration number, an activity code from its published table, a branch id and a structured
+    address, and the schema had none of them. They are a per-tenant row (`tenant_eta_profile`,
+    migration 0042) entered by an administrator and validated at save time — the activity code
+    against the 435-code published table, the registration number as digits, the eSeal certificate
+    against the profile's number — because a plausible-looking tax registration number on a filed
+    invoice is worse than a refusal. Secrets (Client Secret, eSeal key material) are envelope-
+    encrypted like the integration store. The supplier gained `governate`, `building_number` and
+    `postal_code` for the receiver side of a tenant-issued document, and a `PATCH /suppliers/{id}`
+    to fill them. The document's issuer is explicit (`issuer_role`), with no default: a purchase
+    invoice is the supplier's document and cannot be filed by the buyer, while a tenant-issued
+    document can be signed and submitted with the profile's seal.
 
 ## Frontend theme

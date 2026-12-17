@@ -157,11 +157,13 @@ async def create_supplier(session: AsyncSession, tenant: Tenant, *, name: str, n
                           vat_id: str | None = None, commercial_registry_no: str | None = None,
                           commercial_registry_office: str | None = None,
                           commercial_registry_office_ar: str | None = None,
+                          governate: str = "", building_number: str = "", postal_code: str = "",
                           notes: str = "", flags: list | None = None,
                           created_by: str | None = None) -> Supplier:
     supplier = Supplier(
         tenant_id=tenant.id, name=name, name_ar=name_ar, legal_name=legal_name, country=country,
         city=city, city_ar=city_ar or None, website=website, address=address,
+        governate=governate, building_number=building_number, postal_code=postal_code,
         domain=normalize_domain(website), categories=categories or [], source_url=source_url,
         status=status, confidence=Decimal(str(confidence)), languages=[language],
         vat_id=vat_id, commercial_registry_no=commercial_registry_no,

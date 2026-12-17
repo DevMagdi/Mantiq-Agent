@@ -51,6 +51,12 @@ class ValidationFailed(AppError):
     code = "validation_failed"
 
 
+class BadGateway(AppError):
+    """An upstream system answered with an error. The upstream's own code travels in `extra`."""
+    status_code = 502
+    code = "bad_gateway"
+
+
 class RateLimited(AppError):
     status_code = 429
     code = "rate_limited"

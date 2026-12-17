@@ -6,6 +6,7 @@ import { PageHeading } from "@/components/Shell";
 import { Badge, Card, CardHeader, ConfirmDialog, EmptyState, ErrorState, LoadingBlock, Progress, Spinner, StatusChip, TabList, TabPanel, Tabs, useToast } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { NoAccess } from "@/components/Guard";
+import { EtaProfilePanel } from "@/components/EtaProfilePanel";
 import { IntegrationsPanel } from "@/components/IntegrationsPanel";
 import { useAuth } from "@/lib/session";
 import { PERM } from "@/lib/permissions";
@@ -41,6 +42,7 @@ export default function SettingsPage() {
   // (and only ever calls) the sections it can actually read.
   const tabs = [
     { value: "integrations", label: t("settings.integrations"), permission: PERM.adminIntegrations },
+    { value: "eta", label: t("eta.tab"), permission: PERM.settingsRead },
     { value: "apiKeys", label: t("settings.apiKeys"), permission: PERM.adminApiKeys },
     { value: "llm", label: t("settings.llm"), permission: PERM.adminLlm },
     { value: "billing", label: t("settings.billing"), permission: PERM.adminBilling },
@@ -63,6 +65,7 @@ export default function SettingsPage() {
         <Tabs value={active} onValueChange={setTab}>
           <TabList items={tabs.map(({ value, label }) => ({ value, label }))} />
           {can(PERM.adminIntegrations) ? <TabPanel value="integrations"><IntegrationsPanel lang={lang} /></TabPanel> : null}
+          {can(PERM.settingsRead) ? <TabPanel value="eta"><EtaProfilePanel /></TabPanel> : null}
           {can(PERM.adminApiKeys) ? <TabPanel value="apiKeys"><ApiKeys lang={lang} /></TabPanel> : null}
           {can(PERM.adminLlm) ? <TabPanel value="llm"><LlmSettings lang={lang} /></TabPanel> : null}
           {can(PERM.adminBilling) ? <TabPanel value="billing"><Billing lang={lang} /></TabPanel> : null}

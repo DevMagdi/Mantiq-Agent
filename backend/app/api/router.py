@@ -15,6 +15,7 @@ from app.api.v1 import (
     budget,
     channels,
     documents,
+    eta,
     identity,
     intake,
     orders,
@@ -38,6 +39,7 @@ def build_api_router(*, accounting_enabled: bool | None = None) -> APIRouter:
     router.include_router(approvals.router)
     router.include_router(rfq_voice.router)
     router.include_router(orders.router)
+    router.include_router(eta.router)
     router.include_router(budget.router)
     router.include_router(documents.router)
     if enabled:

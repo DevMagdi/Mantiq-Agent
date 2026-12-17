@@ -5,7 +5,7 @@ import logging
 from datetime import UTC, date, datetime, time
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.api.deps import Context, require, require_any
@@ -473,8 +473,16 @@ class SupplierIn(BaseModel):
     # enforces what the column enforces.
     name: str = Field(min_length=1, max_length=240)
     name_ar: str = ""
+    legal_name: str = ""
+    #: The supplier's tax registration number. It is the receiver's id on an ETA invoice.
+    vat_id: str = ""
     country: str = "EG"
     city: str = ""
+    address: str = ""
+    #: The ETA's receiver address takes these separately; a single address line cannot fill it.
+    governate: str = ""
+    building_number: str = ""
+    postal_code: str = ""
     website: str = ""
     categories: list[str] = Field(default_factory=list)
     email: str = ""
@@ -489,13 +497,67 @@ async def create_supplier_endpoint(payload: SupplierIn, ctx: Context = Depends(r
                                      country=payload.country, city=payload.city, website=payload.website,
                                      categories=payload.categories, email=payload.email, phone=payload.phone,
                                      language=payload.language, source_url=payload.source_url,
-                                     created_by=ctx.user_id)
+                                     legal_name=payload.legal_name, vat_id=payload.vat_id,
+                                     address=payload.address, governate=payload.governate,
+                                     building_number=payload.building_number,
+                                     postal_code=payload.postal_code, created_by=ctx.user_id)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="supplier.created", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="supplier", entity_id=supplier.id,
                 after={"name": supplier.name}, ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
     brief = await supplier_brief(ctx.session, ctx.tenant, supplier)
     brief.update({"id": supplier.id, "sanctions_status": supplier.sanctions_status, "status": supplier.status})
+    return brief
+
+
+class SupplierUpdateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=240)
+    name_ar: str | None = None
+    legal_name: str | None = None
+    vat_id: str | None = None
+    country: str | None = None
+    city: str | None = None
+    address: str | None = None
+    governate: str | None = None
+    building_number: str | None = None
+    postal_code: str | None = None
+    website: str | None = None
+
+
+@router.patch("/suppliers/{supplier_id}", summary="Edit a supplier's identity and address")
+async def update_supplier_endpoint(supplier_id: str, payload: SupplierUpdateIn,
+                                   ctx: Context = Depends(require("supplier:update"))):
+    """The fields an ETA receiver needs, editable by a human.
+
+    Without this route a supplier's registration number and structured address could only arrive
+    through discovery, and an ETA invoice to that supplier could never pass the receiver checks.
+    """
+    supplier = (await ctx.session.execute(
+        select(Supplier).where(Supplier.id == supplier_id, Supplier.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if not supplier:
+        raise NotFound("Supplier not found.")
+    changes = {key: value for key, value in payload.model_dump(exclude_unset=True).items()
+               if value is not None}
+    for key, value in changes.items():
+        setattr(supplier, key, value.strip() if isinstance(value, str) else value)
+    if "vat_id" in changes and not str(changes["vat_id"]).strip():
+        supplier.vat_id = None
+    if "website" in changes:
+        from app.services.suppliers import normalize_domain
+
+        supplier.domain = normalize_domain(supplier.website)
+    await ctx.session.flush()
+    await audit(ctx.session, tenant_id=ctx.tenant_id, action="supplier.updated",
+                actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="supplier",
+                entity_id=supplier.id, after={"fields": sorted(changes)},
+                ip=ctx.ip, request_id=ctx.request_id)
+    await ctx.session.commit()
+    brief = await supplier_brief(ctx.session, ctx.tenant, supplier)
+    brief.update({"id": supplier.id, "sanctions_status": supplier.sanctions_status,
+                  "status": supplier.status})
     return brief
 
 
