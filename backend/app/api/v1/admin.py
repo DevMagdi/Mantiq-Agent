@@ -687,7 +687,8 @@ async def data_export(ctx: Context = Depends(require("settings:read")), subject_
 
 # ------------------------------------------------------------------ platform (vendor SuperAdmin)
 @router.get("/platform/tenants", summary="All tenants with health and usage")
-async def platform_tenants(ctx: Context = Depends(platform_context)):
+async def platform_tenants(ctx: Context = Depends(platform_context),
+                           _perm: Context = Depends(require("platform:tenants"))):
     tenants = list((await ctx.session.execute(select(Tenant).order_by(Tenant.created_at))).scalars().all())
     out = []
     for tenant in tenants:
@@ -708,7 +709,8 @@ class ImpersonateIn(BaseModel):
 
 
 @router.post("/platform/impersonate", summary="Time-boxed, audited impersonation")
-async def impersonate(payload: ImpersonateIn, ctx: Context = Depends(platform_context)):
+async def impersonate(payload: ImpersonateIn, ctx: Context = Depends(platform_context),
+                          _perm: Context = Depends(require("platform:impersonate"))):
     from app.core.security import create_access_token
 
     user = (await ctx.session.execute(select(User).where(User.id == payload.user_id))).scalar_one_or_none()
@@ -725,7 +727,8 @@ async def impersonate(payload: ImpersonateIn, ctx: Context = Depends(platform_co
 
 
 @router.get("/platform/health", summary="Platform health summary")
-async def platform_health(ctx: Context = Depends(platform_context)):
+async def platform_health(ctx: Context = Depends(platform_context),
+                          _perm: Context = Depends(require("platform:tenants"))):
     counts = {}
     for model, label in [(Tenant, "tenants"), (User, "users"), (Supplier, "suppliers"),
                          (AgentRun, "agent_runs"), (DiscoveryJob, "discovery_jobs")]:

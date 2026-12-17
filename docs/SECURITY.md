@@ -33,6 +33,14 @@ controls that exist in code today, and what an operator must do to keep them tru
 * **Authorisation**: one dependency, `require(permission)`, resolves the tenant context and checks
   `has_permission(roles, permission, is_superadmin)`. It is impossible to add a route without
   naming a permission — the dependency is mandatory in the signature.
+* **The matrix is the source of truth, and a read permission must never guard a write route.**
+  `app/core/rbac.py` defines every permission, the roles that hold it and nothing else; a permission
+  that no route or service checks is deleted from the matrix rather than left as a row that reads
+  like a control. Four write endpoints once sat behind a read permission (starting an approval
+  chain, re-running a three-way match, sealing an auditor package, writing a recommendation), which
+  is why `tests/test_rbac_matrix_is_enforced.py` now asserts three things on every run: no write
+  route is guarded only by `*:read`, every permission a route asks for exists in the matrix, and
+  every permission in the matrix is referenced somewhere in the code.
 * **Tenant context**: derived from the token, never from the request body. `x-tenant-slug` is only
   honoured on the public/inbound webhook routes, where it selects the tenant whose *supplier*
   traffic is being received, and an unknown slug returns `404`.
