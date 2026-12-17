@@ -100,6 +100,23 @@ describe("order header cancellation", () => {
     expect(screen.getByRole("button", { name: "تسجيل الشحن" })).toBeTruthy();
   });
 
+  it("shows the server's reason when the caller holds po:cancel and the order still refuses", () => {
+    // A caller with the permission and no button, and no sentence, reads this as the feature being
+    // missing. The reason is the server's own, because only the server knows it: the award's
+    // authority, the limit, or an order whose approving step was never recorded.
+    const reason =
+      "This order does not record which approval authorised it, so the authority to cancel it " +
+      "cannot be established.";
+    renderHeader({ po: { ...po, can_cancel: false, cancel_blocked_reason: reason } });
+    expect(screen.queryByRole("button", { name: "إلغاء الأمر" })).toBeNull();
+    expect(screen.getByTestId("cancel-blocked-reason").textContent).toBe(reason);
+  });
+
+  it("says nothing extra when the order is cancellable", () => {
+    renderHeader();
+    expect(screen.queryByTestId("cancel-blocked-reason")).toBeNull();
+  });
+
   it("says the order is final while it is live, and says it was cancelled when it is not", () => {
     // The finality sentence is the one thing a merge has already lost silently once, so both states
     // are pinned and neither is allowed to leak into the other.

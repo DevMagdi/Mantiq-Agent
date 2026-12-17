@@ -77,6 +77,16 @@ export function OrderHeader({
             {t("purchaseOrders.actions.cancel")}
           </button>
         ) : null}
+        {/* The caller holds `po:cancel` and the server still refuses this order. Without the reason
+            on screen that reads as the feature being missing rather than as a refusal, and one of the
+            refusals tells the reader something only the server knows - that an administrator has to
+            record which approval authorised the order before it can be cancelled. The sentence is
+            the server's own, never rebuilt here. */}
+        {canCancel && !po.can_cancel && !cancelled && po.cancel_blocked_reason ? (
+          <span className="text-xs text-ink-muted" data-testid="cancel-blocked-reason">
+            {po.cancel_blocked_reason}
+          </span>
+        ) : null}
         {!cancelled && canUpdate && po.status === "issued" ? (
           <button type="button" className="btn-secondary btn-sm" onClick={() => onShip()} disabled={shipPending}>
             {shipPending ? <Spinner /> : <Ship className="size-3.5" aria-hidden />}
