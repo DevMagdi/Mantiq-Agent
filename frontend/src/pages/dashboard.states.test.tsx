@@ -136,5 +136,9 @@ describe("dashboard states", () => {
     // commitment. A bare currency amount here reads as cash out, which it is not.
     const label = await screen.findByText(/ملتزم به/);
     expect(label.textContent).toContain("5,000");
+    // The card used to print its own title twice; the subtitle now says what the figure covers.
+    expect(screen.getByText("آخر 90 يومًا")).toBeTruthy();
+    // One title, not the same phrase twice: the card printed its title as its own subtitle.
+    expect(screen.getAllByText("الإنفاق حسب الفئة")).toHaveLength(1);
   });
 });

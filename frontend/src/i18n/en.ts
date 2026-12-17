@@ -180,6 +180,7 @@ const en: typeof ar = {
     // The figure beside that card is committed spend: it moves when an order is placed, not when
     // the money leaves. "Committed" is the budget screen's own word for the same quantity.
     spendCommitted: "Committed",
+    spendPeriod: "Last {{days}} days",
     savingsTitle: "Savings vs. budget",
     trendTitle: "Price trend",
     recentRfqs: "Latest RFQs",
