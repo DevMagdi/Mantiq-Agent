@@ -474,7 +474,7 @@ jobs:
         working-directory: frontend
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: e2e-results.json
-        run: npm run e2e:local -- e2e/journey.spec.ts e2e/sourcing.spec.ts e2e/cross-tenant.spec.ts --reporter=line,json
+        run: npm run e2e:local -- e2e/journey.spec.ts e2e/sourcing.spec.ts e2e/cross-tenant.spec.ts e2e/post-rfq.spec.ts --reporter=line,json
 
       # A skipped spec is a leg that did not run, and a green job that quietly skipped the leg just
       # added is the failure this job exists to catch. `test.fixme` left in after a fix is the usual
