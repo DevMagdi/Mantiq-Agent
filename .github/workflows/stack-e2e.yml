@@ -580,14 +580,14 @@ jobs:
             // green, which is the failure this gate exists to prevent.
             const required = [
               "auth.spec.ts", "cross-tenant.spec.ts", "integrations.spec.ts", "journey.spec.ts",
-              "realtime.spec.ts", "screens.spec.ts", "sourcing.spec.ts", "storage.spec.ts",
-              "verification-drawer.spec.ts",
+              "post-rfq.spec.ts", "realtime.spec.ts", "screens.spec.ts", "sourcing.spec.ts",
+              "storage.spec.ts", "verification-drawer.spec.ts",
             ];
             for (const name of required) {
               const found = Object.keys(byFile).some((file) => file.endsWith(name));
               if (!found) { console.error(`::error::${name} was not collected`); process.exit(1); }
             }
-            const floor = 36;
+            const floor = 37;
             if ((s.expected || 0) < floor) { console.error(`::error::the suite ran ${s.expected || 0} tests; this repository holds ${floor} and a missing one is a leg that did not run`); process.exit(1); }
             if ((s.skipped || 0) > 0) { console.error("::error::a spec was skipped instead of run"); process.exit(1); }
             if ((s.unexpected || 0) > 0) { console.error("::error::a spec failed"); process.exit(1); }
