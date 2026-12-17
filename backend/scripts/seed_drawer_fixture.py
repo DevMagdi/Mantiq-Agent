@@ -92,6 +92,9 @@ async def main() -> None:
 
         out = {"fixtures": fixtures}
         path = os.environ.get("SEED_OUT", "/tmp/mantiq/frontend/e2e/.seeded-rfq.json")
+        # The default path is a directory nothing creates on a fresh box; CI points SEED_OUT at the
+        # checkout. Either way the write must not be the thing that fails after the seeding worked.
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(out, handle, ensure_ascii=False)
         print(json.dumps(out, ensure_ascii=False))
