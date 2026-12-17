@@ -419,8 +419,10 @@ async def test_every_gated_endpoint_fails_closed_when_its_flag_is_off(client, ad
         blocked_voice = await client.post("/api/v1/voice/calls", headers=buyer["headers"],
                                           json={"rfq_id": scene["rfq_id"],
                                                 "supplier_id": scene["supplier_id"], "mode": "ai"})
-        assert blocked_voice.json()["ok"] is False
-        assert blocked_voice.json()["codes"] == ["BLOCK_FEATURE_OFF"]
+        # A refused call is a refusal, not a 201 with ok:false: the route creates nothing.
+        assert blocked_voice.status_code == 422, blocked_voice.text
+        assert blocked_voice.json()["code"] == "block_feature_off"
+        assert blocked_voice.json()["refusal_codes"] == ["BLOCK_FEATURE_OFF"]
 
         await _set(voice_assistant=False)
         blocked_assistant = await client.post("/api/v1/assistant/ask", headers=buyer["headers"],

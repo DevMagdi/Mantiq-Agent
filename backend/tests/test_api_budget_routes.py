@@ -110,7 +110,10 @@ async def test_a_new_envelope_reports_its_cap_and_an_empty_ledger(client, manage
     for field in ("amount",):
         assert isinstance(created[field], str)
 
-    listed = (await client.get("/api/v1/budgets", headers=manager["headers"])).json()
+    # Filter by the envelope's own code: the unfiltered first page is ordered by period then code, so
+    # it stops containing a just-created row once the tenant holds more than one page of envelopes.
+    listed = (await client.get("/api/v1/budgets", headers=manager["headers"],
+                               params={"q": created["code"]})).json()
     row = next(item for item in listed["items"] if item["id"] == created["id"])
     assert row["code"] == created["code"]
     assert row["state"]["available"] == "250000.0000"
