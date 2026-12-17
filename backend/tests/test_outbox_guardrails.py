@@ -8,12 +8,12 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from smtp_sink import SmtpSink
 from sqlalchemy import select
 
 from app.db.models.entities import OutboxEvent, Tenant, User
 from app.db.session import SessionLocal
 from app.services import email_config, outbox_dispatch
-from smtp_sink import SmtpSink
 
 
 async def _tenant_and_user(session):

@@ -15,7 +15,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from app.db.models.entities import Approval, Offer, RFQ, Supplier, Tenant, User
+from app.db.models.entities import RFQ, Approval, Offer, Supplier, Tenant, User
 from app.db.session import SessionLocal
 
 

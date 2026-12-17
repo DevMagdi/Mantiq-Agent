@@ -196,7 +196,9 @@ def text(pdf, value: str, y: float, size: float, *, x: float, align: str = "left
     pdf.setFillColor(color)
     if alpha != 1.0:
         pdf.setFillAlpha(alpha)
-    for (run, font, width), (_, latin) in zip(runs, tracking):
+    # `tracking` is built from `runs` one row per run, so the two are always the same length;
+    # strict=True turns a future divergence into a crash instead of silently dropping runs.
+    for (run, font, width), (_, latin) in zip(runs, tracking, strict=True):
         pdf.setFont(font, size)
         if letter_spacing and latin:
             # Tracking is a Latin device: an Arabic run is shaped as one buffer and must not be
