@@ -37,15 +37,10 @@ from alembic import op
 
 revision: str = "0037_operator_audit_read"
 
-#: The portal branch owns 0036_portal_token_tenant_lookup and lands in the same rollup as this
-#: migration, so on the merged tree this chains onto it and the rollup has one head. Until that file
-#: is present - on this branch on its own - it chains onto 0035, so `alembic upgrade head` still
-#: resolves here instead of dying with a missing revision. Delete the conditional once the portal
-#: migration is on the same tree as this one; the constant is the real answer.
-_PORTAL_MIGRATION = Path(__file__).with_name("0036_portal_token_tenant_lookup.py")
-down_revision: str | None = (
-    "0036_portal_token_tenant_lookup" if _PORTAL_MIGRATION.exists() else "0035_po_award_approval"
-)
+#: The portal branch owns 0036_portal_token_tenant_lookup and is on this tree now, so this migration
+#: chains onto it and the tree has one head. (While the two lived on separate branches this was a
+#: conditional on whether 0036 was present; the constant is the real answer.)
+down_revision: str | None = "0036_portal_token_tenant_lookup"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
