@@ -161,15 +161,22 @@ Driven from the running product, so the next person does not rediscover it:
   refuses with `APPROVAL_WRONG_ROLE` (`tests/test_approval_chain_roles.py` proves it at the API level).
 - Since `feat/rfq-award-placement` the Details screen also carries a primary **Ready to award** /
   **جاهز للترسية** action. It is a claim about the RFQ, so it is only on screen when the claim is
-  true: an offer came back and none of the offers was rejected, no offer is `selected`, the status is
-  one the RFQ can still be awarded in (`draft`, `sent`, `replied`, `negotiating` - never `closed`,
+  true: at least one offer came back that is not rejected, no offer is `selected`, the status is one
+  the RFQ can still be awarded in (`draft`, `sent`, `replied`, `negotiating` - never `closed`,
   `cancelled` or `expired`), the comparison is not `blocked_for_low_confidence` (the matrix's own
   warning asks for a verification before comparing or awarding, and the claim must not contradict
-  it), and the reader holds `comparison:read` and `rfq:update`. It moves to the comparison and nothing else; the
-  chain still starts from that tab's **Request approval**, which is why the spec walks both entry
-  paths. The endpoint refuses a chain on a terminal RFQ or on an RFQ with nothing awardable
-  (`APPROVAL_RFQ_NOT_OPEN`, `APPROVAL_RFQ_HAS_NO_AWARDABLE_OFFER`, `APPROVAL_OFFER_REJECTED`), so the
-  label is no longer the only thing standing between a cancelled request and an approval.
+  it), and the reader holds `comparison:read` and `rfq:update`. A rejected quote stays a column on
+  the matrix so the decision that excluded it stays visible, which is why the gate is "every column
+  is rejected" rather than "any column is rejected": one live offer means there is still something
+  to award, and naming a rejected offer to the endpoint is refused on its own. It moves to the
+  comparison and nothing else; the chain still starts from that tab's **Request approval**, which is
+  why the spec walks both entry paths. The endpoint refuses a chain on a terminal RFQ, on an RFQ
+  with nothing awardable, on an offer that was rejected, or on offers that commit nothing
+  (`APPROVAL_RFQ_NOT_OPEN`, `APPROVAL_RFQ_HAS_NO_AWARDABLE_OFFER`, `APPROVAL_OFFER_REJECTED`,
+  `APPROVAL_OFFER_COMMITS_NOTHING`; the response body carries them lower-cased, e.g.
+  `approval_rfq_not_open`, which is the form `tests/test_api_request_approval_awardable.py`
+  asserts), so the label is no longer the only thing standing between a cancelled request and an
+  approval.
 
 **The money path is gated by a confirmed receipt, not by the order.** Probed from the running
 product: the purchase-order screen offers **Record invoice**, and the drawer that opens says "No
