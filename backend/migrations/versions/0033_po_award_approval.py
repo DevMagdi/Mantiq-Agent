@@ -21,6 +21,10 @@ reading is unambiguous:
   the award that produced this order;
 * if a single chain is decided latest, that is the award.
 
+The rule itself lives in `app.services.award_link.resolve`, and the operator command
+`python -m app.cli link-award-approvals` runs the same function over the rows this revision could not
+resolve, so a backfill and a later repair cannot disagree.
+
 Anything still ambiguous - two chains decided at the same moment, nothing to separate them - is left
 unlinked and counted. A backfill that guesses on a permission field is the same bug one release
 later: an unlinked order is refused for cancellation with the missing fact named, which is a safe
@@ -29,10 +33,11 @@ failure, where a wrong link hands the money to the wrong person. The counts are 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from decimal import Decimal
 
 import sqlalchemy as sa
 from alembic import op
+
+from app.services.award_link import resolve
 
 revision: str = "0033_po_award_approval"
 down_revision: str | None = "0032_po_cancellation"
@@ -72,39 +77,6 @@ def _set_force(bind: sa.engine.Connection, *, on: bool) -> None:
             f"ALTER TABLE {table} {'FORCE' if on else 'NO FORCE'} ROW LEVEL SECURITY"))
 
 
-def _resolve(order: dict, approvals: list[dict]) -> dict | None:
-    """The committing step that produced this order, or None when the record cannot say."""
-    if not approvals:
-        return None
-    # Each chain's committing step: its highest approved step number. A standalone step is a chain
-    # of its own.
-    chains: dict[str, dict] = {}
-    for row in approvals:
-        key = row["chain_id"] or f"standalone:{row['id']}"
-        current = chains.get(key)
-        if current is None or (row["step_no"] or 0) > (current["step_no"] or 0):
-            chains[key] = row
-    candidates = list(chains.values())
-    if order["issued_at"] is not None:
-        before = [row for row in candidates
-                  if row["decided_at"] is not None and row["decided_at"] <= order["issued_at"]]
-        candidates = before or candidates
-    if len(candidates) > 1 and order["amount"] is not None:
-        same_amount = [row for row in candidates
-                       if row["amount"] is not None
-                       and Decimal(str(row["amount"])) == Decimal(str(order["amount"]))]
-        candidates = same_amount or candidates
-    if len(candidates) == 1:
-        return candidates[0]
-    decided = [row for row in candidates if row["decided_at"] is not None]
-    if decided:
-        latest = max(row["decided_at"] for row in decided)
-        winners = [row for row in decided if row["decided_at"] == latest]
-        if len(winners) == 1:
-            return winners[0]
-    return None
-
-
 def upgrade() -> None:
     op.add_column("purchase_order", sa.Column("award_approval_id", sa.String(36)))
     op.create_index("ix_purchase_order_award_approval_id", "purchase_order",
@@ -127,7 +99,8 @@ def upgrade() -> None:
             if not approvals:
                 awardless += 1
                 continue
-            chosen = _resolve(dict(order), [dict(row) for row in approvals])
+            chosen = resolve(amount=order["amount"], issued_at=order["issued_at"],
+                             approvals=[dict(row) for row in approvals])
             if chosen is None:
                 ambiguous += 1
                 continue

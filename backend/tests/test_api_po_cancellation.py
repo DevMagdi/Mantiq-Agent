@@ -802,3 +802,61 @@ async def test_cancelling_an_order_revokes_the_budget_override_it_carried(
             select(Budget).where(Budget.id == order["budget_id"]))).scalar_one()
         assert await budget_service.find_override(
             session, tenant, budget, ref_type="purchase_order", ref_id=order["po_id"]) is None
+
+
+async def test_the_repair_command_links_what_it_can_and_names_what_it_cannot(
+        client, requester, buyer, manager):
+    """The refusal for an unlinked order tells an operator to record the approval; this is the tool.
+
+    It applies the same rule the migration backfilled with, links the order it can resolve, and
+    reports the ambiguous one with its id instead of picking a chain for it. Run with --dry-run it
+    writes nothing.
+    """
+    from app.services import award_link
+
+    resolvable = await _order(client, requester, buyer)
+    ambiguous = await _order(client, requester, buyer)
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        po = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == resolvable["po_id"]))).scalar_one()
+        po.award_approval_id = None
+        # Two chains decided at the same moment on the second order's RFQ: nothing separates them.
+        other = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == ambiguous["po_id"]))).scalar_one()
+        other.award_approval_id = None
+        decided = datetime.now(UTC) - timedelta(days=3)
+        chains = []
+        for role in ("procurement_manager", "auditor"):
+            chain = ApprovalChain(tenant_id=tenant.id, name=f"Tie {role}", min_amount=Decimal("0"),
+                                  currency="EGP", is_active=True)
+            session.add(chain)
+            await session.flush()
+            chains.append(chain)
+            session.add(Approval(tenant_id=tenant.id, rfq_id=other.rfq_id, chain_id=chain.id,
+                                 step_no=1, approver_role=role, status="approved",
+                                 amount=other.amount, currency="EGP", decision="approve",
+                                 decided_at=decided))
+        await session.commit()
+
+        dry = await award_link.link_unlinked_orders(session, tenant=tenant, dry_run=True)
+        await session.rollback()
+        assert {row["order_id"] for row in dry["linked"]} >= {resolvable["po_id"]}, dry["linked"]
+        assert any(row["order_id"] == ambiguous["po_id"] for row in dry["ambiguous"]), dry["ambiguous"]
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        report = await award_link.link_unlinked_orders(session, tenant=tenant)
+        await session.commit()
+        assert any(row["order_id"] == resolvable["po_id"] for row in report["linked"]), report
+        leftover = [row for row in report["ambiguous"] if row["order_id"] == ambiguous["po_id"]]
+        assert leftover, report["ambiguous"]
+        assert leftover[0]["candidate_approval_ids"], leftover[0]
+
+    async with SessionLocal() as session:
+        po = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == resolvable["po_id"]))).scalar_one()
+        assert po.award_approval_id, "the resolvable order was not linked"
+        other = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == ambiguous["po_id"]))).scalar_one()
+        assert other.award_approval_id is None, "an ambiguous order was linked by a guess"
