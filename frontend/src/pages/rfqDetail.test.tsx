@@ -260,6 +260,17 @@ describe("rfq detail", () => {
     expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
   });
 
+  it("does not claim readiness where the matrix says a price needs verifying first", async () => {
+    mockApiVariant({ comparison: { blocked_for_low_confidence: true } });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+    // The comparison itself stays reachable: the warning and the verification it asks for are there.
+    fireEvent.mouseDown(tabAt(1));
+    fireEvent.click(tabAt(1));
+    expect(await screen.findByRole("button", { name: /طلب اعتماد/ })).toBeTruthy();
+  });
+
   it("does not claim readiness on an RFQ that is already awarded", async () => {
     mockApiVariant({ rfq: { status: "closed" } });
     renderPage();

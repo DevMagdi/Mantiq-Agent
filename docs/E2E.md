@@ -161,9 +161,11 @@ Driven from the running product, so the next person does not rediscover it:
   refuses with `APPROVAL_WRONG_ROLE` (`tests/test_approval_chain_roles.py` proves it at the API level).
 - Since `feat/rfq-award-placement` the Details screen also carries a primary **Ready to award** /
   **جاهز للترسية** action. It is a claim about the RFQ, so it is only on screen when the claim is
-  true: an offer came back, no offer is `selected`, the status is one the RFQ can still be awarded in
-  (`draft`, `sent`, `replied`, `negotiating` - never `closed`, `cancelled` or `expired`), and the
-  reader holds `comparison:read` and `rfq:update`. It moves to the comparison and nothing else; the
+  true: an offer came back and none of the offers was rejected, no offer is `selected`, the status is
+  one the RFQ can still be awarded in (`draft`, `sent`, `replied`, `negotiating` - never `closed`,
+  `cancelled` or `expired`), the comparison is not `blocked_for_low_confidence` (the matrix's own
+  warning asks for a verification before comparing or awarding, and the claim must not contradict
+  it), and the reader holds `comparison:read` and `rfq:update`. It moves to the comparison and nothing else; the
   chain still starts from that tab's **Request approval**, which is why the spec walks both entry
   paths. The endpoint refuses a chain on a terminal RFQ or on an RFQ with nothing awardable
   (`APPROVAL_RFQ_NOT_OPEN`, `APPROVAL_RFQ_HAS_NO_AWARDABLE_OFFER`, `APPROVAL_OFFER_REJECTED`), so the

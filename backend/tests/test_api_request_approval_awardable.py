@@ -12,6 +12,8 @@ award. Both refuse with a stable code the UI can show, and neither writes a row.
 """
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 from conftest import rfq_fixture
 from sqlalchemy import delete, func, select
@@ -113,6 +115,23 @@ async def test_an_rfq_whose_only_offer_was_rejected_has_nothing_to_award(client,
                                  json={"offer_ids": [offer_id]})
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "approval_rfq_has_no_awardable_offer"
+    assert await _approval_count(rfq_id) == 0
+
+
+async def test_an_offer_that_commits_nothing_cannot_be_approved(client, buyer, requester):
+    """A zero-value quote is not an amount to authorise; the chain would approve no money at all."""
+    rfq_id, offer_id = await _rfq_with_offer(client, buyer, requester, title="Zero-value fixture")
+    await _set_offer_status(offer_id, "verified")
+    async with SessionLocal() as session:
+        offer = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
+        offer.subtotal = Decimal("0")
+        offer.total_base = Decimal("0")
+        offer.tco_total = Decimal("0")
+        await session.commit()
+    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
+                                 json={"offer_ids": [offer_id]})
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "approval_offer_commits_nothing"
     assert await _approval_count(rfq_id) == 0
 
 

@@ -32,13 +32,15 @@ export type AwardBlocker =
   | "no-offers"
   /** Every quote that came back was rejected, so the matrix has columns but nothing to award. */
   | "rejected-only"
+  /** A price is below the confidence threshold: the matrix itself says verify before awarding. */
+  | "low-confidence"
   /** The comparison has not answered yet, so the screen cannot know. */
   | "unknown";
 
 export type AwardFacts = {
   status: RFQDetail["status"];
   /** The offers the comparison put on screen: the same list the approval bar is fed. */
-  comparison?: Pick<Comparison, "columns">;
+  comparison?: Pick<Comparison, "columns" | "blocked_for_low_confidence">;
   comparisonLoading: boolean;
   /** The RFQ's own offers, where a recorded award shows up as `selected`. */
   offers: Pick<Offer, "status">[];
@@ -60,5 +62,9 @@ export function awardBlocker(facts: AwardFacts): AwardBlocker | null {
   // The matrix keeps a rejected quote as a column so the decision that excluded it stays visible.
   // A matrix of nothing but rejected quotes is not an award waiting to happen.
   if (columns.every((column) => column.status === "rejected")) return "rejected-only";
+  // The matrix says so in the same frame: at least one quoted price is below the confidence
+  // threshold, so a person has to verify the extraction before comparing or awarding. Claiming the
+  // request is ready two lines above that is the product arguing with itself.
+  if (facts.comparison.blocked_for_low_confidence) return "low-confidence";
   return null;
 }
