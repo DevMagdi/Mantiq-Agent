@@ -12,10 +12,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 
-from app.api.deps import Context, require
+from app.api.deps import Context, require, tenant_row
 from app.api.v1.pagination import Page, paged
 from app.core.audit import audit
-from app.core.errors import Conflict, NotFound, ValidationFailed
+from app.core.errors import Conflict, ValidationFailed
 from app.db.models.entities import (
     RFQ,
     GoodsReceipt,
@@ -40,31 +40,18 @@ PO_STATUS_LABELS = {
 
 
 async def _tenant_po(ctx: Context, po_id: str) -> PurchaseOrder:
-    po = (await ctx.session.execute(
-        select(PurchaseOrder).where(PurchaseOrder.id == po_id, PurchaseOrder.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not po:
-        raise NotFound("Purchase order not found.")
-    return po
+    return await tenant_row(ctx.session, PurchaseOrder, po_id, tenant_id=ctx.tenant_id,
+                            message="Purchase order not found.")
 
 
 async def _tenant_invoice(ctx: Context, invoice_id: str) -> SupplierInvoice:
-    invoice = (await ctx.session.execute(
-        select(SupplierInvoice).where(SupplierInvoice.id == invoice_id,
-                                      SupplierInvoice.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not invoice:
-        raise NotFound("Invoice not found.")
-    return invoice
+    return await tenant_row(ctx.session, SupplierInvoice, invoice_id, tenant_id=ctx.tenant_id,
+                            message="Invoice not found.")
 
 
 async def _tenant_receipt(ctx: Context, receipt_id: str) -> GoodsReceipt:
-    receipt = (await ctx.session.execute(
-        select(GoodsReceipt).where(GoodsReceipt.id == receipt_id, GoodsReceipt.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not receipt:
-        raise NotFound("Goods receipt not found.")
-    return receipt
+    return await tenant_row(ctx.session, GoodsReceipt, receipt_id, tenant_id=ctx.tenant_id,
+                            message="Goods receipt not found.")
 
 
 def _line_view(line: dict) -> dict:
