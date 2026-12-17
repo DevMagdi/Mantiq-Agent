@@ -15,6 +15,7 @@ export const PERM = {
   //: as `comparison:read`. A role can read the comparison and still not be allowed to start the chain.
   rfqUpdate: "rfq:update",
   supplierRead: "supplier:read",
+  supplierUpdate: "supplier:update",
   comparisonRead: "comparison:read",
   negotiationDraft: "negotiation:draft",
   // governance
