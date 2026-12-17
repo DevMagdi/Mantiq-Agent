@@ -258,10 +258,10 @@ cd backend && ruff check app tests                    All checks passed
 | 2 | WS hub back-pressure | **CLOSED (code + tests; `/metrics` gauge)** |
 | 3 | OTel reserved-but-dead | **CLOSED (code + test; off by default)** |
 | 4 | Arabic PO PDF rasterised | **CLOSED (PyMuPDF render, see Phase 2)** |
-| 5 | Privacy helpers duplicated | open — consolidation task, both paths tested |
+| 5 | Privacy helpers duplicated | **CLOSED** — `billing_helpers.py` no longer carries a privacy path; `services/privacy.py` is the only one, and the CLI purge and the retention worker both call it |
 | 6 | Load test single-replica | partially closed — shared limiter closes the accounting half; a multi-replica *load* run is still open |
 | 7 | Live vendor proofs | open by design — paid accounts; `procureai live-smoke` is the gate |
-| 8 | pgvector unused | open |
+| 8 | pgvector unused | **CLOSED** — `services/embeddings.py` writes `embedding_vec` and serves nearest-neighbour when `EMBEDDING_PROVIDER=openai_compatible`; off by default, and it never invents a vector |
 | 9 | Payments `outside_platform` | by design (human-executed), documented |
 | 10 | Accounting default ON | deliberate pilot decision, documented |
 | 11 | SSO absent | open (Phase 4 optional) |

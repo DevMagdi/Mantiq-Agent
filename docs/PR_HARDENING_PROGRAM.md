@@ -66,8 +66,11 @@ live      :8000 + redis                   RATE_LIMIT_BACKEND=redis active; rl ke
 * **Live vendor smoke runs** — need Anthropic/OpenAI, Twilio (WhatsApp+voice), SMTP, S3 and SerpAPI/Brave
   accounts; `procureai live-smoke --confirm` is the single gated command for go-live.
 * **Multi-replica load measurement** — the limiter is exact across replicas; no 50-user × N-replica
-  timing run exists yet. SSO (SAML/OIDC) — absent by design pending a provider. pgvector columns
-  exist but no service computes embeddings. Payments stay `outside_platform` (human-executed).
+  timing run exists yet. SSO (SAML) — absent by design pending a provider; OIDC is implemented and
+  off until `SSO_ENABLED` plus a real issuer. Payments stay `outside_platform` (human-executed).
+  pgvector is no longer on this list: `services/embeddings.py` writes and queries the vector column
+  when `EMBEDDING_PROVIDER=openai_compatible`, and falls back to lexical search rather than inventing
+  a vector when it is off.
 * **Per-node tool allow-list** — `invoke_tool(..., allowed=...)` can refuse a tool that the current
   node may not call, but no caller passes it, so in practice a node may call any registered tool
   that its user's permission allows. The enforced controls today are the registry itself (an
