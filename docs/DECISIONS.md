@@ -800,18 +800,26 @@ than quietly fixed.
     returns `item_exact`, `category` or `none`. On `none` the buyer is shown the live agreements for
     that supplier and the nearest lines by name, and either picks one or marks the purchase off
     contract with a reason, audited with the candidate list. Fuzzy auto-matching was rejected for the
-    same reason the hardcoded savings column was removed.
+    same reason the hardcoded savings column was removed. The off-contract decision is per line and it
+    routes: covered lines become call-offs, off-contract lines go to the RFQ, and `create_rfq_from_pr`
+    refuses with `CONTRACT_COVERS_REQUEST` only when every line is covered. A mixed requisition
+    therefore splits, which is the normal case, and the RFQ carries the reason the buyer gave instead
+    of the buyer reaching for the market-test override written for a different purpose.
 155. **The price key is normalised on both sides and stored.** `price_history.item_key` is the first
     RFQ line's description truncated to 120 characters and compared by exact equality, so a normalised
-    contract key never equalled it and anything longer than 120 characters could never match at all;
-    the comparison returns empty, which reads as "no samples" rather than as an error. `item_key_norm`
+    contract key agreed with it only where normalisation changed nothing: a 178-character
+    comma-separated specification did not match before and does now, because both sides truncate
+    first. The comparison returns empty, which reads as "no samples" rather than as an error. The cap
+    is now a matching rule, so `item_key_capped` sends every truncated key to the picker instead of
+    calling it exact, and `item_key_digest` lets two lines that share a truncated key coexist so the
+    resolver reports ambiguity rather than picking one. `item_key_norm`
     is written on `price_history`, `contract_line` and `price_agreement_line`, backfilled in 0040, and
     is the only key a price comparison joins on. The raw string is truncated to 120 characters **before**
     normalising, on both sides, or a long description is keyed from two different prefixes and the
     comparison silently finds nothing. `services/extraction.py` and `services/seed.py` both write it;
     missing the seed means the demo data shows no contract prices at all. `benchmark_price` keeps the
-    raw key and is not part of the comparison. One test asserts the migration's normaliser and the
-    service's agree.
+    raw key and is not part of the comparison. The build must add a test that the migration's
+    normaliser and the service's agree, and one that a capped key is never reported as exact.
 156. **Unit conversion must be plausible, not merely present.** `numbers.unit_factor` reads a
     hardcoded table in which `pcs`, `box`, `set`, `bag`, `roll` and `drum` are all 1, and
     `unit_conversion`, which looks like the factor of record, is seeded and read by nothing. So `drum`

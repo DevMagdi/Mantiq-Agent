@@ -264,9 +264,17 @@ route the request (`intake.py`). Setting it does three things:
    the choice between a line and "off contract" with a reason. The requisition is where a human
    decides what a purchase is; refusing here would make the picker unreachable and would tell the
    buyer only that the answer is no.
-3. The RFQ step is skipped. A need covered by a live agreement is not competed again; it gets a
-   call-off. `create_rfq_from_pr` refuses with `CONTRACT_COVERS_REQUEST` when the requisition carries
-   a contract, and offers an explicit override for the buyer who wants to test the market.
+3. Each line is routed by its own decision. A line that resolved to a contract line becomes a
+   call-off; a line the buyer marked off contract goes to the RFQ. A requisition can therefore split:
+   covered lines are released against the agreement, off-contract lines are competed. That is the
+   normal case in a mixed basket, and it is why "off contract" is a decision on a line rather than on
+   the requisition.
+   `create_rfq_from_pr` refuses with `CONTRACT_COVERS_REQUEST` only when **every** line is covered,
+   because then there is nothing to compete. When at least one line is off contract it proceeds for
+   those lines, without the market-test override, and carries the reason: the RFQ's stage history
+   records `off_contract` with the line and the reason the buyer gave, prefilled. The market-test
+   override stays for the purpose it was written for, competing a covered line on purpose, and is not
+   the route an off-contract line takes.
 
 ### The call-off
 
@@ -274,10 +282,15 @@ route the request (`intake.py`). Setting it does three things:
 
 1. resolves each line's price and compares it with what the caller proposed. A difference beyond
    tolerance is handled by `contract.price_variance_policy` (section 6). Every line must also carry a
-   `contract_line_id`: a release is attributed to a contract line, so by the time a call-off exists
-   the decision the picker offered has to be made. A line with no contract line is refused with
-   `CONTRACT_SCOPE_MISMATCH` and the covered lines listed. That is the same predicate as the picker,
-   at the later moment where a decision is required rather than offered;
+   `contract_line_id`, because a release is attributed to a contract line: without it a quantity
+   ceiling has nothing to count against. A line with no contract line is refused with
+   `CONTRACT_SCOPE_MISMATCH` and the covered lines listed.
+   This is not the picker's predicate and it is not meant to be. The picker asks "does this key match
+   a line", and its two answers are a chosen line or off contract. The call-off asks "does this line
+   have a contract line", which a chosen line satisfies and an off-contract line cannot. An
+   off-contract line never reaches a call-off: section 5.1.3 sends it to the RFQ. The call-off's
+   check is therefore a guard against a caller that skipped the decision, not a second chance to make
+   it;
 2. computes `amount` in the contract's currency, converting any line priced in another currency at
    the day's rate (`services.common.get_fx_rate`), and stores the rate on the line;
 3. runs `check_release`, a **read-only** check of the remaining ceiling, and shows the result. It
@@ -395,6 +408,15 @@ correction, releases nothing, because the ceiling is exhausted by being drawn on
 paid. A CFO who reads remaining as headroom against spend will read it wrong, and the screen has to
 label it "available to commit", not "budget left".
 
+**The line link is enforced for quantities, and only for quantities.** `contract_ledger.contract_line_id`
+is nullable, because a release against a value-only agreement has no line to point at.
+`ck_contract_ledger_quantity_line` refuses a movement that carries a `quantity` without a
+`contract_line_id`, so a quantity movement can never count against no ceiling. What the database does
+**not** enforce is that a line-based contract's release names a line: that is service-enforced, and a
+bug there produces a release that counts against the value ceiling but no quantity ceiling. It is
+called out here rather than left to be discovered, because idempotency got a unique key and this
+guarantee did not.
+
 **One release and one unrelease per document, and that is the end of it.** `uq_contract_ledger_movement`
 allows exactly one of each kind per `(contract, ref_type, ref_id)`, so a document that has been
 unreleased can never be released again. That is not a gap to work around: cancelling a purchase order
@@ -402,6 +424,11 @@ is terminal in this product (DECISIONS 139), so re-issuing the same order is not
 operation. A correction is a new call-off and a new order, which is a new document with its own
 approval and its own audit row. The constraint makes that structural rather than a convention
 someone has to remember.
+
+The successor carries the trail: `contract_call_off.supersedes_call_off_id` points at the document it
+replaces, and the `unrelease` reason names the successor's code. Without both, the ledger reads as a
+release, an unrelease and an unrelated call-off, and the person reconstructing the purchase has to
+guess which document took over.
 
 ### One write point
 
@@ -731,11 +758,18 @@ the hardcoded 12.5 percent savings column: a plausible number with nothing behin
 ### The key has to be the same key on both sides
 
 The first draft assumed a normalised contract key would meet `price_history.item_key` in the middle.
-It would not. `price_history` is written from the first RFQ line's description truncated to 120
-characters (`services/extraction.py:646`) and compared by exact equality. A normalised key never
-equals a raw one, and anything longer than 120 characters can never match at all. The comparison
-returns empty, which reads as "no samples" rather than as an error, and the contract price silently
-never applies.
+It would not, and the reason is narrower than "never". `price_history` is written from the first RFQ
+line's description truncated to 120 characters (`services/extraction.py:646`) and compared by exact
+equality. A normalised key equals a raw one only when normalisation changes nothing, so the two meet
+for a short plain description and part company as soon as there is punctuation, a doubled space or a
+unit written against the number. What was measured: a 125-character description and its 120-character
+prefix already agreed under the old order, a 107-character specification agreed, and a
+178-character comma-separated specification did not. That last one is the shape of a real industrial
+line item, and it is the case the new order fixes: truncating first makes both sides compute from the
+same prefix, so they agree in every case, not only the short ones.
+
+The comparison returning empty reads as "no samples" rather than as an error, which is why the
+failure would have been invisible.
 
 So the key is normalised on both sides, and stored:
 
@@ -755,11 +789,39 @@ So the key is normalised on both sides, and stored:
 * `benchmark_price` keeps the raw key and is compared by exact equality. It is not part of this
   comparison: it is a market series, not a contract price. The design says so rather than implying
   one key shape covers all three tables;
-* one test asserts the migration's normaliser and the service's agree, because a divergence makes
-  every contract price look absent rather than wrong.
+* the build must add a test asserting the migration's normaliser and the service's agree, and one
+  asserting a capped key is never reported as `item_exact`. Neither exists yet: this is a requirement
+  on the build, not a fact about the current head.
 
 `item_key` itself is kept everywhere as the string that was actually written. The normalised form is
 a matching key, not a correction of what someone typed.
+
+### The 120-character cap is now a matching rule, so it has to be handled
+
+The cap predates this design: `price_history` truncates the description to 120 characters when it
+writes it. What is new is what the cap now decides. Two hose assemblies identical to character 120,
+one ending `grade 75` and one `grade 90`, produce the same normalised key. Under a naive design the
+second cannot be stored on the rate card at the same tier, and whichever one is stored is applied to
+the other as `item_exact`, with no human in the loop. That is a silent wrong price, which is the
+defect class this whole document exists to prevent, and the first revision had no row for it in its
+risk table.
+
+Two mechanisms, both structural:
+
+* `item_key_capped` (on `price_history`, `contract_line` and `price_agreement_line`) records that the
+  raw key was longer than the cap, so its normalised form is a truncation. **A capped key never
+  produces `item_exact`.** It always goes to the picker as a candidate, whatever the similarity
+  score, because a key that is a truncation is not an identifier.
+* `item_key_digest` (a 32-character digest of the raw string, on `price_agreement_line`) is part of
+  `uq_price_agreement_line_tier`. Two descriptions that share a truncated key can therefore both
+  exist, and resolution sees two candidates with different prices, which is `PRICE_AGREEMENT_AMBIGUOUS`
+  and a pick. Without the digest the second line cannot be stored at all, and the collision is silent
+  in the other direction: a legitimate price is refused and the item is priced from its neighbour.
+
+What this costs: a rate card can hold two lines that look identical on screen up to 120 characters,
+so the screen shows the full description and the tier, and the picker shows both candidates. What it
+buys: the cap can never misprice without a human, and a rate card can describe two genuinely
+different specifications that happen to share a prefix.
 
 ### What the picker shows
 

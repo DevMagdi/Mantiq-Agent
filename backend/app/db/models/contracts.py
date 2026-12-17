@@ -164,6 +164,9 @@ class ContractLine(Base, UUIDMixin, AuditMixin, TenantMixin):
     #: The canonical form (see `normalise_item_key`), and the only key a price comparison joins on.
     #: `item_key` is the string as it was written; this is the string as it is matched.
     item_key_norm: Mapped[str] = mapped_column(String(200), default="")
+    #: True when the raw key was longer than the 120-character cap, so `item_key_norm` is a
+    #: truncation. A capped key is not an exact identifier and resolution never treats it as one.
+    item_key_capped: Mapped[bool] = mapped_column(Boolean, default=False)
     category_code: Mapped[str | None] = mapped_column(String(60))
     taxonomy_code: Mapped[str | None] = mapped_column(String(20))
     description: Mapped[str] = mapped_column(String(400))
@@ -214,7 +217,7 @@ class PriceAgreementLine(Base, UUIDMixin, TimestampMixin):
         # `min_qty` is NOT NULL and defaults to 0 so this constraint is real: with a nullable tier
         # start, PostgreSQL treats every NULL as distinct and two prices for the same item at the
         # same tier would both insert.
-        UniqueConstraint("price_agreement_id", "item_key_norm", "min_qty",
+        UniqueConstraint("price_agreement_id", "item_key_norm", "item_key_digest", "min_qty",
                          name="uq_price_agreement_line_tier"),
         CheckConstraint("unit_price >= 0", name="ck_price_agreement_line_price"),
         CheckConstraint("max_qty IS NULL OR max_qty >= min_qty", name="ck_price_agreement_line_tier"),
@@ -230,6 +233,11 @@ class PriceAgreementLine(Base, UUIDMixin, TimestampMixin):
     item_id: Mapped[str | None] = mapped_column(String(36))
     item_key: Mapped[str] = mapped_column(String(200), default="")
     item_key_norm: Mapped[str] = mapped_column(String(200), default="")
+    #: True when the raw key was longer than the 120-character cap.
+    item_key_capped: Mapped[bool] = mapped_column(Boolean, default=False)
+    #: A short digest of the raw key, part of the tier key: two descriptions that share a truncated
+    #: key can both exist, instead of the second being refused and the first applied to it.
+    item_key_digest: Mapped[str] = mapped_column(String(32), default="")
     category_code: Mapped[str | None] = mapped_column(String(60))
     description: Mapped[str] = mapped_column(String(400), default="")
     uom: Mapped[str] = mapped_column(String(16), default="pcs")
@@ -275,6 +283,9 @@ class ContractCallOff(Base, UUIDMixin, AuditMixin, TenantMixin):
     approved_by: Mapped[str | None] = mapped_column(String(36))
     approved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     po_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    #: The call-off this one replaces. A correction is a new call-off and a new order, and without
+    #: this link the trail is a release, an unrelease and an unrelated document.
+    supersedes_call_off_id: Mapped[str | None] = mapped_column(String(36), index=True)
     notes: Mapped[str] = mapped_column(Text, default="")
 
 
@@ -292,6 +303,10 @@ class ContractLedger(Base, UUIDMixin, TenantMixin):
         UniqueConstraint("tenant_id", "contract_id", "kind", "ref_type", "ref_id",
                          name="uq_contract_ledger_movement"),
         CheckConstraint("amount > 0", name="ck_contract_ledger_amount"),
+        # A quantity movement against no line counts against no ceiling at all. The line stays
+        # nullable for a value-only release; this refuses a quantity with nowhere to go.
+        CheckConstraint("quantity IS NULL OR contract_line_id IS NOT NULL",
+                        name="ck_contract_ledger_quantity_line"),
         Index("ix_contract_ledger_contract_created", "contract_id", "created_at"),
         Index("ix_contract_ledger_ref", "ref_type", "ref_id"),
     )

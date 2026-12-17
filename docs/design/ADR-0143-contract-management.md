@@ -113,11 +113,18 @@ ledger cannot express. The ceiling changes by amendment, and the amendment is th
 `_existing(kind, ref_type, ref_id)`, which is correct and is one forgotten `if` away from a double
 release. `uq_contract_ledger_movement` is the backstop, and a retried issue is a normal Tuesday.
 
+**The line link is enforced for quantities only.** `contract_ledger.contract_line_id` is nullable
+because a value-only release has no line, and `ck_contract_ledger_quantity_line` refuses a movement
+that carries a quantity without one. That a line-based contract's release names a line is
+service-enforced: a bug there gives a release that counts against the value ceiling and no quantity
+ceiling. Stated because idempotency got a unique key and this guarantee did not.
+
 **One release and one unrelease per document, permanently.** The constraint also means a document
 that was unreleased can never be released again. That is deliberate rather than a gap: cancelling an
 order is terminal here (DECISIONS 139), so re-issuing the same order is not a legitimate operation,
-and a correction is a new call-off and a new order with its own approval. Stated in the design so a
-builder does not add a fourth kind to work around a constraint that is doing its job.
+and a correction is a new call-off and a new order with its own approval, linked back through
+`contract_call_off.supersedes_call_off_id` with the `unrelease` reason naming the successor. Stated in
+the design so a builder does not add a fourth kind to work around a constraint that is doing its job.
 
 **`remaining` is committed, not spent.** It measures what can still be drawn on. Values that become
 known after issue, an invoice total, a receipt, a price correction, release nothing, because a
@@ -308,25 +315,40 @@ a key is written, and stored as `item_key_norm` on `price_history`, `contract_li
 `price_agreement_line`. Comparisons join on it.
 
 **Why.** The first revision assumed a normalised contract key would meet `price_history.item_key` in
-the middle. It would not: `item_key` is the first RFQ line's description truncated to 120 characters,
-compared by exact equality. A normalised key never equals a raw one, and anything longer than 120
-characters could never match at all. The comparison returns empty, which reads as "no samples" rather
-than as an error, so the contract price would silently never apply and nothing would look broken.
+the middle. The reason it does not is narrower than "never": the two meet when normalisation changes
+nothing, and part company as soon as the description carries punctuation, a doubled space or a unit
+written against the number. Measured: a 125-character description and its 120-character prefix already
+agreed, a 107-character specification agreed, and a 178-character comma-separated specification did
+not. That last shape is an ordinary industrial line item, and truncating first makes both sides
+compute from the same prefix, so they agree in every case rather than only the short ones. The
+comparison returning empty reads as "no samples" rather than as an error, which is why the failure
+would have been invisible.
 
 **Why stored rather than computed.** A normalised expression on both sides would need an expression
 index and the same function in two places. A stored column is comparable, indexable, and backfillable
 in one pass. The cost is that two writers must agree, which is what the shared test asserts.
 
 **Why the order matters.** `price_history.item_key` is truncated to 120 raw characters when it is
-written. Normalising a longer string on the contract side computes the key from a different prefix,
-so the two never meet, and they fail to meet precisely for the long industrial descriptions the
-feature is for. Both sides truncate first, and a test asserts it.
+written, so normalising a longer string on the contract side computes from a different prefix and the
+two disagree for exactly the long descriptions the feature is for. Both sides truncate first.
+
+**The cap is a matching rule now, so it is handled as one.** Two specifications identical to
+character 120 and different after it produce the same key. `item_key_capped` records that the key is
+a truncation and such a key never produces `item_exact`: it always goes to the picker, because a
+truncation is not an identifier. `item_key_digest`, a digest of the raw string, joins the tier unique
+constraint so two such lines can both exist on a rate card; without it the second is refused and the
+first is applied to it as an exact match. The first revision had neither and no risk row for it,
+which was the second of the two blockers in this round.
 
 **Every writer, not just the extraction path.** `services/extraction.py` writes the key from a
 supplier reply; `services/seed.py:_make_price_history` writes the demo tenant's. Missing the second
 means every contract price comparison on the demo data shows nothing, in front of the person who
 asked for the feature. `benchmark_price` keeps the raw key and is compared by exact equality: it is
 a market series, not a contract price, and this design does not claim otherwise.
+
+**What the build must prove, and does not yet.** A test that the migration's normaliser and the
+service's agree, and a test that a capped key is never reported as `item_exact`. Neither exists in
+this branch: they are requirements on the build, not facts about the head.
 
 **Rejected: normalising only on read.** It leaves the history raw and makes every query carry the
 function, and the truncation rule has to be re-derived at each site.
@@ -375,10 +397,12 @@ and supplier scorecards (a contracted line has a promised date to measure agains
 | Two approved call-offs exhaust the ceiling between them | both pass the advisory check, both issue | the authoritative check is inside `lock_for_update(contract)` at issue; the second fails with the shortfall named |
 | Price comparison silently finds nothing | raw against normalised keys, or a key over 120 characters | `item_key_norm` on both sides, backfilled, with a shared test |
 | A unit comparison runs one to one | `drum` against `pcs` returns 1.0 | the plausibility rule, and `unit_conversion` as the override |
+| A capped key prices the wrong item | two specifications identical to 120 characters, one applied to the other as an exact match | `item_key_capped` sends every capped match to the picker, and `item_key_digest` lets both lines exist so the resolver reports ambiguity instead of picking |
+| A correction loses its trail | a release, an unrelease and an unrelated call-off | `supersedes_call_off_id` on the successor and the successor's code in the unrelease reason |
 | The rail shows a competition that never happened | `p2p` writes `rfq_sent` and `offers_received` from the RFQ it does not have | `derive_stage` and `record_stage` corrected, and the frontend renders `stages()` per order |
 | A call-off approval completes the wrong chain | `pending_steps` filters `rfq_id IS NULL` and matches every standalone call-off approval in the tenant | scope `pending_steps` by the subject; a test with two open call-offs on different contracts |
 | The demo shows no contract prices | `seed.py` writes `price_history` without `item_key_norm` | named as a writer in decision 15, and a test asserts a seeded row is resolvable |
-| The migration collides with another branch | two heads, alembic refuses to upgrade | `test_migrations_graph.py` names the collision; this revision is 0040 with a provisional parent literal |
+| The migration collides with another branch | two heads, alembic refuses to upgrade | `test_migrations_graph.py` names the collision; this revision is 0040 and parents on `0039_sanctions_not_configured` |
 
 ## Where this design is uncertain
 

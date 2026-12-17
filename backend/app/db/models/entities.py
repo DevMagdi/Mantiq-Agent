@@ -719,10 +719,14 @@ class PriceHistory(Base, UUIDMixin, TimestampMixin):
     item_key: Mapped[str] = mapped_column(String(200), index=True)
     #: The canonical form of `item_key` (see `services.contracts.normalise_item_key`), and the only
     #: key a contract price comparison joins on. `item_key` is the raw first RFQ line's description
-    #: truncated to 120 characters and compared by exact equality, so a normalised contract key never
-    #: equalled it and anything longer than 120 characters could never match at all. Migration 0040
-    #: backfills this column; `services/extraction.py` writes it from now on.
+    #: truncated to 120 characters and compared by exact equality, so a normalised key agreed with it
+    #: only where normalisation changed nothing. Migration 0040 backfills this column truncating
+    #: first; `services/extraction.py` and `services/seed.py` write it from now on.
     item_key_norm: Mapped[str | None] = mapped_column(String(200))
+    #: True when the raw key was longer than the 120-character cap, so `item_key_norm` is a
+    #: truncation. Migration 0040 backfills it; resolution treats a capped key as a candidate for
+    #: the buyer, never as an exact match.
+    item_key_capped: Mapped[bool] = mapped_column(Boolean, default=False)
     supplier_id: Mapped[str | None] = mapped_column(String(36), index=True)
     rfq_id: Mapped[str | None] = mapped_column(String(36))
     unit_price: Mapped[Decimal] = mapped_column(money())
@@ -860,9 +864,10 @@ class PurchaseOrder(Base, UUIDMixin, AuditMixin, TenantMixin):
     #: `services.contracts` and by the `ck_purchase_order_source` CHECK constraint (see the 0040 docstring).
     rfq_id: Mapped[str | None] = mapped_column(String(36), index=True)
     #: The agreement this order was placed under, and the call-off it releases.
-    #: `ck_purchase_order_source` requires an RFQ or a call-off, so a contract order always carries
-    #: both `contract_id` and `call_off_id`; a contract_id without a call-off is refused by the
-    #: database.
+    #: What the database guarantees is only this: an order has an `rfq_id` or a `call_off_id`
+    #: (`ck_purchase_order_source`). It does not guarantee that a contract order carries a
+    #: `call_off_id`, because `contract_id` plus `rfq_id` with no call-off also passes. Setting both
+    #: on a contract order is a service rule, not a constraint.
     contract_id: Mapped[str | None] = mapped_column(String(36), index=True)
     call_off_id: Mapped[str | None] = mapped_column(String(36), index=True)
     supplier_id: Mapped[str] = mapped_column(String(36), index=True)

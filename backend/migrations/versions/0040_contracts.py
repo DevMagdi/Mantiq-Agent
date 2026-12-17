@@ -31,11 +31,15 @@ What this revision changes about existing rows:
   number a human typed into the agreed price.
 * ``price_history.item_key_norm`` is added and backfilled. ``item_key`` is the first RFQ line's
   description truncated to 120 characters, compared by exact equality; a normalised contract key
-  never equals a raw history key, and anything longer than 120 characters could never match at all.
-  The comparison would return empty, which reads as "no samples" rather than as an error. The
-  backfill writes the same normalisation the service applies, so both sides of the join are
-  comparable. ``item_key`` is left exactly as it is: it is the observed string, and rewriting history
-  is not this revision's job.
+  agrees with a raw history key only where normalisation changes nothing, so the two part company as
+  soon as the description carries punctuation or a unit written against the number. Measured: a
+  178-character comma-separated specification did not match before this change and does now; a
+  125-character description and its prefix already agreed. The comparison returning empty reads as
+  "no samples" rather than as an error, which is why the failure was invisible. The backfill truncates
+  first and then normalises, the order the service must use, so both sides of the join compute from
+  the same prefix. ``item_key`` is left exactly as it is: it is the observed string, and rewriting
+  history is not this revision's job. ``item_key_capped`` records that the raw key exceeded the cap,
+  because a truncated key is not an identifier and resolution must not treat it as one.
 
 The invariant "an order and an approval come from an RFQ or from a call-off, never from neither" is
 a CHECK constraint on both tables, added inside the ``batch_alter_table`` blocks this revision needs
@@ -50,6 +54,7 @@ is not a ledger, and an amendment that can be rewritten is not an amendment.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Sequence
 
@@ -95,13 +100,13 @@ def normalise_item_key(value: str | None) -> str:
 
     The raw string is truncated to 120 characters first, then casefolded, with every run of non-word
     characters collapsed to one space, digit runs split from letter runs, and trimmed.
-    `app.services.contracts.normalise_item_key` must apply exactly this rule, in this order, and a
-    test asserts the two agree, because a divergence makes every contract price look absent rather
-    than wrong.
+    `app.services.contracts.normalise_item_key` must apply exactly this rule, in this order, and the
+    build must add a test asserting the two agree, because a divergence makes every contract price
+    look absent rather than wrong.
     """
     # Truncated first, then normalised, on both sides. `price_history.item_key` is cut to 120 raw
     # characters when it is written, so normalising a longer string here and a shorter one there
-    # would compute the key from two different prefixes and the two would never meet: the silent
+    # would compute the key from two different prefixes and the two would disagree: the silent
     # "no samples" result this column exists to prevent, arriving for exactly the long industrial
     # descriptions the feature is for.
     text = re.sub(r"[\W_]+", " ", (value or "")[:ITEM_KEY_MAX].casefold(), flags=re.UNICODE)
@@ -110,6 +115,26 @@ def normalise_item_key(value: str | None) -> str:
     # specification never match, which is the miss this whole column exists to avoid.
     text = re.sub(r"(?<=\d)(?=[^\d\s])|(?<=[^\d\s])(?=\d)", " ", text)
     return " ".join(text.split())[:ITEM_KEY_MAX]
+
+
+def item_key_capped(value: str | None) -> bool:
+    """Whether the raw key was longer than the cap, so its normalised form is a truncation.
+
+    A capped key is not an exact identifier: two descriptions that agree for the first 120
+    characters produce the same key and may be different items. Resolution sends a capped match to
+    the buyer instead of treating it as an exact hit.
+    """
+    return len(value or "") > ITEM_KEY_MAX
+
+
+def item_key_digest(value: str | None) -> str:
+    """A short digest of the raw key, so two descriptions that share a truncated key can coexist.
+
+    `uq_price_agreement_line_tier` includes it: without the digest, two hose assemblies identical to
+    character 120 and different after it could not both exist on one rate card, and whichever did
+    exist would be applied to the other as an exact match.
+    """
+    return hashlib.sha256((value or "").encode()).hexdigest()[:32]
 
 
 def _audit_columns() -> list[sa.Column]:
@@ -186,6 +211,7 @@ def upgrade() -> None:
         sa.Column("item_id", sa.String(36)),
         sa.Column("item_key", sa.String(200), nullable=False, server_default=""),
         sa.Column("item_key_norm", sa.String(200), nullable=False, server_default=""),
+        sa.Column("item_key_capped", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("category_code", sa.String(60)),
         sa.Column("taxonomy_code", sa.String(20)),
         sa.Column("description", sa.String(400), nullable=False),
@@ -244,6 +270,8 @@ def upgrade() -> None:
         sa.Column("item_id", sa.String(36)),
         sa.Column("item_key", sa.String(200), nullable=False, server_default=""),
         sa.Column("item_key_norm", sa.String(200), nullable=False, server_default=""),
+        sa.Column("item_key_capped", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column("item_key_digest", sa.String(32), nullable=False, server_default=""),
         sa.Column("category_code", sa.String(60)),
         sa.Column("description", sa.String(400), nullable=False, server_default=""),
         sa.Column("uom", sa.String(16), nullable=False, server_default="pcs"),
@@ -258,7 +286,9 @@ def upgrade() -> None:
         sa.Column("valid_to", sa.Date()),
         sa.Column("notes", sa.String(400), nullable=False, server_default=""),
         *_stamp_columns(),
-        sa.UniqueConstraint("price_agreement_id", "item_key_norm", "min_qty",
+        # The digest is in the key so two descriptions that share a truncated key can both exist;
+        # without it the second is refused and the first is applied to it as an exact match.
+        sa.UniqueConstraint("price_agreement_id", "item_key_norm", "item_key_digest", "min_qty",
                             name="uq_price_agreement_line_tier"),
         sa.CheckConstraint("unit_price >= 0", name="ck_price_agreement_line_price"),
         sa.CheckConstraint("max_qty IS NULL OR max_qty >= min_qty", name="ck_price_agreement_line_tier"),
@@ -294,6 +324,9 @@ def upgrade() -> None:
         sa.Column("approved_by", sa.String(36)),
         sa.Column("approved_at", TS),
         sa.Column("po_id", sa.String(36)),
+        #: The call-off this one replaces. A correction is a new call-off and a new order, and without
+        #: this link the trail is a release, an unrelease and an unrelated document.
+        sa.Column("supersedes_call_off_id", sa.String(36)),
         sa.Column("notes", sa.Text(), nullable=False, server_default=""),
         *_audit_columns(),
         sa.UniqueConstraint("tenant_id", "code", name="uq_contract_call_off_tenant_code"),
@@ -308,6 +341,8 @@ def upgrade() -> None:
     op.create_index("ix_contract_call_off_po_id", "contract_call_off", ["po_id"])
     op.create_index("ix_contract_call_off_contract_status", "contract_call_off",
                     ["contract_id", "status"])
+    op.create_index("ix_contract_call_off_supersedes_call_off_id", "contract_call_off",
+                    ["supersedes_call_off_id"])
 
     # ------------------------------------------------------------------ ledger, amendments, paper
     op.create_table(
@@ -338,6 +373,10 @@ def upgrade() -> None:
         sa.UniqueConstraint("tenant_id", "contract_id", "kind", "ref_type", "ref_id",
                             name="uq_contract_ledger_movement"),
         sa.CheckConstraint("amount > 0", name="ck_contract_ledger_amount"),
+        # A quantity movement against no line would count against no ceiling at all. The line is
+        # still nullable for a value-only release; what this refuses is a quantity with nowhere to go.
+        sa.CheckConstraint("quantity IS NULL OR contract_line_id IS NOT NULL",
+                           name="ck_contract_ledger_quantity_line"),
     )
     op.create_index("ix_contract_ledger_tenant_id", "contract_ledger", ["tenant_id"])
     op.create_index("ix_contract_ledger_contract_id", "contract_ledger", ["contract_id"])
@@ -440,19 +479,23 @@ def upgrade() -> None:
 
     # The normalised price key, and the backfill that makes existing observations comparable.
     op.add_column("price_history", sa.Column("item_key_norm", sa.String(200)))
+    op.add_column("price_history", sa.Column("item_key_capped", sa.Boolean(),
+                                             nullable=False, server_default=sa.false()))
     op.create_index("ix_price_history_item_key_norm", "price_history", ["tenant_id", "item_key_norm"])
     history = sa.table(
         "price_history",
         sa.column("id", sa.String),
         sa.column("item_key", sa.String),
         sa.column("item_key_norm", sa.String),
+        sa.column("item_key_capped", sa.Boolean),
     )
     bind = op.get_bind()
     rows = bind.execute(sa.select(history.c.id, history.c.item_key)
                         .where(history.c.item_key_norm.is_(None))).mappings().all()
     for row in rows:
         bind.execute(sa.update(history).where(history.c.id == row["id"])
-                     .values(item_key_norm=normalise_item_key(row["item_key"])))
+                     .values(item_key_norm=normalise_item_key(row["item_key"]),
+                             item_key_capped=item_key_capped(row["item_key"])))
     print(f"price history: {len(rows)} row(s) given a normalised item key")
 
     # Batch on SQLite, plain ALTER on PostgreSQL. Nothing is rewritten: every existing row has an
@@ -506,6 +549,7 @@ def downgrade() -> None:
         batch.alter_column("rfq_id", existing_type=sa.String(36), nullable=False)
 
     op.drop_index("ix_price_history_item_key_norm", table_name="price_history")
+    op.drop_column("price_history", "item_key_capped")
     op.drop_column("price_history", "item_key_norm")
 
     op.drop_index("ix_approval_amendment_id", table_name="approval")
