@@ -67,6 +67,7 @@ Two honest limits:
 | `WHATSAPP_TOKEN` | `cloud_api` only — permanent system-user token. |
 | `WHATSAPP_PHONE_ID` | `cloud_api` only — phone number id. |
 | `WHATSAPP_VERIFY_TOKEN` | `cloud_api` only — echoed back by the Meta verification handshake. |
+| `INBOUND_EMAIL_SECRET` | Shared secret for the e-mail inbound webhook: the relay signs the body with it and sends `x-inbound-signature` (HMAC-SHA256, hex). Empty in dev; required in staging/production, where an unsigned webhook is refused. |
 | `WHATSAPP_ENABLED` | Deployment switch for the feature (a tenant flag narrows it further). |
 
 ### Twilio (WhatsApp + SMS)
