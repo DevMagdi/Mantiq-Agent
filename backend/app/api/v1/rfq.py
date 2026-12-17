@@ -271,8 +271,10 @@ async def preview(rfq_id: str, ctx: Context = Depends(require("rfq:read")), loca
 
 @router.post("/rfqs/{rfq_id}/reminders", summary="Run the reminder cadence for this RFQ")
 async def reminders(rfq_id: str, ctx: Context = Depends(require("rfq:send"))):
-    await _tenant_rfq(ctx, rfq_id)
-    result = await send_reminders(ctx.session, ctx.tenant)
+    rfq = await _tenant_rfq(ctx, rfq_id)
+    # Scoped to this RFQ: the tenant-wide sweep belongs to the scheduler, and a reminder for one request
+    # must not message the suppliers of every other one (or close the expired ones).
+    result = await send_reminders(ctx.session, ctx.tenant, rfq_id=rfq.id)
     await ctx.session.commit()
     return result
 
