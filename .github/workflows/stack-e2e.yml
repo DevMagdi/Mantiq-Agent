@@ -13,15 +13,12 @@ name: Stack E2E
 # `Prove the least-privilege role, RLS and the storage adapter in use` and
 # `Prove the web container serves the built bundle`.
 #
-# THE OBJECT STORE IS OMITTED, ON PURPOSE AND OUT LOUD. `deploy/docker-compose.yml` ships a `minio`
-# service on `minio/minio:latest`, and that image no longer exists: Docker Hub answers 404 for the
-# repository and MinIO's binary host answers 410 for the server, so the stack as shipped cannot be
-# pulled. This job therefore runs the product's own documented dev storage mode instead -
-# `docs/DECISIONS.md` #5, "No MinIO in dev. LocalStorage implements the same StorageAdapter protocol
-# under backend/var/storage" - through the second compose file below, and it asserts in the log that
-# the adapter really is LocalStorage. Everything else is the shipped stack, unmodified. A green run
-# here means "the deployment works with the object store omitted"; it does not mean S3 works, and the
-# job says so rather than leaving that inference to a reader.
+# The object store is part of the stack and is exercised: `object-store` is a VersityGW S3 gateway
+# (deploy/docker-compose.yml), because the `minio/minio:latest` image this file used to pin no longer
+# exists - minio/minio is archived and source-only, Docker Hub answers 404 for it, and MinIO's binary
+# host answers 410 for the server. The upload proof below therefore crosses the real S3 path, and the
+# adapter proof asserts the API resolved S3Storage against that endpoint rather than quietly falling
+# back to local disk.
 #
 # Where it runs: main (the commit that ships), `ci/**` (where this job is built and where the runs
 # that prove it live), and on demand. Not on every feature branch: one of these runs builds four
@@ -45,9 +42,7 @@ permissions:
   contents: read
 
 env:
-  # Both files, always: the shipped stack plus the documented dev-storage overlay. Every `docker
-  # compose` call in this workflow therefore sees the same project, including `config` and `ps`.
-  COMPOSE_FILE: deploy/docker-compose.yml:deploy/docker-compose.no-object-store.yml
+  COMPOSE_FILE: deploy/docker-compose.yml
   # The stack's own credentials. They are per-run and disposable: `docker compose down -v` at the
   # end of the job destroys the database they protect.
   POSTGRES_PASSWORD: ci-postgres-password
@@ -56,6 +51,9 @@ env:
   # Given explicitly so `procureai bootstrap` never generates a SuperAdmin password into a report
   # that could reach this log. Disposable, like the rest of this stack's credentials.
   CI_SUPERADMIN_PASSWORD: ci-superadmin-0123456789abcdef
+  # The object store's root credentials. Disposable, like the rest of this stack's.
+  OBJECT_STORE_ACCESS_KEY: ci-object-store
+  OBJECT_STORE_SECRET_KEY: ci-object-store-secret
   # Migrations, bootstrap and the demo seed run as the database owner (the role the postgres image
   # creates). The API never uses this URL: it connects as `procureai_login`, which inherits
   # `procureai_app` and is therefore subject to every tenant policy.
@@ -88,54 +86,57 @@ jobs:
           # /accounting, /accounting/reports and /accounting/setup. This is the stack's own switch,
           # forwarded by deploy/docker-compose.yml - not a test-only override.
           ACCOUNTING_ENABLED=true
+          OBJECT_STORE_ACCESS_KEY=${OBJECT_STORE_ACCESS_KEY}
+          OBJECT_STORE_SECRET_KEY=${OBJECT_STORE_SECRET_KEY}
           EOF
           cat deploy/.env | sed 's/^\(SECRET_KEY\|ENCRYPTION_MASTER_KEY\)=.*/\1=***/'
 
       # A green run that quietly dropped a service is the failure mode this whole job exists to
       # catch, so the environment is described in the log before anything starts, and the two claims
       # it rests on are asserted rather than narrated.
+      # A green run that quietly dropped a service is the failure mode this whole job exists to
+      # catch, so the environment is described in the log before anything starts, and the claims it
+      # rests on are asserted rather than narrated.
       - name: Say what this environment is
         run: |
           set -eu
-          bucket=$(docker compose config --format json | jq -r '.services.api.environment.AWS_STORAGE_BUCKET // ""')
-          if [ -n "$bucket" ]; then
-            echo "::error::this job runs the dev-storage mode, but the API was given bucket '$bucket'"
-            exit 1
-          fi
-          cat <<'BANNER'
+          config=$(docker compose config --format json)
+          bucket=$(printf '%s' "$config" | jq -r '.services.api.environment.AWS_STORAGE_BUCKET // ""')
+          endpoint=$(printf '%s' "$config" | jq -r '.services.api.environment.AWS_ENDPOINT // ""')
+          echo "api storage: bucket=$bucket endpoint=$endpoint"
+          [ -n "$bucket" ] || { echo "::error::the API was given no bucket: this run would be testing local disk, not object storage"; exit 1; }
+          [ -n "$endpoint" ] || { echo "::error::the API was given no AWS_ENDPOINT"; exit 1; }
+          cat <<BANNER
           ======================================================================================
-           OBJECT STORE: OMITTED. This is not the full shipped stack.
+           STACK: the shipped compose stack, object store included.
 
-           deploy/docker-compose.yml ships a `minio` service on `minio/minio:latest`. That image no
-           longer exists (Docker Hub 404 for the repository and the tag; MinIO's own binary host
-           answers 410 Gone for the server), so the stack as shipped cannot be pulled at all. This
-           run uses the product's documented dev storage mode instead (docs/DECISIONS.md #5:
-           "No MinIO in dev. LocalStorage implements the same StorageAdapter protocol under
-           backend/var/storage"), via deploy/docker-compose.no-object-store.yml.
+           deploy/docker-compose.yml runs `object-store` (VersityGW, Apache-2.0, S3 over a POSIX
+           filesystem) because `minio/minio:latest` - the image this file used to pin - no longer
+           exists: minio/minio is archived and source-only, Docker Hub answers 404 for the image,
+           and dl.min.io answers 410 for the server binary. VersityGW speaks the same S3 API the
+           application already uses, so nothing in the product changed.
 
-           Consequence, stated so nobody has to infer it: a green run here proves the deployment
-           works with LocalStorage. It does NOT prove S3/MinIO works. The `minio` and `minio-init`
-           services are not started, and a later step asserts that the adapter in use is
-           LocalStorage rather than reporting it.
+           This run therefore exercises the real storage path: the API resolves S3Storage against
+           $endpoint, `object-store-init` creates the bucket the application never creates itself,
+           and a later step uploads a file and compares the stored object's sha256 with the file it
+           sent. APP_ENV is dev (the compose default) with the deterministic provider fakes: this
+           proves a dev-shaped single-node deployment, not a staging or production boot, which
+           refuses to start without real vendor credentials and without the demo password.
           ======================================================================================
           BANNER
-          echo "compose project services (all defined): $(docker compose config --services | sort | tr '\n' ' ')"
 
-      - name: Build and start the stack
+      - name: Build and start the shipped stack
         run: |
           set -eu
-          # Named explicitly, so `minio` and `minio-init` are not started even though the shipped
-          # file defines them. Everything else is the shipped stack, built from the shipped files.
-          docker compose up -d --build db redis migrate api worker beat web otel-collector
+          docker compose up -d --build
           docker compose ps -a
           running=$(docker compose ps --services --status running | sort | tr '\n' ' ')
           echo "running: $running"
-          for service in db redis api worker beat web otel-collector; do
+          # Every service the deployment needs, including the object store: a stack that comes up
+          # without it would pass a browser suite and fail the first upload at a client.
+          for service in db redis object-store api worker beat web otel-collector; do
             echo "$running" | grep -qw "$service" || { echo "::error::$service is not running"; exit 1; }
           done
-          if echo "$running" | grep -qw minio; then
-            echo "::error::minio is running, but this job is the object-store-omitted mode"; exit 1
-          fi
 
       # `/ready`, not `/api/v1/ready`: the readiness probe is mounted on the app itself
       # (`app/main.py::_install_system_routes`), and there is no /api/v1/ready route. It is a real
@@ -355,15 +356,13 @@ jobs:
 
               storage = registry.resolve("storage")
               adapter = type(storage).__name__
-              print(f"storage adapter: {adapter} (bucket={settings.aws_storage_bucket!r})")
-              assert adapter == "LocalStorage", (
-                  f"this job runs the object-store-omitted mode, but the API resolved {adapter}")
-              assert not settings.aws_storage_bucket, (
-                  f"AWS_STORAGE_BUCKET is {settings.aws_storage_bucket!r}, so this run would be "
-                  "claiming object storage it never reached")
-              assert not settings.aws_endpoint, (
-                  f"AWS_ENDPOINT still points at {settings.aws_endpoint!r}: the stack would describe "
-                  "an object store it does not run")
+              print(f"storage adapter: {adapter} (bucket={settings.aws_storage_bucket!r}, "
+                    f"endpoint={settings.aws_endpoint!r})")
+              assert adapter == "S3Storage", (
+                  f"the stack ships an object store, but the API resolved {adapter}")
+              assert settings.aws_storage_bucket, "the API was given no bucket"
+              assert settings.aws_endpoint.endswith(":7070"), (
+                  f"AWS_ENDPOINT is {settings.aws_endpoint!r}, not the object-store service")
 
               # The privileges, not a log line: the application role must not be able to create a
               # table. If it can, it holds DDL rights and every policy above is decoration.
@@ -388,14 +387,16 @@ jobs:
       # it posts a real file through nginx, reads the attachment row inside the API container, and
       # compares the sha256 of the object on disk with the sha256 of the file it sent.
       #
-      # The product has no download route for intake attachments (`documents.py` renders PO, invoice
-      # and receipt PDFs and never reads storage), so the read-back happens where the object is: in
-      # the adapter's own directory inside the container serving the API. If the adapter were still
-      # S3Storage this step fails at the first compare instead of implying uploads were untested.
+      # The bytes go through the real S3 gateway, not local disk: the read-back below asks the
+      # object store for the object the API wrote (aws s3api head-object / get-object against
+      # object-store:7070) and compares its sha256 with the file that was uploaded. If the API had
+      # fallen back to LocalStorage, or the bucket were missing, this fails at the first compare
+      # instead of implying uploads were tested.
       - name: Prove an upload reaches the storage adapter and the disk
         run: |
           set -eu
           BASE=http://localhost:8080
+          bucket=${AWS_STORAGE_BUCKET:-procureai}
           fail() { echo "::error::$1"; exit 1; }
 
           token=$(curl -fsS -X POST "$BASE/api/v1/auth/login" \
@@ -448,12 +449,16 @@ jobs:
             *) fail "unexpected storage key: $key" ;;
           esac
 
-          # The object itself, in the container that serves the API, under the key the row names.
-          stored=$(docker compose exec -T api sha256sum "/app/var/storage/$key" | awk '{print $1}') \
-            || fail "no object at /app/var/storage/$key in the api container"
+          # The object itself, read back out of the object store by a client that is not the API.
+          stored_out=$(docker compose run --rm --no-deps -T --entrypoint sh \
+            -e AWS_ACCESS_KEY_ID="$OBJECT_STORE_ACCESS_KEY" \
+            -e AWS_SECRET_ACCESS_KEY="$OBJECT_STORE_SECRET_KEY" \
+            object-store-init -c \
+            "aws --endpoint-url http://object-store:7070 s3 cp s3://$bucket/$key - | sha256sum") \
+            || fail "the object store would not return s3://$bucket/$key"
+          stored=$(printf '%s' "$stored_out" | awk '{print $1}')
           [ "$stored" = "$want" ] || fail "the stored object's sha256 ($stored) is not the uploaded file's ($want)"
-          size=$(docker compose exec -T api stat -c %s "/app/var/storage/$key")
-          echo "stored object: /app/var/storage/$key, $size bytes, sha256 matches the uploaded file"
+          echo "stored object: s3://$bucket/$key, sha256 matches the uploaded file"
 
       # The `web` image is nginx serving `frontend/dist` from the multi-stage build. A `vite preview`
       # server, a dev server or a stale image all answer 200 on `/`, so the assertions are about what

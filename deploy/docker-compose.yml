@@ -31,10 +31,12 @@ x-api-env: &api-env
   SEARCH_PROVIDER: ${SEARCH_PROVIDER:-fake}
   PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-fake}
   ERP_PROVIDER: ${ERP_PROVIDER:-file}
-  AWS_ENDPOINT: http://minio:9000
+  # The S3 gateway below. Path-style addressing (the adapter sets it) is what makes a non-AWS
+  # endpoint work.
+  AWS_ENDPOINT: http://object-store:7070
   AWS_STORAGE_BUCKET: ${AWS_STORAGE_BUCKET:-procureai}
-  AWS_ACCESS_KEY: ${MINIO_ROOT_USER:-procureai}
-  AWS_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-procureai-secret}
+  AWS_ACCESS_KEY: ${OBJECT_STORE_ACCESS_KEY:-procureai}
+  AWS_SECRET_KEY: ${OBJECT_STORE_SECRET_KEY:-procureai-secret}
   OTEL_ENABLED: ${OTEL_ENABLED:-false}
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
   # Deployment switches that decide which modules exist at all. Forwarded so an operator can turn
@@ -77,14 +79,26 @@ services:
       retries: 5
     restart: unless-stopped
 
-  minio:
-    image: minio/minio:latest
-    command: ["server", "/data", "--console-address", ":9001"]
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-procureai}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-procureai-secret}
+  # Object storage. This was `minio/minio:latest`, which no longer exists: minio/minio is archived and
+  # source-only (no pre-compiled binaries, Docker Hub answers 404 for the image, dl.min.io answers 410
+  # for the server), so a fresh `docker compose up` could not pull the stack at all. VersityGW is an
+  # Apache-2.0 S3 gateway over a POSIX filesystem: same S3 API, same path-style addressing, no vendor
+  # account.
+  object-store:
+    image: versity/versitygw:latest
+    command:
+      - "--access"
+      - "${OBJECT_STORE_ACCESS_KEY:-procureai}"
+      - "--secret"
+      - "${OBJECT_STORE_SECRET_KEY:-procureai-secret}"
+      - "--port"
+      - ":7070"
+      - "posix"
+      - "--versioning-dir"
+      - "/var/lib/versitygw/versions"
+      - "/var/lib/versitygw/data"
     volumes:
-      - minio-data:/data
+      - object-data:/var/lib/versitygw
     restart: unless-stopped
 
   migrate:
@@ -149,18 +163,14 @@ services:
   #
   # Not a dependency of `api`: a deployment that has no object store (the documented dev mode in
   # docs/DECISIONS.md #5, `AWS_STORAGE_BUCKET` empty and LocalStorage in use) must be able to start
-  # the rest of the stack. The retry loop covers the race with MinIO's own startup.
-  #
-  # UNEXERCISED as of this commit: minio/minio:latest no longer exists, so nothing in CI can run
-  # this service. It is here so the object store is not left half-wired, and it must be run once a
-  # store image is chosen.
-  minio-init:
+  # the rest of the stack. The retry loop covers the race with the gateway's own startup.
+  object-store-init:
     image: amazon/aws-cli:latest
     environment:
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-procureai}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-procureai-secret}
+      AWS_ACCESS_KEY_ID: ${OBJECT_STORE_ACCESS_KEY:-procureai}
+      AWS_SECRET_ACCESS_KEY: ${OBJECT_STORE_SECRET_KEY:-procureai-secret}
       AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
-      AWS_ENDPOINT: http://minio:9000
+      AWS_ENDPOINT: http://object-store:7070
       AWS_STORAGE_BUCKET: ${AWS_STORAGE_BUCKET:-procureai}
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -178,7 +188,7 @@ services:
         done
         echo "bucket $$AWS_STORAGE_BUCKET ready"
     depends_on:
-      minio: {condition: service_started}
+      object-store: {condition: service_started}
     restart: "no"
 
   web:
@@ -201,4 +211,4 @@ services:
 volumes:
   db-data:
   redis-data:
-  minio-data:
+  object-data:

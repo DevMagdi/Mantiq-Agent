@@ -13,11 +13,13 @@ processors:
 exporters:
   debug:
     verbosity: normal
-  # point this at Tempo/Jaeger/your APM in a real deployment
+  # Point this at Tempo/Jaeger/your APM in a real deployment by setting OTEL_UPSTREAM_ENDPOINT (and
+  # adding an `authorization` header if the vendor needs one). It is not in a pipeline below, but the
+  # collector validates every exporter it is given, used or not: with the variable unset it refused to
+  # start with "exporters::otlphttp/upstream: at least one endpoint must be specified" and
+  # crash-looped, which took the whole stack down with it.
   otlphttp/upstream:
-    endpoint: ${env:OTEL_UPSTREAM_ENDPOINT}
-    headers:
-      authorization: ${env:OTEL_UPSTREAM_TOKEN}
+    endpoint: ${env:OTEL_UPSTREAM_ENDPOINT:-http://127.0.0.1:4318}
 
 service:
   pipelines:
