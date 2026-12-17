@@ -61,19 +61,14 @@ reading the trail reads a fiction. The schema is the audit evidence; inventing d
 NOT NULL constraint is the shortcut this codebase has spent a year removing.
 
 **The cost is larger than the schema change, and the first revision understated it.** It said five
-call sites. A grep for `rfq_id` on a purchase order returns at least fifteen, and three are crashes
-rather than gaps: `approval.py:413` raises `NoResultFound` and it is the only place authority is
-enforced, so on a call-off nothing is checked at all; `po.py:181-186` dereferences `rfq.code`,
-`rfq.incoterm`, `rfq.delivery_location` and `rfq.payment_terms` while writing `document_html`, so
-creating a contract order fails; `po_cancel.py:145` resolves the RFQ to `None` and passes it to
-`authority()`, which reads the requester and buyer off `None`, so the segregation set is empty and any
-holder of the approver role with a limit can cancel a contract order. The rest is silence:
-`analytics.py:148` puts the money in `Uncategorised`, `analytics.py:251` drops it from the buyer
-report, `award_link.py:92` calls it awardless, `receiving.py:240/379/470` and `invoicing.py:285` skip
-budget consumption, `audit_package.py:83` produces a bundle with no approvals, `p2p` writes
-`rfq_sent` and `offers_received` rows for a competition that never happened, and the approvals inbox
-groups chains by `rfq_id` so every call-off approval lands in one unlabelled `None` bucket. That last
-one is the screen the default approval path depends on.
+call sites. There are fifteen, listed once in section 1 of the design; this decision does not restate
+the list, because a list in two documents drifts and this one already did. Three of the fifteen are
+crashes rather than gaps, and they are worth naming here because they define the work:
+`approval.py:413` raises `NoResultFound` in the only place authority is enforced, so on a call-off
+nothing is checked at all; `po.py:181-186` dereferences the RFQ while writing `document_html`, so
+creating a contract order fails; `po_cancel.py:145` passes `None` into `authority()`, so the
+segregation set is empty and any holder of the approver role with a limit can cancel a contract
+order.
 
 That list is in the design as a build checklist. A design that stops at the schema hands the team a
 feature that crashes on its first document.
@@ -309,36 +304,52 @@ percentage.
 
 ### 15. The price key is normalised on both sides, and stored
 
-**Decision.** `normalise_item_key` truncates the raw string to 120 characters **first**, then
-casefolds, collapses non-word runs, splits digit runs from letter runs, and trims. It is applied when
-a key is written, and stored as `item_key_norm` on `price_history`, `contract_line` and
-`price_agreement_line`. Comparisons join on it.
+**Decision.** `normalise_item_key` lives in `services/numbers.py` beside `normalize_uom`, and it
+truncates the raw string to 120 characters, maps Arabic-Indic and Persian numerals to ASCII through
+`normalize_digits`, casefolds, collapses non-word runs, splits digit runs from letter runs, and trims.
+It is applied when a key is written, and stored as `item_key_norm` on `price_history`, `contract_line`
+and `price_agreement_line`. Comparisons join on it.
 
 **Why.** The first revision assumed a normalised contract key would meet `price_history.item_key` in
-the middle. The reason it does not is narrower than "never": the two meet when normalisation changes
-nothing, and part company as soon as the description carries punctuation, a doubled space or a unit
-written against the number. Measured: a 125-character description and its 120-character prefix already
-agreed, a 107-character specification agreed, and a 178-character comma-separated specification did
-not. That last shape is an ordinary industrial line item, and truncating first makes both sides
-compute from the same prefix, so they agree in every case rather than only the short ones. The
-comparison returning empty reads as "no samples" rather than as an error, which is why the failure
-would have been invisible.
+the middle. The exact reason, third attempt and the one that survives a probe: for a description of
+120 characters or fewer both orders compute from the identical string and always agree, punctuation
+or not. They disagree only when the raw description is longer than 120 and normalising its first 120
+characters collapses it below 120, which pulls characters from beyond the cut under one order and not
+the other. A doubled space shortens the text, so it can only matter past the cap; a unit written
+against the number lengthens it, so it makes agreement more likely. Measured: a 178-character
+comma-separated specification did not match before this change and does now; a 125-character
+description and its 120-character prefix already agreed. Truncating first removes the disagreeing
+case. The comparison returning empty reads as "no samples" rather than as an error, which is why the
+failure would have been invisible.
 
 **Why stored rather than computed.** A normalised expression on both sides would need an expression
 index and the same function in two places. A stored column is comparable, indexable, and backfillable
 in one pass. The cost is that two writers must agree, which is what the shared test asserts.
 
+**Why the numerals are not optional.** The default locale is `ar` and every other parse path in the
+product already accepts Arabic-Indic digits, so a normaliser that skips `normalize_digits` makes
+`حديد ١٢ مم` and `حديد 12 مم` different keys. That is the same silent no-samples failure as the
+punctuation case, arriving through the one rule this design did not inherit from `numbers.py`, and
+fixing it later means re-backfilling every stored key. The function goes in `numbers.py` rather than a
+new module for the same reason: it is the same kind of function, and the next normaliser should not
+have to rediscover the rule.
+
 **Why the order matters.** `price_history.item_key` is truncated to 120 raw characters when it is
 written, so normalising a longer string on the contract side computes from a different prefix and the
 two disagree for exactly the long descriptions the feature is for. Both sides truncate first.
 
-**The cap is a matching rule now, so it is handled as one.** Two specifications identical to
-character 120 and different after it produce the same key. `item_key_capped` records that the key is
-a truncation and such a key never produces `item_exact`: it always goes to the picker, because a
-truncation is not an identifier. `item_key_digest`, a digest of the raw string, joins the tier unique
-constraint so two such lines can both exist on a rate card; without it the second is refused and the
-first is applied to it as an exact match. The first revision had neither and no risk row for it,
-which was the second of the two blockers in this round.
+**The cap is a matching rule now, so it is handled as one, in three places.** Two specifications
+identical to character 120 and different after it produce the same key.
+`item_key_capped` records that a key is a truncation, and such a key never produces `item_exact`.
+`raw_key_digest` joins the tier unique constraint so two such lines can both exist, and it is
+**empty unless the key is capped**: an unconditional digest would also let `Rebar 12mm B420D` and
+`rebar, 12 mm b420d` be stored twice on one rate card, which is the duplicate the normaliser exists
+to refuse, and it would be expensive to tighten later once the duplicates are in. And the cap is
+computed on the **incoming** description, not only read off the candidate, because a requisition line
+stores no key and no flag: without that, a long description whose first 120 characters match a short
+agreement line resolves as exact from a truncated input.
+`price_history` carries no capped flag at all: its key is already truncated when written, so the flag
+could never be true for history and would claim a capability it does not have.
 
 **Every writer, not just the extraction path.** `services/extraction.py` writes the key from a
 supplier reply; `services/seed.py:_make_price_history` writes the demo tenant's. Missing the second
@@ -347,8 +358,9 @@ asked for the feature. `benchmark_price` keeps the raw key and is compared by ex
 a market series, not a contract price, and this design does not claim otherwise.
 
 **What the build must prove, and does not yet.** A test that the migration's normaliser and the
-service's agree, and a test that a capped key is never reported as `item_exact`. Neither exists in
-this branch: they are requirements on the build, not facts about the head.
+service's agree, an Arabic-numeral pair so the digits rule cannot regress, and a test that a capped
+key is never reported as `item_exact`. None exists in this branch: they are requirements on the
+build, not facts about the head.
 
 **Rejected: normalising only on read.** It leaves the history raw and makes every query carry the
 function, and the truncation rule has to be re-derived at each site.
@@ -397,12 +409,27 @@ and supplier scorecards (a contracted line has a promised date to measure agains
 | Two approved call-offs exhaust the ceiling between them | both pass the advisory check, both issue | the authoritative check is inside `lock_for_update(contract)` at issue; the second fails with the shortfall named |
 | Price comparison silently finds nothing | raw against normalised keys, or a key over 120 characters | `item_key_norm` on both sides, backfilled, with a shared test |
 | A unit comparison runs one to one | `drum` against `pcs` returns 1.0 | the plausibility rule, and `unit_conversion` as the override |
-| A capped key prices the wrong item | two specifications identical to 120 characters, one applied to the other as an exact match | `item_key_capped` sends every capped match to the picker, and `item_key_digest` lets both lines exist so the resolver reports ambiguity instead of picking |
+| A capped key prices the wrong item | two specifications identical to 120 characters, one applied to the other as an exact match | `item_key_capped` sends every capped match to the picker, and `raw_key_digest` lets both lines exist so the resolver reports ambiguity instead of picking |
 | A correction loses its trail | a release, an unrelease and an unrelated call-off | `supersedes_call_off_id` on the successor and the successor's code in the unrelease reason |
 | The rail shows a competition that never happened | `p2p` writes `rfq_sent` and `offers_received` from the RFQ it does not have | `derive_stage` and `record_stage` corrected, and the frontend renders `stages()` per order |
 | A call-off approval completes the wrong chain | `pending_steps` filters `rfq_id IS NULL` and matches every standalone call-off approval in the tenant | scope `pending_steps` by the subject; a test with two open call-offs on different contracts |
 | The demo shows no contract prices | `seed.py` writes `price_history` without `item_key_norm` | named as a writer in decision 15, and a test asserts a seeded row is resolvable |
 | The migration collides with another branch | two heads, alembic refuses to upgrade | `test_migrations_graph.py` names the collision; this revision is 0040 and parents on `0039_sanctions_not_configured` |
+
+## Known costs, recorded rather than fixed
+
+**Alert idempotency exists twice.** The unique key on `contract_alert_log` is database-enforced on
+PostgreSQL and ignored on SQLite, because `NULLS NOT DISTINCT` is not a SQLite feature, so the
+service also checks for an existing row and the suite proves only the service half. That is the
+criticism this ADR makes of a stored balance beside a ledger, applied to itself: one rule, two
+implementations, and the one production relies on is the one the suite cannot reach. It is kept
+because the alternative is no constraint on PostgreSQL, which is worse. The `rls` job is the only
+place the database half can be exercised.
+
+**The normaliser exists twice.** The migration inlines its own copy so a later service change cannot
+alter what a historical backfill meant, and the service owns the canonical one. Two copies of a
+matching rule is the same hazard in a different place; the shared test is the only thing holding them
+together, which is why it is a build requirement rather than a nicety.
 
 ## Where this design is uncertain
 

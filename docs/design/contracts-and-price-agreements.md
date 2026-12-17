@@ -161,9 +161,14 @@ so a call-off past the line quantity is refused rather than rounded.
 
 `price_agreement` carries the supplier, the window, the kind (`rate_card`, `fixed_price`,
 `index_linked`, `discount`) and an optional `contract_id`. `price_agreement_line` carries one price:
-`item_key` and `item_key_norm`, or `category_code`, plus `uom`, `unit_price`, an optional
-`discount_pct`, a quantity tier (`min_qty` NOT NULL default 0, `max_qty` nullable), `moq`,
+`item_key`, `item_key_norm` and `raw_key_digest`, or `category_code`, plus `uom`, `unit_price`, an
+optional `discount_pct`, a quantity tier (`min_qty` NOT NULL default 0, `max_qty` nullable), `moq`,
 `lead_time_days`, an optional line-level validity window, and `contract_line_id`.
+
+`contract_line_id` is nullable and nothing enforces it: `services/contracts` sets it when a line is
+created under a contract and leaves it null on a standalone rate card. The call-off's JSON lines carry
+their own `contract_line_id`, so the two have to be kept in step by the service and neither is a
+constraint. It is in the register as a service guarantee for that reason.
 
 `min_qty` is NOT NULL on purpose. With a nullable tier start, PostgreSQL treats every NULL as
 distinct and `uq_price_agreement_line_tier` would let two prices for the same item at the same tier
@@ -201,7 +206,7 @@ Append-only, and the only source of what has been released. `kind` is `release` 
 Columns: `contract_id`, `contract_line_id`, `amount`, `currency`, `rate_to_base`, `amount_base`,
 `quantity`, `ref_type`, `ref_id`, `actor_type`, `actor_id`, `reason`, `created_at`.
 
-Three constraints, each closing a specific hole:
+Three constraints, each closing a specific hole (rows 5 to 7 of the register in section 4):
 
 * `UNIQUE (tenant_id, contract_id, kind, ref_type, ref_id)`: one movement of each kind per referenced
   document. This is the database backstop for the `_existing(kind, ref_type, ref_id)` guard
@@ -247,6 +252,33 @@ Two CHECK constraints are added, inside the `batch_alter_table` blocks the NOT N
 anyway: `purchase_order` must have an `rfq_id` or a `call_off_id`, and `approval` must have one of the
 three. They cost nothing extra because the table is recreated on SQLite regardless, and on PostgreSQL
 they are a plain `ALTER TABLE ... ADD CONSTRAINT`.
+
+### Guarantee register
+
+Every guarantee in this design, what holds it, and the test that proves it. A guarantee not marked
+`database` does not survive a caller that forgets it. This table is the only place a layer is stated;
+the prose above and below states the rule and nothing about who enforces it.
+
+| guarantee | layer | proving test |
+|---|---|---|
+| one code per tenant for a contract, a call-off, a price agreement | database | unique constraint, exercised by a duplicate insert |
+| period forward, ceiling non-negative, over-release non-negative, price non-negative, tier ordered | database | CHECK constraints |
+| an order has an RFQ or a call-off; an approval has an RFQ, a call-off or an amendment | database | `ck_purchase_order_source`, `ck_approval_source` |
+| one order per call-off | database | `uq_purchase_order_call_off` |
+| one release and one unrelease per document, permanently | database | `uq_contract_ledger_movement` |
+| a ledger movement is positive | database | `ck_contract_ledger_amount` |
+| a quantity movement names a contract line | database | `ck_contract_ledger_quantity_line` |
+| one price per item and tier, where two truncated keys may differ and everything else collides | database | `uq_price_agreement_line_tier` on norm, conditional raw digest, tier |
+| one alert per contract, line, kind and threshold | database on PostgreSQL, service on SQLite | the constraint plus the service's existence check; the suite proves the service half only |
+| tenant isolation on these nine tables | database on PostgreSQL | the RLS catalogue sweep in `test_rls_policies.py` |
+| the ledger, amendments and alert log cannot be edited or deleted | database on PostgreSQL | UPDATE and DELETE revoked from the application role |
+| a contract cannot be activated without a document hash | service | activation test with and without a hash |
+| an amendment that raises the ceiling carries an approval | service | amendment test asserting the approval row and the raiser's refusal |
+| a release names a line when the contract is line-based | service | release test on a line-based contract |
+| every call-off line carries a contract line | service | call-off test with an off-contract line refused; the lines are JSON, so no constraint can hold it |
+| segregation of duties on an award, a release and an amendment | service | one test per subject kind, each asserting a self-approval is refused |
+| a capped key is never treated as exact, on either side | service | two tests: a capped candidate, and a capped incoming description |
+| a line marked off contract routes to the RFQ, not to a call-off | service | routing test on a mixed requisition |
 
 ## 5. Buying against a contract
 
@@ -303,8 +335,8 @@ route the request (`intake.py`). Setting it does three things:
    off, or when the amount is at or below `contract_calloff_auto_approve_below` (default 0, so
    nothing skips), and a skipped approval is recorded with the buyer as actor and the setting as the
    reason;
-5. on approval, `create_po_for_call_off` issues the order, and issuing is what writes the release
-   (section 7).
+5. on approval, `create_po_for_call_off` issues the order. Issuing writes the release; the write
+   point is ADR decision 3 and is stated once there.
 
 ### The purchase order
 
@@ -773,12 +805,18 @@ failure would have been invisible.
 
 So the key is normalised on both sides, and stored:
 
-* `normalise_item_key` **truncates the raw string to 120 characters first**, then casefolds, then
-  collapses every run of non-word characters to one space, then splits a digit run from a letter run
-  (so `12mm` and `12 mm` are the same key, and `B420D` and `b 420 d` are), then trims. The order
-  matters: `price_history.item_key` is cut to 120 raw characters when it is written, so normalising
-  a longer string on the contract side would compute the key from a different prefix and the two
-  would never meet, for exactly the long industrial descriptions this feature exists for;
+* `normalise_item_key` **lives in `services/numbers.py`, beside `normalize_uom`**, because it is the
+  same kind of function and because it has to call `normalize_digits` first. It truncates the raw
+  string to 120 characters, maps Arabic-Indic and Persian numerals to ASCII, casefolds, collapses
+  every run of non-word characters to one space, splits a digit run from a letter run (so `12mm` and
+  `12 mm` are the same key, and `B420D` and `b 420 d` are), then trims. **The numerals are not
+  optional**: this product's default locale is `ar` and its whole parse path already accepts
+  Arabic-Indic digits, so without that step `حديد ١٢ مم` and `حديد 12 مم` are different keys, and the
+  miss is the same silent no-samples failure this section exists to fix, in the one place an Arabic
+  buyer would hit first. The order of the rest matters only past the cap: for a description of 120 characters or fewer the two orders compute from
+  the identical string and always agree. They disagree only when the raw description is longer than
+  120 and normalising its first 120 characters collapses it below 120, which pulls characters from
+  beyond the cut under one order and not the other;
 * `price_history.item_key_norm` is added and backfilled in migration 0040;
 * `contract_line` and `price_agreement_line` store `item_key_norm` and the unique tier constraint is
   on it;
@@ -789,14 +827,18 @@ So the key is normalised on both sides, and stored:
 * `benchmark_price` keeps the raw key and is compared by exact equality. It is not part of this
   comparison: it is a market series, not a contract price. The design says so rather than implying
   one key shape covers all three tables;
-* the build must add a test asserting the migration's normaliser and the service's agree, and one
-  asserting a capped key is never reported as `item_exact`. Neither exists yet: this is a requirement
-  on the build, not a fact about the current head.
+* the build must add three tests: the migration's normaliser and the service's agree, an
+  Arabic-numeral pair (`حديد ١٢ مم` against `حديد 12 مم`) so the digits rule cannot silently regress,
+  and a capped key never reported as `item_exact`. None exists yet: these are requirements on the
+  build, not facts about the current head.
 
 `item_key` itself is kept everywhere as the string that was actually written. The normalised form is
 a matching key, not a correction of what someone typed.
 
 ### The 120-character cap is now a matching rule, so it has to be handled
+
+The three rules below are rows 16 to 18 of the register in section 4; the layer and the proving test
+live there.
 
 The cap predates this design: `price_history` truncates the description to 120 characters when it
 writes it. What is new is what the cap now decides. Two hose assemblies identical to character 120,
@@ -812,11 +854,24 @@ Two mechanisms, both structural:
   raw key was longer than the cap, so its normalised form is a truncation. **A capped key never
   produces `item_exact`.** It always goes to the picker as a candidate, whatever the similarity
   score, because a key that is a truncation is not an identifier.
-* `item_key_digest` (a 32-character digest of the raw string, on `price_agreement_line`) is part of
-  `uq_price_agreement_line_tier`. Two descriptions that share a truncated key can therefore both
-  exist, and resolution sees two candidates with different prices, which is `PRICE_AGREEMENT_AMBIGUOUS`
-  and a pick. Without the digest the second line cannot be stored at all, and the collision is silent
-  in the other direction: a legitimate price is refused and the item is priced from its neighbour.
+* `raw_key_digest` (a digest of the **raw** string, on `price_agreement_line`, named so nobody
+  computes it from the norm) is part of `uq_price_agreement_line_tier`, **and it is empty unless the
+  key is capped**. Two descriptions that
+  share a truncated key can therefore both exist, and resolution sees two candidates with different
+  prices, which is `PRICE_AGREEMENT_AMBIGUOUS` and a pick. The condition is what keeps the duplicate
+  protection the normaliser exists for: an unconditional digest would let `Rebar 12mm B420D` and
+  `rebar, 12 mm b420d` normalise to one key, carry two digests, and both be stored, so the same item
+  could enter a rate card twice from two replies or two imports at two prices. Empty unless capped
+  gives both properties: truncated keys differ, everything else collides and is refused.
+* **The cap is computed on the incoming description as well as read off the candidate.** A
+  requisition line stores no key and no flag, so a long description whose first 120 characters equal a
+  short agreement line's key would otherwise resolve as `item_exact` even though the input is a
+  truncation. Resolution computes `item_key_capped(incoming)` and treats a capped input as a candidate
+  for the picker whatever the stored row says.
+* **`price_history` has no capped flag**, because it cannot have a true one: its `item_key` is already
+  truncated to 120 characters when it is written, so the flag would be false for every historical row
+  and the column would claim a capability it does not have. That table makes no exact-match decision,
+  so nothing is lost.
 
 What this costs: a rate card can hold two lines that look identical on screen up to 120 characters,
 so the screen shows the full description and the tier, and the picker shows both candidates. What it

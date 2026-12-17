@@ -1,56 +1,38 @@
 """contract management and price agreements (schema only)
 
 Revision ID: 0040_contracts
-Revises: 0038_audit_chain_unique  (PROVISIONAL, see below)
+Revises: 0039_sanctions_not_configured
 Create Date: 2026-12-17 00:00:00
 
-PROVISIONAL PARENT. This revision is 0040 because the seven pre-demo fixes take 0039 and land
-first. The fixes branch had not landed when this file was written, so its revision id is not known
-here and `down_revision` still names `0038_audit_chain_unique`. The two are siblings until that id
-arrives, and then this file takes it: one line, the literal below. A placeholder id was not used
-on purpose: alembic refuses to build a graph with a parent that does not exist, `conftest.py`
-migrates at import, and the whole suite would error before it asserted anything, which is the failure
-`tests/test_migrations_graph.py` exists to prevent. The migration graph test fails loudly on two
-heads, so the re-parent cannot be forgotten quietly.
+PARENT. This revision parents on the seven pre-demo fixes, which take 0039 and land first. The parent
+id is `0039_sanctions_not_configured`; the file is `0039_supplier_sanctions_not_configured.py`, which
+is not the id. Parent on the id. The parent must be present before this revision is applied or the
+graph is read: alembic refuses a parent that does not exist, `conftest.py` migrates at import, and the
+whole suite errors before it asserts anything. Merge order is fixes first, this second.
 
-Additive. Nine new tables and six nullable columns on three existing ones, plus one normalised
-key column on `price_history` that is backfilled. Nothing else is backfilled: a contract is a
-document that did not exist in this database before, and a fabricated one would be a legal record
-with no paper behind it.
+What this revision creates, and nothing more:
 
-What this revision changes about existing rows:
+* nine tables: contract, contract_line, price_agreement, price_agreement_line, contract_call_off,
+  contract_ledger, contract_amendment, contract_document, contract_alert_log;
+* six nullable columns on purchase_requisition, purchase_order and approval, with a partial unique
+  index on `purchase_order (tenant_id, call_off_id)` for one order per call-off and ordinary indexes
+  on the contract references;
+* `price_history.item_key_norm`, added and backfilled, with `ix_price_history_item_key_norm`;
+* `purchase_order.rfq_id` and `approval.rfq_id` relaxed to nullable, with `ck_purchase_order_source`
+  and `ck_approval_source` added in the same batch blocks so the invariant is enforced rather than
+  assumed;
+* forced RLS policies and grants on all nine tables, and UPDATE/DELETE revoked from the application
+  role on `contract_ledger`, `contract_amendment` and `contract_alert_log`.
 
-* ``purchase_order.rfq_id`` and ``approval.rfq_id`` stop being NOT NULL. A call-off against a
-  contract produces an order and an approval, and neither has an RFQ: the competition happened when
-  the agreement was awarded, once, months earlier. The alternative was to fabricate an internal RFQ
-  with one offer for every call-off, which would put fake competitions on the RFQ board, in the
-  comparison screen and in the savings report, and an auditor reading that trail would be reading a
-  fiction. Existing rows are unaffected: they all have an RFQ.
-* ``purchase_requisition`` gains ``contract_id`` and ``price_agreement_line_id`` so a need can be
-  declared against an agreement, which is what turns the target price on a requisition line from a
-  number a human typed into the agreed price.
-* ``price_history.item_key_norm`` is added and backfilled. ``item_key`` is the first RFQ line's
-  description truncated to 120 characters, compared by exact equality; a normalised contract key
-  agrees with a raw history key only where normalisation changes nothing, so the two part company as
-  soon as the description carries punctuation or a unit written against the number. Measured: a
-  178-character comma-separated specification did not match before this change and does now; a
-  125-character description and its prefix already agreed. The comparison returning empty reads as
-  "no samples" rather than as an error, which is why the failure was invisible. The backfill truncates
-  first and then normalises, the order the service must use, so both sides of the join compute from
-  the same prefix. ``item_key`` is left exactly as it is: it is the observed string, and rewriting
-  history is not this revision's job. ``item_key_capped`` records that the raw key exceeded the cap,
-  because a truncated key is not an identifier and resolution must not treat it as one.
+What it does not do: no contract, price or call-off data is created, and no existing row is rewritten
+except `price_history.item_key_norm`, which is derived. The reasoning behind each object, and the
+guarantees that live in the service layer rather than here, are in
+`docs/design/ADR-0143-contract-management.md` and `docs/design/contracts-and-price-agreements.md`; this
+docstring states only what the migration enforces.
 
-The invariant "an order and an approval come from an RFQ or from a call-off, never from neither" is
-a CHECK constraint on both tables, added inside the ``batch_alter_table`` blocks this revision needs
-anyway for the NOT NULL relaxation, so it costs nothing extra on SQLite and is a plain
-``ALTER TABLE ... ADD CONSTRAINT`` on PostgreSQL.
-
-Row level security: every table here gets the same forced policy migration 0010 established and 0019
-and 0031 extended, through the loop 0031 uses. ``contract_ledger``, ``contract_amendment`` and
-``contract_alert_log`` also have UPDATE and DELETE revoked from the application role: they are
-append-only records, the same way ``journal_line`` and ``audit_log`` are. A ledger a buyer can edit
-is not a ledger, and an amendment that can be rewritten is not an amendment.
+`normalise_item_key` and `raw_key_digest` are defined here rather than imported, because a backfill has
+to keep producing what it produced on the day it ran. `services/numbers.py` owns the canonical
+normaliser and the build adds a test that the two agree.
 """
 from __future__ import annotations
 
@@ -94,12 +76,20 @@ APPEND_ONLY: tuple[str, ...] = ("contract_ledger", "contract_amendment", "contra
 #: The key length the rest of the system uses for a price key (`services/extraction.py:646`).
 ITEM_KEY_MAX = 120
 
+#: Arabic-Indic and Persian digits, mapped to ASCII. The same mapping `services/numbers.normalize_digits`
+#: applies, and inlined rather than imported because a migration has to keep working when the service
+#: changes. The build adds a test that the two maps agree, and an Arabic/ASCII numeral pair to the
+#: shared normaliser test, because this product is Arabic-first and a key that misses the numerals
+#: misses the descriptions people actually type.
+_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
 
 def normalise_item_key(value: str | None) -> str:
     """The canonical form of an item key, shared by both sides of every price comparison.
 
-    The raw string is truncated to 120 characters first, then casefolded, with every run of non-word
-    characters collapsed to one space, digit runs split from letter runs, and trimmed.
+    The raw string is truncated to 120 characters first, then its Arabic-Indic and Persian digits are
+    mapped to ASCII, then it is casefolded, with every run of non-word characters collapsed to one
+    space, digit runs split from letter runs, and trimmed.
     `app.services.contracts.normalise_item_key` must apply exactly this rule, in this order, and the
     build must add a test asserting the two agree, because a divergence makes every contract price
     look absent rather than wrong.
@@ -109,7 +99,8 @@ def normalise_item_key(value: str | None) -> str:
     # would compute the key from two different prefixes and the two would disagree: the silent
     # "no samples" result this column exists to prevent, arriving for exactly the long industrial
     # descriptions the feature is for.
-    text = re.sub(r"[\W_]+", " ", (value or "")[:ITEM_KEY_MAX].casefold(), flags=re.UNICODE)
+    text = (value or "")[:ITEM_KEY_MAX].translate(_DIGITS)
+    text = re.sub(r"[\W_]+", " ", text.casefold(), flags=re.UNICODE)
     # A digit run and a letter run are split apart, so "12mm" and "12 mm" are the same key and
     # "B420D" is the same as "b 420 d". Without this the two most common ways of writing the same
     # specification never match, which is the miss this whole column exists to avoid.
@@ -127,14 +118,21 @@ def item_key_capped(value: str | None) -> bool:
     return len(value or "") > ITEM_KEY_MAX
 
 
-def item_key_digest(value: str | None) -> str:
-    """A short digest of the raw key, so two descriptions that share a truncated key can coexist.
+def raw_key_digest(value: str | None) -> str:
+    """A digest of the **raw** key, or the empty string when the key was not truncated.
 
-    `uq_price_agreement_line_tier` includes it: without the digest, two hose assemblies identical to
-    character 120 and different after it could not both exist on one rate card, and whichever did
-    exist would be applied to the other as an exact match.
+    Of the raw key and not of the normalised one: two capped descriptions normalise to the same key,
+    so a digest of the norm would be equal for both and the constraint would refuse the second line
+    again. That is the whole point of the column, and the name says it.
+
+    `uq_price_agreement_line_tier` includes it, and it is conditional on purpose. Two descriptions
+    that share a truncated key have to coexist on one rate card, and an unconditional digest would
+    let the same item be entered twice as well: "Rebar 12mm B420D" and "rebar, 12 mm b420d" normalise
+    to one key and would carry two digests, so the duplicate the normaliser exists to refuse would be
+    stored. Empty unless capped gives both: truncated keys differ by digest, everything else collides
+    on the normalised key and is refused.
     """
-    return hashlib.sha256((value or "").encode()).hexdigest()[:32]
+    return hashlib.sha256((value or "").encode()).hexdigest()[:32] if item_key_capped(value) else ""
 
 
 def _audit_columns() -> list[sa.Column]:
@@ -271,7 +269,7 @@ def upgrade() -> None:
         sa.Column("item_key", sa.String(200), nullable=False, server_default=""),
         sa.Column("item_key_norm", sa.String(200), nullable=False, server_default=""),
         sa.Column("item_key_capped", sa.Boolean(), nullable=False, server_default=sa.false()),
-        sa.Column("item_key_digest", sa.String(32), nullable=False, server_default=""),
+        sa.Column("raw_key_digest", sa.String(32), nullable=False, server_default=""),
         sa.Column("category_code", sa.String(60)),
         sa.Column("description", sa.String(400), nullable=False, server_default=""),
         sa.Column("uom", sa.String(16), nullable=False, server_default="pcs"),
@@ -288,7 +286,7 @@ def upgrade() -> None:
         *_stamp_columns(),
         # The digest is in the key so two descriptions that share a truncated key can both exist;
         # without it the second is refused and the first is applied to it as an exact match.
-        sa.UniqueConstraint("price_agreement_id", "item_key_norm", "item_key_digest", "min_qty",
+        sa.UniqueConstraint("price_agreement_id", "item_key_norm", "raw_key_digest", "min_qty",
                             name="uq_price_agreement_line_tier"),
         sa.CheckConstraint("unit_price >= 0", name="ck_price_agreement_line_price"),
         sa.CheckConstraint("max_qty IS NULL OR max_qty >= min_qty", name="ck_price_agreement_line_tier"),
@@ -479,23 +477,19 @@ def upgrade() -> None:
 
     # The normalised price key, and the backfill that makes existing observations comparable.
     op.add_column("price_history", sa.Column("item_key_norm", sa.String(200)))
-    op.add_column("price_history", sa.Column("item_key_capped", sa.Boolean(),
-                                             nullable=False, server_default=sa.false()))
     op.create_index("ix_price_history_item_key_norm", "price_history", ["tenant_id", "item_key_norm"])
     history = sa.table(
         "price_history",
         sa.column("id", sa.String),
         sa.column("item_key", sa.String),
         sa.column("item_key_norm", sa.String),
-        sa.column("item_key_capped", sa.Boolean),
     )
     bind = op.get_bind()
     rows = bind.execute(sa.select(history.c.id, history.c.item_key)
                         .where(history.c.item_key_norm.is_(None))).mappings().all()
     for row in rows:
         bind.execute(sa.update(history).where(history.c.id == row["id"])
-                     .values(item_key_norm=normalise_item_key(row["item_key"]),
-                             item_key_capped=item_key_capped(row["item_key"])))
+                     .values(item_key_norm=normalise_item_key(row["item_key"])))
     print(f"price history: {len(rows)} row(s) given a normalised item key")
 
     # Batch on SQLite, plain ALTER on PostgreSQL. Nothing is rewritten: every existing row has an
@@ -549,7 +543,6 @@ def downgrade() -> None:
         batch.alter_column("rfq_id", existing_type=sa.String(36), nullable=False)
 
     op.drop_index("ix_price_history_item_key_norm", table_name="price_history")
-    op.drop_column("price_history", "item_key_capped")
     op.drop_column("price_history", "item_key_norm")
 
     op.drop_index("ix_approval_amendment_id", table_name="approval")

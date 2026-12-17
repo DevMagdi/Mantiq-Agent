@@ -722,10 +722,10 @@ enterprise-grade direction, and recorded here. Format: **decision — why — co
 
 ## Contracts and price agreements (design, migration 0040)
 
-Full reasoning in `docs/design/ADR-0143-contract-management.md`; the design itself is
-`docs/design/contracts-and-price-agreements.md`. Schema only at this stage: no service, API or screen.
-This section is the second revision; a review refused the first for six reasons, recorded here rather
-than quietly fixed.
+The ADR is normative and the design is the specification; these entries are the index, and where one
+disagrees with either, they win. Schema only at this stage: no service, API or screen. Three reviews
+refused earlier heads for real defects, which is why several entries below name a specific failure
+mode rather than a preference.
 
 143. **A contract and a price agreement are two objects, not one.** `contract` is an agreement with a
     period, a ceiling and terms; `price_agreement` is what an item costs from a supplier over a window,
@@ -736,7 +736,8 @@ than quietly fixed.
 144. **A call-off is its own document, and the read path has to follow it.** `purchase_order.rfq_id`
     and `approval.rfq_id` become nullable; the alternative was fabricating an internal RFQ with one
     offer per call-off, which puts fake competitions in the comparison and in the savings report. The
-    first revision said five call sites; there are at least fourteen, and three are crashes:
+    first revision said five call sites; there are fifteen, listed once in the design's section 1,
+    and three are crashes:
     `approval.py:413` raises `NoResultFound` in the only place authority is enforced, `po.py:181-186`
     dereferences the RFQ while writing `document_html`, and `po_cancel.py:145` passes `None` into
     `authority()` so the segregation set is empty. The rest is silence: analytics drops the money into
@@ -805,21 +806,23 @@ than quietly fixed.
     refuses with `CONTRACT_COVERS_REQUEST` only when every line is covered. A mixed requisition
     therefore splits, which is the normal case, and the RFQ carries the reason the buyer gave instead
     of the buyer reaching for the market-test override written for a different purpose.
-155. **The price key is normalised on both sides and stored.** `price_history.item_key` is the first
-    RFQ line's description truncated to 120 characters and compared by exact equality, so a normalised
-    contract key agreed with it only where normalisation changed nothing: a 178-character
-    comma-separated specification did not match before and does now, because both sides truncate
-    first. The comparison returns empty, which reads as "no samples" rather than as an error. The cap
-    is now a matching rule, so `item_key_capped` sends every truncated key to the picker instead of
-    calling it exact, and `item_key_digest` lets two lines that share a truncated key coexist so the
-    resolver reports ambiguity rather than picking one. `item_key_norm`
-    is written on `price_history`, `contract_line` and `price_agreement_line`, backfilled in 0040, and
-    is the only key a price comparison joins on. The raw string is truncated to 120 characters **before**
-    normalising, on both sides, or a long description is keyed from two different prefixes and the
-    comparison silently finds nothing. `services/extraction.py` and `services/seed.py` both write it;
-    missing the seed means the demo data shows no contract prices at all. `benchmark_price` keeps the
-    raw key and is not part of the comparison. The build must add a test that the migration's
-    normaliser and the service's agree, and one that a capped key is never reported as exact.
+155. **The price key is normalised on both sides, in `numbers.py`, and stored.** `normalise_item_key`
+    lives beside `normalize_uom` and calls `normalize_digits` first: the locale is `ar` and the rest of
+    the parse path already accepts Arabic-Indic numerals, so `حديد ١٢ مم` and `حديد 12 مم` must not be
+    different keys. It truncates the raw string to 120 characters before normalising, which is the
+    order `price_history` already applies when it writes `item_key`; the two orders agree for every
+    description of 120 characters or fewer and disagree only when a longer description's punctuation
+    collapses its first 120 characters below 120. `item_key_norm` is stored on `price_history`,
+    `contract_line` and `price_agreement_line` and backfilled in 0040, and is the only key a
+    comparison joins on. The cap is now a matching rule, so it is handled three ways: `item_key_capped`
+    (never on `price_history`, whose key is already truncated) sends every truncated key to the
+    picker; `raw_key_digest` joins the tier constraint and is **empty unless the key is capped**, so
+    two truncated descriptions coexist while `Rebar 12mm B420D` and `rebar, 12 mm b420d` still
+    collide; and the cap is computed on the incoming description, because a requisition line stores
+    neither key nor flag. `services/extraction.py` and `services/seed.py` both write it, and
+    `benchmark_price` keeps the raw key and is not part of the comparison. The build must add three
+    tests: the migration's normaliser agrees with the service's, an Arabic-numeral pair, and a capped
+    key never reported as exact.
 156. **Unit conversion must be plausible, not merely present.** `numbers.unit_factor` reads a
     hardcoded table in which `pcs`, `box`, `set`, `bag`, `roll` and `drum` are all 1, and
     `unit_conversion`, which looks like the factor of record, is seeded and read by nothing. So `drum`

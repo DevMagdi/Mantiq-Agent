@@ -723,10 +723,9 @@ class PriceHistory(Base, UUIDMixin, TimestampMixin):
     #: only where normalisation changed nothing. Migration 0040 backfills this column truncating
     #: first; `services/extraction.py` and `services/seed.py` write it from now on.
     item_key_norm: Mapped[str | None] = mapped_column(String(200))
-    #: True when the raw key was longer than the 120-character cap, so `item_key_norm` is a
-    #: truncation. Migration 0040 backfills it; resolution treats a capped key as a candidate for
-    #: the buyer, never as an exact match.
-    item_key_capped: Mapped[bool] = mapped_column(Boolean, default=False)
+    #: No capped flag here. `item_key` is already truncated to 120 characters when it is written, so
+    #: the cap cannot be recovered for a historical row, and this table makes no exact-match decision
+    #: that the flag would inform.
     supplier_id: Mapped[str | None] = mapped_column(String(36), index=True)
     rfq_id: Mapped[str | None] = mapped_column(String(36))
     unit_price: Mapped[Decimal] = mapped_column(money())
