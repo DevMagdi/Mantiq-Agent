@@ -13,7 +13,6 @@ from sqlalchemy import select
 
 from app.core.errors import Forbidden, Unauthorized, ValidationFailed
 from app.db.models.entities import (
-    Approval,
     RFQ,
     Approval,
     ApprovalChain,

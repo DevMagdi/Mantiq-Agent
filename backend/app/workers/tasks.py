@@ -124,8 +124,8 @@ def fx_refresh() -> dict[str, Any]:
 
     async def _inner() -> dict[str, Any]:
         from app.adapters.base import registry
-        from app.db.models.entities import FxRate
         from app.db.base import utcnow
+        from app.db.models.entities import FxRate
 
         provider = registry.resolve("fx")
         quotes: dict[str, str] = {}

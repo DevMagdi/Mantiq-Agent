@@ -10,10 +10,8 @@ from __future__ import annotations
 
 import hmac
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from hashlib import sha256
 
-import pytest
 from sqlalchemy import select
 
 from app.core.config import settings
