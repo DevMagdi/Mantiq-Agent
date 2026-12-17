@@ -188,16 +188,22 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
     await session.flush()
 
     users = {}
-    for email, name, name_ar, role in [
-        ("manager@nile.example.com", "Hala Mansour", "هالة منصور", "procurement_manager"),
-        ("buyer@nile.example.com", "Omar Khaled", "عمر خالد", "buyer"),
-        ("requester@nile.example.com", "Mariam Adel", "مريم عادل", "requester"),
-        ("finance@nile.example.com", "Tarek Nabil", "طارق نبيل", "finance_approver"),
-        ("storekeeper@nile.example.com", "Youssef Samir", "يوسف سمير", "warehouse"),
+    # The demo addresses belong to the tenant they were seeded into, not to one hardcoded domain: two
+    # seeded tenants that both hand out manager@nile.example.com make sign-in ambiguous about which
+    # tenant a person lands in. Deriving the domain from the slug keeps nile's addresses exactly as
+    # they were and gives every other tenant its own.
+    domain = f"{tenant.slug}.example.com"
+    for mailbox, name, name_ar, role in [
+        ("manager", "Hala Mansour", "هالة منصور", "procurement_manager"),
+        ("buyer", "Omar Khaled", "عمر خالد", "buyer"),
+        ("requester", "Mariam Adel", "مريم عادل", "requester"),
+        ("finance", "Tarek Nabil", "طارق نبيل", "finance_approver"),
+        ("storekeeper", "Youssef Samir", "يوسف سمير", "warehouse"),
         # Phase 2: the two roles that close the loop — the books and the audit gate.
-        ("controller@nile.example.com", "Nour El-Sayed", "نور السيد", "controller"),
-        ("auditor@nile.example.com", "Rania Fouad", "رانيا فؤاد", "auditor"),
+        ("controller", "Nour El-Sayed", "نور السيد", "controller"),
+        ("auditor", "Rania Fouad", "رانيا فؤاد", "auditor"),
     ]:
+        email = f"{mailbox}@{domain}"
         user = (await session.execute(
             select(User).where(User.tenant_id == tenant.id, User.email == email)
         )).scalar_one_or_none()
