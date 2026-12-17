@@ -293,7 +293,14 @@ async def inbound(channel: str, request: Request):
     body = await request.body()
     async with SessionLocal() as session:
         # The signature is checked before anything is parsed: an unauthenticated body must not reach a
-        # parser at all.
+        # parser at all. This has to happen here, above the JSON and form parsing below — a comment
+        # that claims an ordering the code does not have is how the next handler copies the wrong one.
+        if channel not in {"whatsapp", "sms"}:
+            refusal = _email_webhook_refusal(body, request.headers.get("x-inbound-signature", ""))
+            if refusal:
+                log.warning("email webhook refused: %s", refusal)
+                return Response(status_code=401, content='{"error":"invalid signature"}')
+
         # Parse the body once: Meta's payload decides the tenant, Twilio's form decides the signature.
         try:
             json_payload = await request.json() if body else {}
@@ -310,12 +317,6 @@ async def inbound(channel: str, request: Request):
         payload = form_payload if form_payload is not None else json_payload
         number_id = whatsapp_channel.phone_number_id(payload) if channel == "whatsapp" else ""
         header_slug = request.headers.get("x-tenant-slug", "")
-
-        if channel not in {"whatsapp", "sms"}:
-            refusal = _email_webhook_refusal(body, request.headers.get("x-inbound-signature", ""))
-            if refusal:
-                log.warning("email webhook refused: %s", refusal)
-                return Response(status_code=401, content='{"error":"invalid signature"}')
 
         tenant = None
         if number_id:
