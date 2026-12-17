@@ -91,7 +91,7 @@ async def test_full_procurement_flow(client, buyer, manager, finance) -> None:
     assert negotiation.json()["decision"]["codes"] in ([], ["WARN_ABOVE_TARGET"])
 
     approval = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
-                                 json={"amount": "250000", "offer_ids": [offer_id]})
+                                 json={"offer_ids": [offer_id]})
     assert approval.status_code == 200, approval.text
     steps = approval.json()["approvals"]
     assert steps and steps[0]["step"] == 1

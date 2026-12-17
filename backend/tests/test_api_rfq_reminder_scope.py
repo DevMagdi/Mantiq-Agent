@@ -13,12 +13,12 @@ from sqlalchemy import select
 from app.db.models.entities import RFQ, RFQSupplier
 from app.db.session import SessionLocal
 
-from tests.test_services_privacy_portal import _open_rfq_with_token
+from conftest import rfq_fixture
 
 
 async def _two_rfqs(client, buyer, requester) -> tuple[str, str]:
-    _token, due_id, _supplier = await _open_rfq_with_token(client, buyer, requester)
-    _token2, expired_id, _supplier2 = await _open_rfq_with_token(client, buyer, requester)
+    due_id, _supplier, _name = await rfq_fixture(client, buyer, requester, title="Reminder due")
+    expired_id, _supplier2, _name2 = await rfq_fixture(client, buyer, requester, title="Reminder expired")
     async with SessionLocal() as session:
         due = (await session.execute(select(RFQ).where(RFQ.id == due_id))).scalar_one()
         expired = (await session.execute(select(RFQ).where(RFQ.id == expired_id))).scalar_one()

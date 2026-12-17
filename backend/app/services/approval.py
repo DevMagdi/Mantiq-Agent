@@ -36,6 +36,15 @@ LIMIT_NOT_CONFIGURED = "APPROVAL_LIMIT_NOT_CONFIGURED"
 ABOVE_LIMIT = "APPROVAL_ABOVE_LIMIT"
 OFFER_SELECTION_REQUIRED = "APPROVAL_OFFER_SELECTION_REQUIRED"
 DELEGATE_NOT_ELIGIBLE = "APPROVAL_DELEGATE_NOT_ELIGIBLE"
+AMOUNT_MISMATCH = "APPROVAL_AMOUNT_MISMATCH"
+
+
+class ApprovalError(ValueError):
+    """A request that cannot be turned into an approval chain, with a stable code for the caller."""
+
+    def __init__(self, message: str, *, code: str = AMOUNT_MISMATCH):
+        super().__init__(message)
+        self.code = code
 
 
 async def effective_limit(session: AsyncSession, tenant: Tenant, user: User,
@@ -172,9 +181,47 @@ async def resolve_chain(session: AsyncSession, tenant: Tenant, rfq: RFQ, amount:
     return None, [step]
 
 
+async def award_amount(session: AsyncSession, tenant: Tenant, rfq: RFQ, offer_ids: list[str], *,
+                        declared: Decimal | None = None) -> Decimal:
+    """The number the award records, derived from the offers it names.
+
+    ``Offer.total_base`` is what ``create_po_for_offer`` writes onto the purchase order, so it is the only
+    amount an approval may authorise. The route used to pass the client's own number straight through:
+    the chain and the approver's limit were then chosen by the requester, and ``amount: "1"`` on a
+    2,000,000 EGP award collapsed the chain and passed the limit gate.
+
+    A ``declared`` amount that disagrees is refused rather than ignored: silently substituting the derived
+    number for the one the client computed hides a caller that is pricing something else.
+    """
+    if not offer_ids:
+        # Nothing named to derive from. `decide` refuses this request later with OFFER_SELECTION_REQUIRED,
+        # so the declared amount is the only figure there is; it still has to be a real one.
+        if declared is None or numbers.money(declared) <= 0:
+            raise ApprovalError("An approval request needs a positive amount.")
+        return numbers.money(declared)
+    rows = list((await session.execute(
+        select(Offer).where(Offer.tenant_id == tenant.id, Offer.rfq_id == rfq.id,
+                            Offer.id.in_(offer_ids))
+    )).scalars().all())
+    found = {row.id for row in rows}
+    missing = [offer_id for offer_id in offer_ids if offer_id not in found]
+    if missing:
+        raise ApprovalError(f"Offer(s) not found on this RFQ: {', '.join(missing)}")
+    amount = numbers.money(sum((Decimal(str(row.total_base or 0)) for row in rows), Decimal("0")))
+    if amount <= 0:
+        raise ApprovalError("The selected offers carry no value to approve.")
+    if declared is not None and numbers.money(declared) != amount:
+        raise ApprovalError(
+            f"The requested amount {numbers.money(declared)} does not match the award "
+            f"{amount} for these offers.", code=AMOUNT_MISMATCH,
+        )
+    return amount
+
+
 async def request_approval(session: AsyncSession, tenant: Tenant, rfq: RFQ, *, offer_ids: list[str],
-                           amount: Decimal, requested_by: str | None = None,
+                           amount: Decimal | None = None, requested_by: str | None = None,
                            split: list[dict] | None = None) -> list[Approval]:
+    amount = await award_amount(session, tenant, rfq, offer_ids, declared=amount)
     existing = list((await session.execute(
         select(Approval).where(Approval.tenant_id == tenant.id, Approval.rfq_id == rfq.id,
                                Approval.status.in_(["pending", "awaiting_next", "revision_requested"]))

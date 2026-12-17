@@ -104,7 +104,7 @@ async def test_request_to_posted_invoice_end_to_end(client, manager, buyer, requ
 
     # 3. Amount-banded approval chain, including the auditor.
     requested = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
-                                  json={"offer_ids": [best["offer_id"]], "amount": best["tco_total"]})
+                                  json={"offer_ids": [best["offer_id"]]})
     assert requested.status_code in {200, 201}, requested.text
     decisions = await _accept_chain(client, rfq_id, personas)
     assert decisions >= 2, "the chain must require more than one human"

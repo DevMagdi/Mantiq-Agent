@@ -123,7 +123,7 @@ async def test_full_lifecycle_to_purchase_order(client, manager, buyer, requeste
     assert timeline.json()["messages"]
 
     demand = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"], json={
-        "offer_ids": [best["offer_id"]], "amount": matrix["columns"][0]["tco_total"],
+        "offer_ids": [best["offer_id"]],
     })
     assert demand.status_code in {200, 201}, demand.text
 

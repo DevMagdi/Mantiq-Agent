@@ -208,3 +208,42 @@ async def _no_tenant_email_config_leaks():
             if row.notification_prefs:
                 row.notification_prefs = {}
         await session.commit()
+
+
+async def rfq_fixture(client, buyer, requester, *, title: str = "Route fixture") -> tuple[str, str, str]:
+    """An RFQ with one invited supplier, created through the real lifecycle but never dispatched.
+
+    ``POST /rfqs`` writes the invitation; ``/dispatch`` sends a real message, and the demo suppliers have
+    a daily cap. A test that only needs the RFQ rows must not spend that budget, or the flows that do
+    send (test_api_flow, phase4) start failing on a cap they never touched.
+    """
+    from app.db.models.entities import RFQ, RFQSupplier, Supplier
+
+    pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
+        "text": "Need 10 t rebar 16mm, target 20500 EGP per ton.", "title": title,
+    })
+    assert pr.status_code in {200, 201}, pr.text
+    pr_id = pr.json()["id"]
+    detail = (await client.get(f"/api/v1/requests/{pr_id}", headers=requester["headers"])).json()
+    for question in detail.get("clarifications", []):
+        if question["status"] == "open":
+            await client.post(f"/api/v1/requests/{pr_id}/clarifications/{question['id']}/answer",
+                              headers=requester["headers"], json={"answer": "ASTM A615 grade 60"})
+    submitted = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
+    assert submitted.status_code in {200, 201}, submitted.text
+    supplier = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+                                 params={"page_size": 1})).json()["items"][0]
+    created = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+        "pr_id": pr_id, "supplier_ids": [supplier["id"]], "deadline_days": 7, "title": title,
+    })
+    assert created.status_code in {200, 201}, created.text
+    rfq_id = created.json()["id"]
+    async with SessionLocal() as session:
+        row = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
+        row.status = "sent"
+        for invitation in (await session.execute(
+                select(RFQSupplier).where(RFQSupplier.rfq_id == rfq_id))).scalars().all():
+            invitation.status = "sent"
+            invitation.sent_at = row.sent_at
+        await session.commit()
+    return rfq_id, supplier["id"], supplier["name"]
