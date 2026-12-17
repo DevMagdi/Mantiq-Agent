@@ -230,6 +230,10 @@ class Supplier(Base, UUIDMixin, AuditMixin, TenantMixin):
     rating_quality_override_by: Mapped[str | None] = mapped_column(String(36))
     rating_quality_override_reason: Mapped[str] = mapped_column(Text, default="")
     rating_quality_override_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # The rating that was in force when the override was set. Clearing an override has to restore it
+    # from here: reading it back out of the rating history lets a later edit made *while the override
+    # was in force* be mistaken for the pre-override value.
+    rating_quality_before_override: Mapped[float | None] = mapped_column(Numeric(5, 2))
     performance_updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     sanctions_status: Mapped[str] = mapped_column(String(24), default="clear")
     sanctions_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

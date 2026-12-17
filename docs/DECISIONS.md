@@ -733,6 +733,12 @@ enterprise-grade direction, and recorded here. Format: **decision — why — co
     a reason in the audit chain, and the scorecard says which number is in force. Reviews record one
     period each, with the snapshot the reviewer saw, so a bad year stops following a supplier for ever.
     Weights and the grace period are tenant settings with documented defaults (0.40/0.40/0.20, 0 days).
+    A composite is only presented above an evidence floor (default 3 measured orders and 2 receipts) and
+    the same floor governs the live rating that supplier selection reads: one accepted delivery is not a
+    100% supplier, and a number is never shown without the counts behind it. Invoice accuracy reads the
+    first three-way match, not the latest run, excludes voided invoices except ones that were wrong when
+    they arrived, and leaves "billed before the receipt was confirmed" out of the figure as promptness
+    rather than error.
     Consequence: `supplier.rating_quality` is now derived, a typed quality figure needs a reason, and
     `POST /suppliers/{id}/ratings` refuses a quality value without one.
 

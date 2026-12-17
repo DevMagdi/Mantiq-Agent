@@ -34,6 +34,7 @@ export type SupplierQualityMetric = SupplierMetric & {
 
 export type SupplierOtifMetric = SupplierMetric & {
   orders_measured: number;
+  orders_in_period: number;
   otif_orders: number;
   on_time_orders: number;
   in_full_orders: number;
@@ -44,6 +45,8 @@ export type SupplierInvoiceMetric = SupplierMetric & {
   invoices_measured: number;
   invoices_matched: number;
   invoices_unchecked: number;
+  invoices_voided: number;
+  invoices_billed_before_confirmation: number;
   issue_counts: Record<string, number>;
 };
 
@@ -70,6 +73,21 @@ export type SupplierScorecard = {
     invoice_accuracy: SupplierInvoiceMetric;
   };
   score: number | null;
+  /** True when the period holds evidence but not enough to score: different from "no evidence". */
+  score_withheld: boolean;
+  evidence: {
+    period_days: number;
+    orders_measured: number;
+    orders_in_period: number;
+    orders_without_promised_date: number;
+    receipts: number;
+    invoices_measured: number;
+    meets_floor: boolean;
+    min_orders: number;
+    min_receipts: number;
+    sentence: string;
+    gaps: string[];
+  };
   weights: Record<string, number>;
   weights_applied: Record<string, number | null>;
   on_time_grace_days: number;

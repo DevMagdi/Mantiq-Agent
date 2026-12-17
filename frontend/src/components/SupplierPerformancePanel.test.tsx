@@ -57,6 +57,13 @@ const scorecard = {
     },
   },
   score: 46.67,
+  score_withheld: false,
+  evidence: {
+    period_days: 180, orders_measured: 2, orders_in_period: 3, orders_without_promised_date: 1,
+    receipts: 2, invoices_measured: 0, meets_floor: false, min_orders: 3, min_receipts: 2,
+    sentence: "Based on 2 order(s), 2 receipt(s) and 0 invoice(s) over 180 days.",
+    gaps: ["1 order(s) in the period have no promised date"],
+  },
   weights: { quality: 0.4, otif: 0.4, invoice_accuracy: 0.2 },
   weights_applied: { quality: 0.4, otif: 0.4, invoice_accuracy: null },
   on_time_grace_days: 0,
@@ -104,6 +111,34 @@ describe("supplier performance scorecard", () => {
     // An unmeasured metric says so rather than showing 0.
     expect(screen.getByText("Not measured")).toBeTruthy();
     expect(screen.getByText("93.3")).toBeTruthy();
+    // The evidence is on the screen, not only in the payload: what the score is based on, and the
+    // orders whose missing promise is data the buyer can fix.
+    expect(screen.getByTestId("evidence-sentence").textContent).toContain(
+      "Based on 2 order(s), 2 receipt(s) and 0 invoice(s) over 180 days.",
+    );
+    expect(screen.getByText(/1 order\(s\) here have no promised date/)).toBeTruthy();
+    expect(screen.getByText(/A score needs at least 3 measured orders and 2 receipts/)).toBeTruthy();
+  });
+
+  it("tells a withheld score apart from a supplier with no evidence", async () => {
+    apiMock.get.mockResolvedValue({ ...scorecard, score: null, score_withheld: true });
+    const { unmount } = renderWithProviders(<SupplierPerformancePanel supplierId="s1" />);
+    expect(await screen.findByText("Not enough evidence to score")).toBeTruthy();
+    unmount();
+
+    apiMock.get.mockResolvedValue({
+      ...scorecard,
+      score: null,
+      score_withheld: false,
+      metrics: {
+        quality: { ...scorecard.metrics.quality, score: null, receipts: 0, accepted_qty: "0.0000", delivered_qty: "0.0000" },
+        otif: { ...scorecard.metrics.otif, score: null, orders_measured: 0, otif_orders: 0, orders_in_period: 0, orders_without_promised_date: 0 },
+        invoice_accuracy: { ...scorecard.metrics.invoice_accuracy, score: null, invoices_measured: 0 },
+      },
+      evidence: { ...scorecard.evidence, orders_measured: 0, orders_in_period: 0, receipts: 0, orders_without_promised_date: 0 },
+    });
+    renderWithProviders(<SupplierPerformancePanel supplierId="s1" />);
+    expect(await screen.findByText("No evidence yet")).toBeTruthy();
   });
 
   it("asks for a reason before it will override a measured figure", async () => {

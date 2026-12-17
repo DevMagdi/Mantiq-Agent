@@ -150,10 +150,34 @@ export function SupplierPerformancePanel({ supplierId }: { supplierId: string })
           <Badge tone={data.score >= 80 ? "ok" : data.score >= 60 ? "warn" : "danger"}>
             <Gauge className="size-3" aria-hidden /> {num(data.score, lang, 1)}
           </Badge>
+        ) : data.score_withheld ? (
+          <Badge tone="warn">{t("suppliers.performance.withheld")}</Badge>
         ) : (
           <Badge tone="neutral">{t("suppliers.performance.noEvidence")}</Badge>
         )}
       </div>
+
+      <p className="text-2xs text-ink-muted" data-testid="evidence-sentence">
+        {t("suppliers.performance.basedOn", {
+          orders: data.evidence.orders_measured,
+          receipts: data.evidence.receipts,
+          invoices: data.evidence.invoices_measured,
+          days: data.evidence.period_days,
+        })}
+      </p>
+      {data.evidence.orders_without_promised_date > 0 ? (
+        <p className="text-2xs text-[color:var(--warn-ink)]">
+          {t("suppliers.performance.missingPromise", { count: data.evidence.orders_without_promised_date })}
+        </p>
+      ) : null}
+      {!data.evidence.meets_floor ? (
+        <p className="text-2xs text-ink-subtle">
+          {t("suppliers.performance.floor", {
+            orders: data.evidence.min_orders,
+            receipts: data.evidence.min_receipts,
+          })}
+        </p>
+      ) : null}
 
       <div className="space-y-2">
         {metrics.map((metric) => {

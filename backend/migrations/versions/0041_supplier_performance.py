@@ -62,6 +62,7 @@ def upgrade() -> None:
     op.add_column("supplier", sa.Column("rating_quality_override_reason", sa.Text(), nullable=False,
                                          server_default=""))
     op.add_column("supplier", sa.Column("rating_quality_override_at", sa.DateTime(timezone=True)))
+    op.add_column("supplier", sa.Column("rating_quality_before_override", sa.Numeric(5, 2)))
     op.add_column("supplier", sa.Column("performance_updated_at", sa.DateTime(timezone=True)))
 
     op.create_table(
@@ -108,6 +109,7 @@ def downgrade() -> None:
                    "ON supplier_performance_review")
     op.drop_table("supplier_performance_review")
     op.drop_column("supplier", "performance_updated_at")
+    op.drop_column("supplier", "rating_quality_before_override")
     op.drop_column("supplier", "rating_quality_override_at")
     op.drop_column("supplier", "rating_quality_override_reason")
     op.drop_column("supplier", "rating_quality_override_by")
