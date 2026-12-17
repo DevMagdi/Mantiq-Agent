@@ -50,8 +50,46 @@ test.describe("tenant isolation in the browser", () => {
     await expect(page.getByText(/not found|no longer|لا يوجد|غير موجود/i).first())
       .toBeVisible({ timeout: 15_000 });
 
-    // And the second tenant's own RFQ list does not contain it either.
+    // And the second tenant's own RFQ list does not contain it either. Its code cannot prove that:
+    // codes are allocated per tenant (app/services/common.py's next_code counts rows for one
+    // tenant), so the second tenant owns an RFQ-2026-00003 of its own, with its own title and its
+    // own id, and a text match on the code cannot tell the two rows apart - which is why the old
+    // assertion here passed or failed on whichever code the first tenant's list returned first.
+    // The id is what is unique across tenants, and this screen never renders it: the board is a
+    // stack of buttons and the list view is a table of clickable rows, both navigating on click,
+    // so no anchor carries a row's address. The proof is therefore the list this page's own
+    // session received - which is also exactly what a cached query or a wrong tenant id would have
+    // to get wrong in order to leak the row.
+    const boardResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" && new URL(response.url()).pathname === "/api/v1/rfqs/board",
+      { timeout: 30_000 },
+    );
+    const listResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" && new URL(response.url()).pathname === "/api/v1/rfqs",
+      { timeout: 30_000 },
+    );
     await page.goto("/rfqs");
-    await expect(page.getByText(foreign.code, { exact: false })).toHaveCount(0);
+    const own = (await (await listResponse).json()) as { items: { id: string; code: string }[] };
+
+    // Not vacuous: the list has rows, and one of them carries the very code the old assertion
+    // looked for. The collision is proven here rather than assumed, and the foreign id is not
+    // among them.
+    const ownCodes = own.items.map((item) => item.code);
+    const ownCode = ownCodes[0];
+    if (!ownCode) throw new Error("the second tenant's own RFQ list came back empty, so this proves nothing");
+    expect(ownCodes).toContain(foreign.code);
+    expect(own.items.map((item) => item.id)).not.toContain(foreign.id);
+
+    // The board is the view this page actually opens, and it loads its own endpoint: the row ids
+    // are in that payload too, so a leak there is checked the same way rather than assumed absent.
+    const board = (await (await boardResponse).json()) as { columns: Record<string, { id: string }[]> };
+    const boardIds = Object.values(board.columns).flat().map((row) => row.id);
+    expect(boardIds.length).toBeGreaterThan(0);
+    expect(boardIds).not.toContain(foreign.id);
+
+    // And the screen shows that list, not an empty shell: the second tenant's own row is on it.
+    await expect(page.getByText(ownCode, { exact: false }).first()).toBeVisible();
   });
 });
