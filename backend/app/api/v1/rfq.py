@@ -755,7 +755,7 @@ async def set_weights(rfq_id: str, weights: dict[str, float], ctx: Context = Dep
 
 
 @router.post("/rfqs/{rfq_id}/recommend", summary="Top-3 recommendation with traceable justification")
-async def recommend(rfq_id: str, ctx: Context = Depends(require("comparison:read"))):
+async def recommend(rfq_id: str, ctx: Context = Depends(require("comparison:read", "rfq:update"))):
     rfq = await _tenant_rfq(ctx, rfq_id)
     result = await comparison.recommend(ctx.session, ctx.tenant, rfq, actor_id=ctx.user_id)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="comparison.recommended", actor_id=ctx.user_id,
@@ -987,7 +987,8 @@ class RequestApprovalIn(BaseModel):
 
 
 @router.post("/rfqs/{rfq_id}/request-approval", summary="Start the multi-level approval chain")
-async def start_approval(rfq_id: str, payload: RequestApprovalIn, ctx: Context = Depends(require("comparison:read"))):
+async def start_approval(rfq_id: str, payload: RequestApprovalIn,
+                         ctx: Context = Depends(require("comparison:read", "rfq:update"))):
     rfq = await _tenant_rfq(ctx, rfq_id)
     amount = numbers.parse_decimal(payload.amount)
     if not amount or amount <= 0:

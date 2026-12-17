@@ -367,7 +367,7 @@ async def create_invoice(po_id: str, payload: InvoiceIn, ctx: Context = Depends(
 
 
 @router.post("/invoices/{invoice_id}/match", summary="Re-run the three-way match")
-async def rematch_invoice(invoice_id: str, ctx: Context = Depends(require("po:read"))):
+async def rematch_invoice(invoice_id: str, ctx: Context = Depends(require("po:read", "invoice:create"))):
     invoice = await _tenant_invoice(ctx, invoice_id)
     match = await invoicing.compute_match(ctx.session, ctx.tenant, invoice)
     await ctx.session.commit()

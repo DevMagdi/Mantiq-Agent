@@ -494,7 +494,7 @@ async def get_package(po_id: str, ctx: Context = Depends(require("audit_package:
 @router.post("/purchase-orders/{po_id}/audit-package", status_code=201,
              summary="Assemble and seal the auditor package")
 async def build_package(po_id: str, payload: PackageIn,
-                        ctx: Context = Depends(require("audit_package:read"))):
+                        ctx: Context = Depends(require("audit_package:read", "audit_package:review"))):
     po = await _tenant_po(ctx, po_id)
     contract = await p2p.stage_summary(ctx.session, ctx.tenant_id, po)
     data = await p2p.evidence(ctx.session, po)
