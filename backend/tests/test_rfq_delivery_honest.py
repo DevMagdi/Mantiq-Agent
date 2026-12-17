@@ -45,10 +45,15 @@ async def _clean_scenes():
 
     The dispatch assertions need committed rows, and a scene left behind changes what the seeded-story
     and board tests walk over. Everything here is created under an `RFQ-DLV-` code.
+
+    `channel_event` is deliberately left alone. Migrations 0016 and 0019 revoke UPDATE and DELETE on
+    it from `procureai_app` - "a conversation trail and an AI transcript are evidence: append-only for
+    the app role" - and the least-privilege suite runs as that role, so a cleanup that deleted those
+    rows would be asking the product to break a promise it keeps on purpose. What these tests leave
+    there is the trail they produced, which is the point of it.
     """
     yield
     from app.db.models.entities import RFQ as _RFQ
-    from app.db.models.entities import ChannelEvent as _Event
     from app.db.models.entities import MessageThread as _Thread
     from app.db.models.entities import RFQLine as _Line
     from app.db.models.entities import RFQSupplier as _Invitation
@@ -62,9 +67,6 @@ async def _clean_scenes():
         for rfq in rfqs:
             for row in (await session.execute(
                 select(ChannelMessage).where(ChannelMessage.rfq_id == rfq.id))).scalars().all():
-                await session.delete(row)
-            for row in (await session.execute(
-                select(_Event).where(_Event.rfq_id == rfq.id))).scalars().all():
                 await session.delete(row)
             for row in (await session.execute(
                 select(_Token).where(_Token.rfq_id == rfq.id))).scalars().all():
