@@ -75,6 +75,9 @@ pip install -e ".[dev]"
 cp ../deploy/.env.example .env          # fill SECRET_KEY + ENCRYPTION_MASTER_KEY at minimum
 procureai migrate                        # alembic upgrade head
 procureai bootstrap --demo               # reference data + platform superadmin + demo tenant
+                                         # (owning role only: row-level security refuses the first
+                                         #  superadmin on the application role; in the compose stack
+                                         #  run it in the migrate service instead)
 procureai seed-demo                      # Nile Industries demo dataset
 procureai doctor                         # prints env + adapter mode
 uvicorn app.main:app --host 0.0.0.0 --port 8000

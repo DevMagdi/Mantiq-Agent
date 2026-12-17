@@ -10,9 +10,9 @@ from datetime import UTC, datetime, timedelta
 
 from smtp_sink import SmtpSink
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import OutboxEvent, Tenant, User
-from app.db.session import SessionLocal
 from app.services import email_config, outbox_dispatch
 
 
@@ -30,7 +30,7 @@ async def _configure(session, tenant, sink) -> None:  # noqa: ANN001
 
 async def test_a_message_sent_event_is_never_dispatched_again():
     with SmtpSink() as sink:
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant, user = await _tenant_and_user(session)
             await _configure(session, tenant, sink)
             event = OutboxEvent(tenant_id=tenant.id, topic="message.sent", status="pending", attempts=0,
@@ -46,7 +46,7 @@ async def test_a_message_sent_event_is_never_dispatched_again():
 
 async def test_a_recipient_who_turned_email_off_is_not_emailed():
     with SmtpSink() as sink:
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant, user = await _tenant_and_user(session)
             await _configure(session, tenant, sink)
             user.notification_prefs = {"email": False}
@@ -64,7 +64,7 @@ async def test_a_recipient_who_turned_email_off_is_not_emailed():
 
 async def test_one_notification_kind_can_be_turned_off_on_its_own():
     with SmtpSink() as sink:
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant, user = await _tenant_and_user(session)
             await _configure(session, tenant, sink)
             user.notification_prefs = {"kinds": {"approval.pending": False}}
@@ -81,7 +81,7 @@ async def test_one_notification_kind_can_be_turned_off_on_its_own():
 
 async def test_quiet_hours_hold_the_message_until_the_window_ends():
     with SmtpSink() as sink:
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant, user = await _tenant_and_user(session)
             await _configure(session, tenant, sink)
             now = datetime.now(UTC)

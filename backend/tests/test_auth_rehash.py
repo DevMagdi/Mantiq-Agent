@@ -12,10 +12,10 @@ from __future__ import annotations
 import pytest
 from argon2 import PasswordHasher
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.core.security import needs_rehash, verify_password
 from app.db.models.entities import Tenant, User
-from app.db.session import SessionLocal
 from app.services import auth
 
 # One cost notch below whatever the app is configured with (conftest lowers it for speed), so the
@@ -33,7 +33,7 @@ async def _user(session) -> User:
 async def test_a_sign_in_upgrades_a_stale_hash(monkeypatch):
     from tests.conftest import DEMO_PASSWORD
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         user = await _user(session)
         original = user.hashed_password
         stale = STALE_HASHER.hash(DEMO_PASSWORD)
@@ -56,7 +56,7 @@ async def test_a_sign_in_upgrades_a_stale_hash(monkeypatch):
 async def test_a_current_hash_is_left_alone():
     from tests.conftest import DEMO_PASSWORD
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         user = await _user(session)
         original = user.hashed_password
         assert not needs_rehash(original), "the seeded hash already uses the current parameters"
@@ -69,7 +69,7 @@ async def test_a_current_hash_is_left_alone():
 
 
 async def test_a_failed_sign_in_never_rewrites_the_hash():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         user = await _user(session)
         original = user.hashed_password
         user.hashed_password = STALE_HASHER.hash("the-real-password")

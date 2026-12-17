@@ -11,13 +11,13 @@ Both halves now read one constant, and these tests pin them together.
 from __future__ import annotations
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import Tenant
-from app.db.session import SessionLocal
 
 
 async def _nile_settings() -> dict:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         return dict(tenant.settings or {})
 

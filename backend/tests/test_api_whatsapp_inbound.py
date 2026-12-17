@@ -28,6 +28,7 @@ import uuid
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session, unbind
 
 from app.core.config import settings
 from app.core.providers import ProviderNotConfigured, assert_ready
@@ -54,14 +55,14 @@ def _suffix() -> str:
 
 
 async def _tenant() -> Tenant:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
 
 
 async def _register_number(tenant_id: str, number_id: str, *, provider: str = "fake",
                            enabled: bool = True) -> str:
     """What the Integrations screen does: store the phone number id for this tenant."""
-    async with SessionLocal() as session:
+    async with bound_session(tenant_id) as session:
         row = IntegrationConfig(tenant_id=tenant_id, kind="whatsapp", name="WhatsApp",
                                 config={"provider": provider, "phone_number_id": number_id},
                                 enabled=enabled, status="configured")
@@ -80,29 +81,31 @@ async def _clean_integrations():
     from app.adapters.base import registry
 
     registry.clear_overrides()
-    async with SessionLocal() as session:
-        tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one_or_none()
-        if tenant is not None:
-            for row in (await session.execute(
-                select(IntegrationConfig).where(IntegrationConfig.tenant_id == tenant.id)
-            )).scalars().all():
-                await session.delete(row)
-            await session.commit()
+    await _drop_integrations()
     yield
-    async with SessionLocal() as session:
-        tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one_or_none()
-        if tenant is not None:
-            for row in (await session.execute(
-                select(IntegrationConfig).where(IntegrationConfig.tenant_id == tenant.id)
-            )).scalars().all():
-                await session.delete(row)
-            await session.commit()
-        for user in (await session.execute(select(User).where(User.phone != ""))).scalars().all():
-            if user.email.startswith("wa-pilot-"):
-                user.phone = ""
-                user.is_active = False
-        await session.commit()
+    await _drop_integrations(clear_pilot_users=True)
     registry.clear_overrides()
+
+
+async def _drop_integrations(*, clear_pilot_users: bool = False) -> None:
+    """Every tenant's rows, each on a session bound to that tenant.
+
+    An unbound delete matches no row under the policies and raises nothing, so this cleanup used to
+    leave every stored integration in place for the next test to resolve.
+    """
+    async with SessionLocal() as lookup:  # the tenant table is the one an unbound session may read
+        tenant_ids = [row[0] for row in (await lookup.execute(select(Tenant.id))).all()]
+    for tenant_id in tenant_ids:
+        async with bound_session(tenant_id) as session:
+            for row in (await session.execute(select(IntegrationConfig))).scalars().all():
+                await session.delete(row)
+            if clear_pilot_users:
+                for user in (await session.execute(
+                        select(User).where(User.phone != ""))).scalars().all():
+                    if user.email.startswith("wa-pilot-"):
+                        user.phone = ""
+                        user.is_active = False
+            await session.commit()
 
 
 def _meta_payload(*, number_id: str, sender: str, text: str, message_id: str = "") -> dict:
@@ -148,7 +151,7 @@ async def test_a_known_phone_number_id_reaches_its_tenant(client, buyer):
     from app.db.models.entities import RFQ, RFQSupplier, Supplier
     from app.services.suppliers import upsert_contact
 
-    async with SessionLocal() as session:
+    async with bound_session(tenant.id) as session:
         rfq = RFQ(tenant_id=tenant.id, code=rfq_code, title=f"WhatsApp {rfq_code}", status="sent",
                   currency="EGP", payment_terms="Net 30")
         supplier = Supplier(tenant_id=tenant.id, name=f"WA Supplier {rfq_code}", status="approved")
@@ -168,17 +171,18 @@ async def test_a_known_phone_number_id_reaches_its_tenant(client, buyer):
     assert response.json()["results"][0]["matched"] is True
 
 
-async def test_an_unknown_phone_number_id_is_answered_and_recorded(client):
+async def test_an_unknown_phone_number_id_is_answered_and_recorded(client, operator_db):
     response = await _post_meta(client, _meta_payload(number_id=f"pnid-{_suffix()}",
                                                      sender=_free_phone(), text="مرحباً"))
     assert response.status_code == 200, response.text
     assert response.json()["processed"] == 0
     assert response.json()["reason"] == "unknown_phone_number_id"
-    async with SessionLocal() as session:
-        row = (await session.execute(
-            select(AuditLog).where(AuditLog.action == "channel.unknown_recipient")
-            .order_by(AuditLog.created_at.desc())
-        )).scalars().first()
+    # The row belongs to no tenant, so the application role cannot read it back and never could: this
+    # is the operator's view of the same trail (migration 0036).
+    row = (await operator_db.execute(
+        select(AuditLog).where(AuditLog.action == "channel.unknown_recipient")
+        .order_by(AuditLog.created_at.desc())
+    )).scalars().first()
     assert row is not None and row.after["reason"] == "unknown_phone_number_id"
     assert "phone_number_id" in row.after
 
@@ -187,7 +191,9 @@ async def test_two_tenants_with_different_numbers_do_not_cross(client):
     """The same payload shape for two numbers must resolve to two different tenants."""
     from app.services.bootstrap import ensure_tenant
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
+        # A tenant is created here, and the tenant table is readable with nothing bound.
+        await unbind(session, purpose="a tenant is created here and the tenant table reads unbound")
         other = await ensure_tenant(session, name="Delta Foods", slug=f"delta-{_suffix()}")
         await session.commit()
         other_id, nile = other.id, (await session.execute(
@@ -196,18 +202,24 @@ async def test_two_tenants_with_different_numbers_do_not_cross(client):
     await _register_number(nile.id, nile_number)
     await _register_number(other_id, delta_number)
 
-    async with SessionLocal() as session:
-        assert (await whatsapp_channel.tenant_for_phone_number_id(session, nile_number)).id == nile.id
-        assert (await whatsapp_channel.tenant_for_phone_number_id(session, delta_number)).id == other_id
-        assert await whatsapp_channel.tenant_for_phone_number_id(session, "pnid-nobody") is None
+    # The lookup runs before any tenant is known, on the cross-tenant connection the webhook opens
+    # for it (see rfq_extraction's inbound handler). The function is granted to that role alone.
+    from app.db.session import auth_session_scope
+
+    async with auth_session_scope() as directory:
+        assert (await whatsapp_channel.tenant_for_phone_number_id(directory, nile_number)).id == nile.id
+        assert (await whatsapp_channel.tenant_for_phone_number_id(directory, delta_number)).id == other_id
+        assert await whatsapp_channel.tenant_for_phone_number_id(directory, "pnid-nobody") is None
 
 
 async def test_a_disabled_integration_receives_nothing(client):
     tenant = await _tenant()
     number_id = f"pnid-{_suffix()}"
     await _register_number(tenant.id, number_id, enabled=False)
-    async with SessionLocal() as session:
-        assert await whatsapp_channel.tenant_for_phone_number_id(session, number_id) is None
+    from app.db.session import auth_session_scope
+
+    async with auth_session_scope() as directory:  # the connection the webhook's lookup runs on
+        assert await whatsapp_channel.tenant_for_phone_number_id(directory, number_id) is None
 
 
 # ------------------------------------------------------------------ 2. signatures
@@ -230,7 +242,7 @@ async def test_a_bad_signature_is_refused_with_the_reason_recorded(client, monke
 
     bad = await _post_meta(client, payload, secret="wrong-secret")
     assert bad.status_code == 401
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         row = (await session.execute(
             select(AuditLog).where(AuditLog.action == "channel.signature_rejected")
             .order_by(AuditLog.created_at.desc())
@@ -257,7 +269,7 @@ def test_a_cloud_api_deployment_without_the_app_secret_refuses_to_boot(monkeypat
 async def _colleague(phone: str, *, tenant_id: str) -> str:
     """An active internal user carrying a phone number in the *local* Egyptian format."""
     email = f"wa-pilot-{_suffix()}@nile.example.com"
-    async with SessionLocal() as session:
+    async with bound_session(tenant_id) as session:
         session.add(User(tenant_id=tenant_id, email=email, full_name="WhatsApp Buyer",
                          primary_role="buyer", roles=["buyer"], is_active=True,
                          # stored the way a person types it: 01xxxxxxxxx
@@ -287,7 +299,7 @@ async def test_a_colleagues_message_becomes_a_purchase_request_and_gets_a_reply(
     assert result["handled_as"] == "buyer_intake", result
     assert result["pr_code"].startswith("PR-")
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         pr = (await session.execute(
             select(PurchaseRequisition).where(PurchaseRequisition.id == result["pr_id"])
         )).scalar_one()
@@ -349,7 +361,7 @@ async def test_an_unknown_sender_creates_nothing_and_gets_no_reply(client):
     assert isinstance(fake, FakeWhatsAppProvider)
     fake.clear()
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         before = len((await session.execute(select(PurchaseRequisition))).scalars().all())
 
     response = await _post_meta(client, _meta_payload(
@@ -357,7 +369,7 @@ async def test_an_unknown_sender_creates_nothing_and_gets_no_reply(client):
     assert response.status_code == 200, response.text
     assert response.json()["results"][0].get("handled_as") != "buyer_intake"
     assert fake.outbox == [], "an unknown sender must not receive an automatic reply"
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         after = len((await session.execute(select(PurchaseRequisition))).scalars().all())
         event = (await session.execute(
             select(ChannelEvent).where(ChannelEvent.kind == "received_unmatched")
@@ -376,7 +388,7 @@ async def test_a_supplier_replying_to_an_open_rfq_still_takes_the_extraction_pat
     await _register_number(tenant.id, number_id)
     phone = _free_phone()
     code = f"RFQ-SUP-{_suffix()}"
-    async with SessionLocal() as session:
+    async with bound_session(tenant.id) as session:
         rfq = RFQ(tenant_id=tenant.id, code=code, title=code, status="sent", currency="EGP",
                   payment_terms="Net 30")
         supplier = Supplier(tenant_id=tenant.id, name=f"Supplier {code}", status="approved")
@@ -407,7 +419,7 @@ async def test_a_colleague_who_is_also_a_supplier_is_read_as_a_request_when_no_r
     await _register_number(tenant.id, number_id)
     phone = _free_phone()
     await _colleague(phone, tenant_id=tenant.id)
-    async with SessionLocal() as session:
+    async with bound_session(tenant.id) as session:
         supplier = Supplier(tenant_id=tenant.id, name=f"Dual {_suffix()}", status="approved")
         session.add(supplier)
         await session.flush()

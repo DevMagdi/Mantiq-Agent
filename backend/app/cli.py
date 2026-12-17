@@ -21,7 +21,22 @@ app = typer.Typer(help="ProcureAI operations CLI", no_args_is_help=True)
 
 
 def _run(coro):
-    return asyncio.run(coro)
+    """Run one command's coroutine on its own event loop and leave no connection behind.
+
+    The same rule `_run` in app/workers/tasks.py follows: an asyncpg connection belongs to the loop
+    that opened it, so the pool is disposed before the loop ends. Without it, a process that runs a
+    second command - a script, the test suite - checks a dead connection out of the pool and fails
+    with "attached to a different loop", which the SQLite fallback never shows.
+    """
+    from app.db.session import engine
+
+    async def _guarded():
+        try:
+            return await coro
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(_guarded())
 
 
 @app.command()
@@ -42,6 +57,12 @@ def bootstrap(demo: bool = typer.Option(True, help="Also create the demo custome
 
     async def _inner():
         async with SessionLocal() as session:
+            from app.services.bootstrap import bootstrap_owner_requirement
+
+            reason = await bootstrap_owner_requirement(session)
+            if reason:
+                typer.echo(reason, err=True)
+                raise typer.Exit(code=2)
             report = await run_bootstrap(session, force=True, demo=demo)
             return report
 
@@ -107,10 +128,20 @@ def create_tenant(name: str, slug: str, plan: str = "growth", locale: str = "ar"
     """Create a customer tenant with default categories, templates and approval chain."""
 
     async def _inner():
+        from app.db.session import bind_tenant
+
         async with SessionLocal() as session:
             await seed_reference_data(session)
             tenant = await ensure_tenant(session, name=name, slug=slug, plan_code=plan, locale=locale)
-            await seed_tenant_defaults(session, tenant)
+            # `ensure_tenant` binds the new tenant only while it writes that tenant's own defaults and
+            # releases it again, so the idempotent re-seed below runs on a session that has to be bound
+            # itself: under row-level security an unbound insert into a tenant table is refused, and a
+            # deployment connects as the least-privilege role where that refusal is the normal answer.
+            await bind_tenant(session, tenant.id)
+            try:
+                await seed_tenant_defaults(session, tenant)
+            finally:
+                await bind_tenant(session, None)
             await session.commit()
             return {"id": tenant.id, "slug": tenant.slug, "name": tenant.name}
 
@@ -173,10 +204,15 @@ def reset_password(tenant_slug: str, email: str, password: str = ""):
     """Reset a user's password and force a change at next login."""
 
     async def _inner():
+        from app.db.session import bind_tenant
+
         async with SessionLocal() as session:
             tenant = (await session.execute(select(Tenant).where(Tenant.slug == tenant_slug))).scalar_one_or_none()
             if not tenant:
                 raise typer.BadParameter("Unknown tenant")
+            # `app_user` is tenant-scoped: on an unbound session this lookup matches no row and raises
+            # nothing, so every existing user was reported as "Unknown user".
+            await bind_tenant(session, tenant.id)
             user = (await session.execute(
                 select(User).where(User.tenant_id == tenant.id, User.email == email.lower())
             )).scalar_one_or_none()
@@ -198,14 +234,22 @@ def purge():
     """Run retention purges and pending erasure requests for every tenant."""
 
     async def _inner():
+        from app.db.session import tenant_session
         from app.services.privacy import purge_expired
 
+        # One bound session per tenant, the same shape as the `retention-purge` task. On an unbound
+        # session every tenant-scoped delete matches nothing and raises nothing, so this command
+        # reported a purge for every tenant and purged none of them.
         results = {}
         async with SessionLocal() as session:
-            tenants = list((await session.execute(select(Tenant))).scalars().all())
-            for tenant in tenants:
-                results[tenant.slug] = await purge_expired(session, tenant)
-            await session.commit()
+            tenants = [(row[0], row[1]) for row in (await session.execute(
+                select(Tenant.id, Tenant.slug).order_by(Tenant.created_at)
+            )).all()]
+        for tenant_id, slug in tenants:
+            async with tenant_session(tenant_id) as session:
+                tenant = await session.get(Tenant, tenant_id)
+                results[slug] = await purge_expired(session, tenant)
+                await session.commit()
         return results
 
     typer.echo(json.dumps(_run(_inner()), indent=2, default=str))
@@ -216,14 +260,21 @@ def fx_refresh():
     """Warm the FX cache for the supported currency pairs."""
 
     async def _inner():
+        from app.db.session import active_tenant_ids, tenant_session
         from app.services.common import get_fx_rate
 
         pairs = [("USD", "EGP"), ("EUR", "EGP"), ("SAR", "EGP"), ("AED", "EGP"), ("CNY", "EGP")]
-        out = {}
-        async with SessionLocal() as session:
-            for base, quote in pairs:
-                out[f"{base}/{quote}"] = str(await get_fx_rate(session, base, quote))
-            await session.commit()
+        out: dict[str, str] = {}
+        # One bound session per tenant, exactly like the `fx-refresh` task in app/workers/tasks.py.
+        # An fx_rate row belongs to a tenant: written from an unbound session it is refused by the
+        # policy, and a row with no tenant at all is not the application role's to write.
+        for tenant_id in await active_tenant_ids():
+            async with tenant_session(tenant_id) as session:
+                for base, quote in pairs:
+                    out[f"{base}/{quote}"] = str(
+                        await get_fx_rate(session, base, quote, tenant_id=tenant_id)
+                    )
+                await session.commit()
         return out
 
     typer.echo(json.dumps(_run(_inner()), indent=2))

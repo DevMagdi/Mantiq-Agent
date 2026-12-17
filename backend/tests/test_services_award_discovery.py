@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import (
     RFQ,
@@ -20,7 +21,6 @@ from app.db.models.entities import (
     Tenant,
     UsageEvent,
 )
-from app.db.session import SessionLocal
 from app.services import billing_helpers, comparison, discovery, privacy
 from app.services.llm.base import LLMResponse
 
@@ -54,7 +54,7 @@ class _FabricatingLLM:
 
 
 async def test_landed_costs_are_computed_once_and_include_duty_and_freight():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq_with_offers(session, tenant)
         costs = await comparison.compute_offer_costs(session, tenant, rfq)
@@ -71,7 +71,7 @@ async def test_landed_costs_are_computed_once_and_include_duty_and_freight():
 
 
 async def test_comparison_matrix_ranks_offers_and_flags_low_confidence_cells():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq_with_offers(session, tenant)
         matrix = await comparison.build_matrix(session, tenant, rfq)
@@ -92,7 +92,7 @@ async def test_comparison_matrix_ranks_offers_and_flags_low_confidence_cells():
 
 
 async def test_weights_are_normalised_before_scoring():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq_with_offers(session, tenant)
         updated = await comparison.update_weights(session, rfq, {"price": 3, "lead_time": 1})
@@ -102,7 +102,7 @@ async def test_weights_are_normalised_before_scoring():
 
 
 async def test_recommendation_is_traceable_and_audited():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq_with_offers(session, tenant)
         result = await comparison.recommend(session, tenant, rfq)
@@ -121,7 +121,7 @@ async def test_fabricated_figures_are_replaced_by_the_deterministic_summary(monk
         return _FabricatingLLM()
 
     monkeypatch.setattr(comparison, "llm_for", _stub)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq_with_offers(session, tenant)
         result = await comparison.recommend(session, tenant, rfq)
@@ -133,7 +133,7 @@ async def test_fabricated_figures_are_replaced_by_the_deterministic_summary(monk
 
 
 async def test_discovery_finds_candidates_then_creates_them_only_after_approval():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         job = await discovery.run_discovery(session, tenant, query="steel rebar supplier",
                                             country="EG", max_results=5)
@@ -161,7 +161,7 @@ async def test_discovery_finds_candidates_then_creates_them_only_after_approval(
 
 
 async def test_monthly_invoice_contains_plan_and_meters_an_event():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         invoice = await billing_helpers.generate_invoice(session, tenant)
         assert invoice.number.startswith("INV-")
@@ -180,7 +180,7 @@ async def test_monthly_invoice_contains_plan_and_meters_an_event():
 
 
 async def test_retention_purge_reports_what_it_deleted_and_honours_erasure():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         request = DataErasureRequest(tenant_id=tenant.id, subject_email="purge.subject@example.com",
                                      subject_type="user", status="pending",

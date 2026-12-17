@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import delete, select
+from tenant_db import bound_session
 
 from app.db.models.entities import LlmProviderConfig, Tenant
-from app.db.session import SessionLocal
 from app.services.crypto import decrypt_text
 
 
@@ -20,13 +20,13 @@ async def _clean_llm_rows(client, admin):
     me = (await client.get("/api/v1/auth/me", headers=admin["headers"])).json()
     tenant_id = me["tenant"]["id"]
     yield
-    async with SessionLocal() as session:
+    async with bound_session(tenant_id) as session:
         await session.execute(delete(LlmProviderConfig).where(LlmProviderConfig.tenant_id == tenant_id))
         await session.commit()
 
 
 async def _stored_key(tenant_id: str) -> str:
-    async with SessionLocal() as session:
+    async with bound_session(tenant_id) as session:
         row = (await session.execute(
             select(LlmProviderConfig).where(LlmProviderConfig.tenant_id == tenant_id,
                                             LlmProviderConfig.is_default.is_(True))

@@ -16,10 +16,10 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.adapters.base import registry
 from app.db.models.entities import AuditLog, IntegrationConfig, Tenant
-from app.db.session import SessionLocal
 from app.services import integrations as integration_service
 from app.services.crypto import encrypt_text
 from app.services.llm import clear_cache, llm_for
@@ -116,7 +116,7 @@ async def _clean_integrations():
     adapter every later test sees (the runtime prefers a tenant configuration over the platform one).
     """
     async def drop() -> None:
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one_or_none()
             if tenant is not None:
                 rows = list((await session.execute(
@@ -263,7 +263,7 @@ async def test_saving_real_llm_credentials_makes_it_live_and_the_runtime_uses_th
 
     # …and the running system now uses it: `llm_for` resolves the tenant's provider, and the call
     # reaches the vendor instead of the deterministic fake.
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         llm = await llm_for(session, tenant)
     assert isinstance(llm.provider, AnthropicProvider), type(llm.provider)
@@ -286,7 +286,7 @@ async def test_secrets_are_encrypted_masked_and_audited_without_their_values(cli
     })
     assert saved.status_code == 200, saved.text
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         row = (await session.execute(
             select(IntegrationConfig).where(IntegrationConfig.tenant_id == tenant.id,
@@ -316,7 +316,7 @@ async def test_saving_an_incomplete_configuration_is_error_not_live(client, admi
     assert "api_key" in saved.json()["missing"]
 
     # An incomplete integration must not be used by the runtime — the platform adapter stays in place.
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         adapter = await integration_service.adapter_for(session, tenant, "search")
     assert adapter.name == registry.resolve("search").name
@@ -437,7 +437,7 @@ async def test_disabling_hands_traffic_back_to_the_platform_and_enabling_restore
     assert off.status_code == 200 and off.json()["enabled"] is False
     assert (await _item(client, admin, "telephony"))["status"] == "disabled"
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         adapter = await integration_service.adapter_for(session, tenant, "telephony")
     assert adapter.name == registry.resolve("telephony").name       # the safe platform adapter
@@ -445,7 +445,7 @@ async def test_disabling_hands_traffic_back_to_the_platform_and_enabling_restore
     on = await client.patch("/api/v1/integrations/telephony", headers=admin["headers"],
                             json={"enabled": True})
     assert on.json()["enabled"] is True
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         adapter = await integration_service.adapter_for(session, tenant, "telephony")
     assert adapter.name == "twilio"
@@ -477,7 +477,7 @@ async def test_only_an_integration_admin_can_change_credentials(client, buyer):
 async def test_one_tenant_never_sees_another_tenants_credentials(client, admin, vendor,
                                                                 second_tenant):
     base_url, spy = vendor
-    async with SessionLocal() as session:
+    async with bound_session(second_tenant.id) as session:
         other = (await session.execute(select(Tenant).where(Tenant.id == second_tenant.id))).scalar_one()
         encrypted, key_id = await encrypt_text(session, other, json.dumps({"api_key": "other-tenant-key"}))
         session.add(IntegrationConfig(tenant_id=other.id, kind="llm",
@@ -490,7 +490,7 @@ async def test_one_tenant_never_sees_another_tenants_credentials(client, admin, 
     assert "other-tenant-key" not in listing.text
     item = next(row for row in listing.json()["items"] if row["kind"] == "llm")
     assert item["provider_source"] in {"platform", "tenant"}
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         ready = await integration_service.configured(session, tenant, "llm")
     assert ready is None or "other-tenant-key" not in str(ready)

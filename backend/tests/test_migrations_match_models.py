@@ -23,8 +23,28 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 
 def _run_alembic(url: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run one alembic command against `url`, in an environment this test states in full.
+
+    This test has been reported as failing inside the suite and passing on its own, and that is still
+    OPEN: the report has not been reproduced in the prepared shape alone, in either half of the suite,
+    in the full suite, or on the SQLite fallback, and the reviewer tested the inheritance theory below
+    directly - `alembic check` with the whole inherited prepared-shape environment returns rc=0,
+    identical to the explicit one, and nothing in config, the models or `migrations/env.py` reads those
+    variables. So the explicit environment here is hygiene, not a diagnosis: it removes one way a run
+    inside the suite could differ from a run outside it, and nothing more.
+
+    Two mechanisms survive and neither is confirmed without the original traceback:
+      * `subprocess.run(..., timeout=180)` raising TimeoutExpired under a loaded full-suite run, which
+        would arrive as an error rather than an assertion;
+      * test ordering, where an earlier module leaves state behind that this subprocess inherits -
+        a file in the working directory, or an environment variable set outside `os.environ`'s
+        usual lifecycle. The explicit environment closes the second only if the variable is one this
+        dict omits; it cannot see a file.
+    """
     env = {
-        **os.environ,
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", ""),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
         "DATABASE_URL": url,
         "APP_ENV": "test",
         "ALLOW_SQLITE_FALLBACK": "true",

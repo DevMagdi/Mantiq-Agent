@@ -7,9 +7,9 @@ from decimal import Decimal
 import pytest
 from smtp_sink import SmtpSink
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import AuditLog, PurchaseOrder, Supplier, SupplierContact, Tenant
-from app.db.session import SessionLocal
 from app.services import email_config, email_provider, po_send
 
 
@@ -45,7 +45,7 @@ async def _fixture(session, host: str | None, port: int = 25):
 
 async def test_sending_a_purchase_order_writes_one_audit_row_and_the_columns(sink):
     server, host, port = sink
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, po = await _fixture(session, host, port)
         result = await po_send.send_purchase_order(session, tenant, po, actor_id=None)
         await session.commit()
@@ -65,7 +65,7 @@ async def test_sending_a_purchase_order_writes_one_audit_row_and_the_columns(sin
 
 
 async def test_a_failed_send_writes_the_audit_row_and_does_not_advance_sent_at():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, po = await _fixture(session, "127.0.0.1", 1)  # nothing listens on port 1
         result = await po_send.send_purchase_order(session, tenant, po, actor_id=None)
         await session.commit()
@@ -79,7 +79,7 @@ async def test_a_failed_send_writes_the_audit_row_and_does_not_advance_sent_at()
 
 async def test_a_tenant_without_a_sender_cannot_send_and_the_reason_is_available(sink):
     _server, host, port = sink
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         # Another test in this suite may have configured the same tenant; remove it so "no sender" is
         # actually the state under test.
         from app.db.models.entities import TenantEmailConfig

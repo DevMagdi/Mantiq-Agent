@@ -14,9 +14,9 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, Approval, Offer, Supplier, Tenant, User
-from app.db.session import SessionLocal
 
 
 @pytest.fixture(autouse=True)
@@ -29,14 +29,14 @@ async def _restore_approval_limits():
     """
     from app.db.models.entities import ApprovalLimit
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         snapshot = [(row.role_code, row.category_code, row.max_amount, row.currency)
                     for row in (await session.execute(
                         select(ApprovalLimit).where(ApprovalLimit.tenant_id == tenant.id)
                     )).scalars().all()]
     yield
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         for row in (await session.execute(
                 select(ApprovalLimit).where(ApprovalLimit.tenant_id == tenant.id))).scalars().all():
@@ -60,13 +60,13 @@ async def _restore_approval_limits():
 
 
 async def _tenant() -> Tenant:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
 
 
 async def _pending_approval(*, role_code: str, amount: str) -> str:
     """A single-step approval waiting on `role_code`, on an RFQ somebody else owns."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         buyer = (await session.execute(
             select(User).where(User.tenant_id == tenant.id, User.email == "buyer@nile.example.com")
@@ -124,7 +124,7 @@ async def test_a_ceiling_set_through_the_api_governs_the_decision(client, admin,
 async def test_a_role_with_no_ceiling_cannot_approve_at_all(client, admin, finance):
     """No configured ceiling is a refusal, not a pass: an administrator must set the authority."""
     approval_id = await _pending_approval(role_code="auditor", amount="10")
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         from app.db.models.entities import ApprovalLimit
 
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()

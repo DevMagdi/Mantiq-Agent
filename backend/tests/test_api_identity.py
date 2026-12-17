@@ -6,6 +6,9 @@ import json
 
 from app.core import rate_limit
 
+CSRF_COOKIE = "procureai_csrf"
+REFRESH_COOKIE = "procureai_refresh"
+
 
 async def test_health_and_ready(client) -> None:
     health = await client.get("/health")
@@ -24,6 +27,30 @@ async def test_login_returns_tokens_and_sets_cookies(client) -> None:
     assert body["user"]["tenant"]["slug"] == "nile"
     assert "procureai_refresh" in resp.cookies
     assert "httponly" in resp.headers.get("set-cookie", "").lower()
+
+
+async def test_a_sign_in_still_finds_the_user_after_a_statement_on_the_same_session() -> None:
+    """`find_user` must bind the tenant, not lean on the after_begin hook.
+
+    On a session whose transaction is already open that hook has fired: writing `session.info`
+    alone leaves `app.tenant_id` unset, the user row is invisible under the policies, and the sign-in
+    answers "invalid email or password" with nothing in the log to say why. Reproduced by running any
+    statement first, which is what a reused or pre-warmed session looks like.
+    """
+    from sqlalchemy import text
+
+    from app.db.session import SessionLocal
+    from app.services.auth import find_user
+
+    async with SessionLocal() as session:
+        await session.execute(text("SELECT 1"))  # opens the transaction; the hook has already fired
+
+        found = await find_user(session, "manager@nile.example.com")
+
+    assert found is not None, "a sign-in after one statement on the session must still resolve"
+    user, tenant = found
+    assert user.email == "manager@nile.example.com"
+    assert tenant.slug == "nile"
 
 
 async def test_login_with_wrong_password_is_rejected(client) -> None:
@@ -119,8 +146,24 @@ async def test_rate_limiter_blocks_repeated_logins(client, monkeypatch) -> None:
 
 
 async def test_logout_revokes_session(client, buyer) -> None:
+    """Signing out must revoke the refresh session, not only answer 200.
+
+    The status code was all this test ever checked, which is why it stayed green while logout found
+    no row to revoke on the connection a deployment uses: the refresh token kept working afterwards.
+    """
+    csrf = client.cookies.get(CSRF_COOKIE)
+    spent = client.cookies.get(REFRESH_COOKIE)
+    assert spent, "the sign-in must set the refresh cookie"
+
     resp = await client.post("/api/v1/auth/logout", headers=buyer["headers"])
     assert resp.status_code in (200, 204)
+
+    # Logout clears both cookies, so put a matching pair back: the question here is whether the
+    # refresh token itself is dead, not whether a cleared cookie is missing.
+    client.cookies.set(CSRF_COOKIE, csrf, path="/")
+    client.cookies.set(REFRESH_COOKIE, spent, path="/api/v1/auth")
+    replay = await client.post("/api/v1/auth/refresh", headers={"x-csrf-token": csrf})
+    assert replay.status_code == 401, replay.text
 
 
 async def test_revoking_an_unknown_or_foreign_session_is_not_found(client, admin, buyer):

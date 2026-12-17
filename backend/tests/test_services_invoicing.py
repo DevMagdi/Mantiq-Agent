@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from conftest import unique
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.agents import tools as tool_registry
 from app.db.models.entities import (
@@ -22,7 +23,6 @@ from app.db.models.entities import (
     Tenant,
     User,
 )
-from app.db.session import SessionLocal
 from app.services import invoicing, receiving
 
 PO_PRICE = Decimal("20500")
@@ -42,9 +42,12 @@ async def _po(session, tenant, *, lines: list[dict] | None = None) -> PurchaseOr
     rfq = (await session.execute(
         select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at)
     )).scalars().first()
-    supplier = (await session.execute(
-        select(Supplier).where(Supplier.tenant_id == tenant.id).order_by(Supplier.created_at)
-    )).scalars().first()
+    # A supplier of this order's own: the ledger this module asserts on is per supplier, and the
+    # seeded ones are shared with every other test that commits an invoice.
+    supplier = Supplier(tenant_id=tenant.id, name=unique("Invoice Supplier"), status="active",
+                        country="EG", city="Cairo")
+    session.add(supplier)
+    await session.flush()
     rows = lines or [
         {"description": "Rebar 12mm B420D", "quantity": "100", "uom": "t", "unit_price": str(PO_PRICE),
          "line_total": str(PO_PRICE * 100), "rfq_line_id": None},
@@ -91,7 +94,7 @@ def _invoice_lines(po: PurchaseOrder, *, ratio: str = "1", price: Decimal | None
 
 # ------------------------------------------------------------------ matching
 async def test_invoice_cannot_match_without_a_confirmed_receipt():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         result = await invoicing.create_invoice(session, tenant, po, number=unique("INV"),
@@ -105,7 +108,7 @@ async def test_invoice_cannot_match_without_a_confirmed_receipt():
 
 
 async def test_an_unconfirmed_receipt_never_unlocks_the_match():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _receive(session, tenant, po, confirm=False)
@@ -117,7 +120,7 @@ async def test_an_unconfirmed_receipt_never_unlocks_the_match():
 
 
 async def test_clean_match_requires_equal_quantities_and_prices():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _receive(session, tenant, po)
@@ -132,7 +135,7 @@ async def test_clean_match_requires_equal_quantities_and_prices():
 
 
 async def test_over_invoicing_against_a_short_receipt_is_flagged_per_line():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _receive(session, tenant, po, ratio="0.5")
@@ -149,7 +152,7 @@ async def test_over_invoicing_against_a_short_receipt_is_flagged_per_line():
 
 
 async def test_price_variance_inside_and_outside_the_tenant_tolerance():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _receive(session, tenant, po)
@@ -170,7 +173,7 @@ async def test_price_variance_inside_and_outside_the_tenant_tolerance():
 
 
 async def test_partial_receipt_supports_partial_invoicing_then_the_balance():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _receive(session, tenant, po, ratio="0.4")
@@ -192,7 +195,7 @@ async def test_partial_receipt_supports_partial_invoicing_then_the_balance():
 
 
 async def test_currency_subtotal_and_total_consistency_are_checked():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _receive(session, tenant, po)
@@ -213,7 +216,7 @@ async def test_currency_subtotal_and_total_consistency_are_checked():
 
 
 async def test_duplicate_invoice_numbers_are_refused_per_tenant():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _receive(session, tenant, po)
@@ -229,7 +232,7 @@ async def test_duplicate_invoice_numbers_are_refused_per_tenant():
 
 # ------------------------------------------------------------------ approval & suggestion
 async def test_approval_writes_the_ledger_and_suggests_a_payment():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         users = await _users(session, tenant)
         po = await _po(session, tenant)
@@ -256,7 +259,7 @@ async def test_approval_writes_the_ledger_and_suggests_a_payment():
 
 
 async def test_a_mismatched_invoice_requires_a_written_override():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _receive(session, tenant, po, ratio="0.5")
@@ -276,7 +279,7 @@ async def test_a_mismatched_invoice_requires_a_written_override():
 
 
 async def test_approving_twice_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _receive(session, tenant, po)
@@ -290,7 +293,7 @@ async def test_approving_twice_is_refused():
 
 
 async def test_cross_border_high_value_invoices_are_suggested_for_a_letter_of_credit():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         supplier = (await session.execute(select(Supplier).where(Supplier.id == po.supplier_id))).scalar_one()
@@ -310,7 +313,7 @@ async def test_cross_border_high_value_invoices_are_suggested_for_a_letter_of_cr
 
 
 async def test_preferred_suppliers_and_overdue_invoices_raise_the_priority():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         supplier = (await session.execute(select(Supplier).where(Supplier.id == po.supplier_id))).scalar_one()
@@ -343,7 +346,7 @@ async def _approved_invoice(session, tenant, *, ratio: str = "1"):
 
 
 async def test_payments_require_approval_a_reference_and_cannot_overpay():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _po(session, tenant)
         await _receive(session, tenant, po)
@@ -370,7 +373,7 @@ async def test_payments_require_approval_a_reference_and_cannot_overpay():
 
 
 async def test_partial_payment_then_settlement_moves_the_invoice_to_paid():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         _po_row, invoice = await _approved_invoice(session, tenant)
         total = invoice.total
@@ -386,7 +389,7 @@ async def test_partial_payment_then_settlement_moves_the_invoice_to_paid():
 
 
 async def test_supplier_balance_tracks_invoiced_paid_and_overdue_amounts():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po, invoice = await _approved_invoice(session, tenant)
         before = await invoicing.supplier_balance(session, tenant.id, invoice.supplier_id)
@@ -405,25 +408,48 @@ async def test_supplier_balance_tracks_invoiced_paid_and_overdue_amounts():
 
 
 async def test_balances_are_listed_per_supplier_with_the_largest_outstanding_first():
-    async with SessionLocal() as session:
+    """A list that returns early when it is empty asserts nothing while reading as a pass.
+
+    The invoice is created here, so the supplier it belongs to must appear, with that exact
+    outstanding amount, in a list ordered most outstanding first.
+    """
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
+        _po_row, invoice = await _approved_invoice(session, tenant)
         rows = await invoicing.supplier_balances(session, tenant)
-        if not rows:
-            return
+        assert rows, "an approved invoice leaves its supplier with a balance"
         values = [Decimal(row["outstanding"]) for row in rows]
         assert values == sorted(values, reverse=True)
         assert {"supplier_id", "supplier_name", "outstanding", "overdue", "open_invoices"} <= set(rows[0])
+        mine = [row for row in rows if row["supplier_id"] == invoice.supplier_id]
+        assert mine, "the supplier this test invoiced is missing from the list"
+        # The row has to agree with the ledger for that supplier, and cover at least this invoice:
+        # the supplier is shared with the rest of the suite, so its outstanding is not this one
+        # invoice's total alone.
+        detail = await invoicing.supplier_balance(session, tenant.id, invoice.supplier_id)
+        assert Decimal(mine[0]["outstanding"]) == Decimal(detail["outstanding"])
+        assert Decimal(mine[0]["outstanding"]) >= invoice.total
+        await session.rollback()
 
 
 async def test_ledger_entries_are_tenant_scoped():
-    async with SessionLocal() as session:
+    """Another tenant's ledger is empty for the supplier this one owes.
+
+    The second tenant cannot be created on a session bound to the first - the tenant policy allows
+    only an unbound insert - so it is created first, and the session is re-bound to it afterwards.
+    """
+    from tenant_db import TenantBindingError, bind, create_tenant, tenant_id_for
+
+    other_slug = "ledger-scope-co"
+    try:
+        other_id = await tenant_id_for(other_slug)
+    except TenantBindingError:
+        other_id = (await create_tenant(other_slug, name="Ledger Scope Co")).id
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po, invoice = await _approved_invoice(session, tenant)
-        other = Tenant(name=unique("Other"), slug=unique("other"), plan_code="growth", status="active",
-                       currency="EGP", settings={})
-        session.add(other)
-        await session.flush()
-        foreign = await invoicing.supplier_balance(session, other.id, invoice.supplier_id)
+        await bind(session, other_id)
+        foreign = await invoicing.supplier_balance(session, other_id, invoice.supplier_id)
         assert foreign["entries"] == []
         assert Decimal(foreign["outstanding"]) == Decimal("0")
         await session.rollback()

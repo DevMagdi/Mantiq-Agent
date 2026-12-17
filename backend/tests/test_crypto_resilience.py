@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.core.config import settings
 from app.db.models.entities import Supplier, Tenant
-from app.db.session import SessionLocal
 from app.services import crypto
 from app.services.suppliers import contact_pii, primary_contact, upsert_contact
 
@@ -26,7 +26,7 @@ async def _tenant_and_supplier(session):
 
 
 async def test_a_master_key_mismatch_withholds_pii_instead_of_raising():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, supplier = await _tenant_and_supplier(session)
         contact = await primary_contact(session, tenant, supplier.id)
         if contact is None:
@@ -57,7 +57,7 @@ async def test_a_master_key_mismatch_withholds_pii_instead_of_raising():
 async def test_supplier_list_still_renders_when_pii_cannot_be_decrypted(client, manager):
     from app.services import crypto as crypto_module
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, supplier = await _tenant_and_supplier(session)
         if await primary_contact(session, tenant, supplier.id) is None:
             await upsert_contact(session, tenant, supplier, name="Crypto Contact 2",

@@ -5,15 +5,17 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import select
+from tenant_db import bound_session, tenant_id_for
 
 from app.db.models.entities import RFQ, Supplier, WebFormToken
-from app.db.session import SessionLocal
 
 
 async def _form_token(client, buyer) -> str:
     rfqs = await client.get("/api/v1/rfqs", headers=buyer["headers"])
     open_rfqs = [row for row in rfqs.json()["items"] if row["status"] not in {"closed", "cancelled"}]
-    async with SessionLocal() as session:
+    # The tokens belong to the buyer's tenant: an unbound session sees none of them, which reads
+    # exactly like "this RFQ has no form token" and turned every test in this file into a 404.
+    async with bound_session(buyer["user"]["tenant"]["id"]) as session:
         for rfq_row in open_rfqs:
             token = (await session.execute(
                 select(WebFormToken).where(WebFormToken.rfq_id == rfq_row["id"]).limit(1)
@@ -68,17 +70,29 @@ async def test_public_form_rejects_invalid_payloads(client, buyer) -> None:
 async def test_unknown_and_expired_tokens_are_rejected(client) -> None:
     unknown = await client.get("/api/v1/public/form/not-a-real-token")
     assert unknown.status_code == 404
-    async with SessionLocal() as session:
+    # The token is minted fresh for this run and removed afterwards. A prepared database outlives a
+    # run, so a fixed value collided with the row the previous run left behind, and a leftover row on
+    # an open RFQ is what `_form_token` hands the next run instead of a live link.
+    expired_token = f"expired-{uuid4().hex}"
+    async with bound_session(await tenant_id_for()) as session:
         token = (await session.execute(select(WebFormToken).limit(1))).scalar_one()
         expired = WebFormToken(tenant_id=token.tenant_id, rfq_id=token.rfq_id, supplier_id=token.supplier_id,
-                               token="expired-token-for-tests",
+                               token=expired_token,
                                expires_at=datetime.now(UTC) - timedelta(days=1))
         session.add(expired)
         await session.commit()
-    resp = await client.get("/api/v1/public/form/expired-token-for-tests")
-    assert resp.status_code == 422
-    # The code is the contract; the sentence is rendered in the tenant's language.
-    assert resp.json()["code"] == "portal.link_expired", resp.json()
+    try:
+        resp = await client.get(f"/api/v1/public/form/{expired_token}")
+        assert resp.status_code == 422
+        # The code is the contract; the sentence is rendered in the tenant's language.
+        assert resp.json()["code"] == "portal.link_expired", resp.json()
+    finally:
+        async with bound_session(await tenant_id_for()) as session:
+            row = (await session.execute(
+                select(WebFormToken).where(WebFormToken.token == expired_token))).scalar_one_or_none()
+            if row is not None:
+                await session.delete(row)
+                await session.commit()
 
 
 async def test_closed_rfq_form_is_refused(client, buyer) -> None:
@@ -88,7 +102,7 @@ async def test_closed_rfq_form_is_refused(client, buyer) -> None:
     true - which is always. A skipped test proves nothing, so the token is minted here instead: the
     case under test is exactly a token whose RFQ has closed.
     """
-    async with SessionLocal() as session:
+    async with bound_session(await tenant_id_for()) as session:
         rfq = (await session.execute(select(RFQ).where(RFQ.status == "closed"))).scalars().first()
         assert rfq is not None, "the demo seed must ship a closed RFQ for this test"
         supplier = (await session.execute(select(Supplier).where(Supplier.tenant_id == rfq.tenant_id))).scalars().first()

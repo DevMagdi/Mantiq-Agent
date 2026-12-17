@@ -16,10 +16,10 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.adapters.base import InboundMessage
 from app.db.models.entities import RFQ, ExtractedField, ExtractionResult, Offer, Supplier, Tenant
-from app.db.session import SessionLocal
 from app.services import extraction
 from app.services.extraction_guard import (
     currencies_mentioned,
@@ -99,7 +99,7 @@ async def _open_rfq(client, buyer, requester) -> tuple[str, str]:
 
 
 async def _ingest(rfq_id: str, supplier_id: str, body: str, external_id: str) -> dict:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
         supplier = (await session.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one()
@@ -118,21 +118,21 @@ async def _ingest(rfq_id: str, supplier_id: str, body: str, external_id: str) ->
 
 
 async def _extraction_row(extraction_id: str) -> ExtractionResult:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return (await session.execute(
             select(ExtractionResult).where(ExtractionResult.id == extraction_id)
         )).scalar_one()
 
 
 async def _fields(extraction_id: str) -> list[ExtractedField]:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return list((await session.execute(
             select(ExtractedField).where(ExtractedField.extraction_id == extraction_id)
         )).scalars().all())
 
 
 async def _offers_for(rfq_id: str) -> list[Offer]:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return list((await session.execute(
             select(Offer).where(Offer.rfq_id == rfq_id)
         )).scalars().all())

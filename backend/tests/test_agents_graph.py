@@ -7,11 +7,11 @@ graph always parks at a human checkpoint before anything commercial happens.
 from __future__ import annotations
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.agents.graph import HUMAN_INTERRUPTS, STAGES, AgentGraph, GraphState
 from app.agents.tools import FORBIDDEN_TOOL_NAMES, TOOLS, ToolContext, invoke_tool, tool_catalog
 from app.db.models.entities import RFQ, AgentRun, AgentStep, Tenant, ToolCall, User
-from app.db.session import SessionLocal
 
 
 async def _tenant(session) -> Tenant:
@@ -64,7 +64,7 @@ def test_graph_stages_declare_their_human_checkpoints():
 
 
 async def test_invoke_tool_rejects_forbidden_unknown_and_malformed_calls():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         ctx = ToolContext(tenant_id=tenant.id, task="generic")
         for name in ("accept_offer", "sign_contract", "pay_invoice"):
@@ -85,7 +85,7 @@ async def test_invoke_tool_rejects_forbidden_unknown_and_malformed_calls():
 
 
 async def test_invoke_tool_executes_and_audits_every_call():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer = await _buyer_user(session, tenant)
         ctx = ToolContext(tenant_id=tenant.id, user_id=buyer.id, task="normalize")
@@ -107,7 +107,7 @@ async def test_invoke_tool_executes_and_audits_every_call():
 
 
 async def test_invoke_tool_enforces_rbac_permission():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         requester = (await session.execute(
             select(User).where(User.tenant_id == tenant.id, User.email == "requester@nile.example.com")
@@ -122,7 +122,7 @@ async def test_invoke_tool_enforces_rbac_permission():
 
 
 async def test_graph_stops_at_the_first_human_interrupt():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer = await _buyer_user(session, tenant)
         rfq = await _seeded_rfq(session)
@@ -150,7 +150,7 @@ async def test_graph_stops_at_the_first_human_interrupt():
 
 
 async def test_graph_honours_stop_before_and_reports_a_reason():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _seeded_rfq(session)
         state = GraphState(tenant_id=tenant.id, rfq_id=rfq.id)
@@ -162,7 +162,7 @@ async def test_graph_honours_stop_before_and_reports_a_reason():
 
 
 async def test_graph_records_a_failed_stage_instead_of_raising():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
 
         async def explode(session_, tenant_, state_, actor_id_, auto_dispatch_):
@@ -181,7 +181,7 @@ async def test_graph_records_a_failed_stage_instead_of_raising():
 
 
 async def test_graph_without_a_requisition_reports_an_error():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         result = await AgentGraph().run(session, tenant, GraphState(tenant_id=tenant.id))
         assert "No purchase requisition attached" in result.blocked_reason
@@ -190,7 +190,7 @@ async def test_graph_without_a_requisition_reports_an_error():
 
 
 async def test_graph_defers_dispatch_without_an_explicit_human_send():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _seeded_rfq(session)
         state = GraphState(tenant_id=tenant.id, rfq_id=rfq.id)

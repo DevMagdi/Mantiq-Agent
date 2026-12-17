@@ -12,6 +12,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import (
     AuditLog,
@@ -21,7 +22,6 @@ from app.db.models.entities import (
     PurchaseRequisition,
     Tenant,
 )
-from app.db.session import SessionLocal
 from app.services import budget as budget_service
 
 
@@ -57,7 +57,7 @@ async def _requisition(client, requester, *, total: str = "5000") -> str:
 async def _code_to_budget(pr_id: str, *, cost_center_id: str = "cc-1", category: str,
                           total: str | None = None) -> None:
     """The scope coding step (cost centre + category). It has no screen yet; the API path is next."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         pr = (await session.execute(
             select(PurchaseRequisition).where(PurchaseRequisition.id == pr_id))).scalar_one()
         pr.cost_center_id = cost_center_id
@@ -68,7 +68,7 @@ async def _code_to_budget(pr_id: str, *, cost_center_id: str = "cc-1", category:
 
 
 async def _ledger(budget_id: str) -> list[BudgetLedgerEntry]:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return list((await session.execute(
             select(BudgetLedgerEntry).where(BudgetLedgerEntry.budget_id == budget_id))).scalars().all())
 
@@ -78,7 +78,7 @@ async def test_an_over_budget_requisition_is_refused_when_enforcement_is_on(clie
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="1000")
         await session.commit()
@@ -98,7 +98,7 @@ async def test_the_same_requisition_is_recorded_but_not_refused_with_enforcement
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "budget_enforcement_enabled", False, raising=False)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="1000")
         await session.commit()
@@ -129,7 +129,7 @@ async def test_issuing_a_po_hardens_the_commitment(client, requester, buyer, mon
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "budget_enforcement_enabled", enforcement, raising=False)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="100000")
         await session.commit()
@@ -157,7 +157,7 @@ async def test_issuing_a_po_hardens_the_commitment(client, requester, buyer, mon
     from app.db.models.entities import RFQ, Offer
     from app.services import po as po_service
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq_row = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
         offer_row = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
@@ -179,7 +179,7 @@ async def test_a_goods_receipt_turns_the_commitment_into_actual_spend(client, re
     from app.services import po as po_service
     from app.services import receiving as receiving_service
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="100000")
         await session.commit()
@@ -205,7 +205,7 @@ async def test_a_goods_receipt_turns_the_commitment_into_actual_spend(client, re
                                                        headers=buyer["headers"])).json()["offers"]
                     if o["supplier_id"] == supplier_id)
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq_row = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
         offer_row = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
@@ -213,7 +213,7 @@ async def test_a_goods_receipt_turns_the_commitment_into_actual_spend(client, re
         await session.commit()
         po_id, po_lines = po.id, list(po.lines)
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po_row = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()
@@ -230,7 +230,7 @@ async def test_a_goods_receipt_turns_the_commitment_into_actual_spend(client, re
     consumed = [entry for entry in entries if entry.kind == "consume"]
     assert consumed, [entry.kind for entry in entries]
     assert consumed[0].ref_type == "receipt"
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
     assert state["consumed"] > 0
     assert state["committed"] >= 0
@@ -238,7 +238,7 @@ async def test_a_goods_receipt_turns_the_commitment_into_actual_spend(client, re
 
 
 async def test_an_override_lets_one_document_exceed_the_cap_and_records_who_and_why():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="1000")
         await session.commit()
@@ -256,13 +256,13 @@ async def test_an_override_lets_one_document_exceed_the_cap_and_records_who_and_
     entries = await _ledger(budget_id)
     assert entries[0].reason.startswith("OVERRIDE:")
     assert entries[0].actor_id == "user-1"
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
     assert state["available"] < 0, "an override may go past the cap, but only on the record"
 
 
 async def test_an_override_without_a_reason_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="1000")
         await session.commit()
@@ -275,7 +275,7 @@ async def test_an_override_without_a_reason_is_refused():
 
 
 async def test_cancelling_the_request_releases_the_reservation(client, requester, buyer, admin):
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="10000")
         await session.commit()
@@ -285,7 +285,7 @@ async def test_cancelling_the_request_releases_the_reservation(client, requester
     await _code_to_budget(pr_id, category=category, total="2000")
     assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
                               headers=requester["headers"])).status_code == 200
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
     assert state["committed"] > 0
 
@@ -298,7 +298,7 @@ async def test_cancelling_the_request_releases_the_reservation(client, requester
     closed = await client.post(f"/api/v1/rfqs/{rfq_id}/close", headers=admin["headers"])
     assert closed.status_code == 200, closed.text
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
     assert state["committed"] == Decimal("0"), state
     assert state["available"] == Decimal("10000")
@@ -311,7 +311,7 @@ async def test_a_granted_override_lets_that_document_through_exactly_once(client
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="1000")
         await session.commit()
@@ -324,7 +324,7 @@ async def test_a_granted_override_lets_that_document_through_exactly_once(client
     assert refused.status_code == 409, refused.text
     assert await _ledger(budget_id) == []
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         row = (await session.execute(select(Budget).where(Budget.id == budget_id))).scalar_one()
         grant = await budget_service.grant_override(
@@ -351,7 +351,7 @@ async def test_a_granted_override_lets_that_document_through_exactly_once(client
     blocked = await client.post(f"/api/v1/requests/{other}/submit", headers=requester["headers"])
     assert blocked.status_code == 409, blocked.text
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         await budget_service.revoke_override(session, tenant, grant["override_id"], actor_id="manager-1",
                                             reason="no longer needed")
@@ -367,7 +367,7 @@ async def test_the_grant_is_looked_up_before_the_refusal(monkeypatch):
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="100")
         row = (await session.execute(select(Budget).where(Budget.id == budget.id))).scalar_one()
@@ -387,7 +387,7 @@ async def test_the_grant_is_looked_up_before_the_refusal(monkeypatch):
 
 
 async def test_the_ledger_drill_down_names_the_document_behind_each_movement():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="10000")
         await budget_service.commit(session, tenant, budget, amount=Decimal("3000"),
@@ -396,7 +396,7 @@ async def test_the_ledger_drill_down_names_the_document_behind_each_movement():
                                      ref_type="receipt", ref_id="gr-drill", reason="delivered")
         await session.commit()
         budget_id = budget.id
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         rows = await budget_service.budget_ledger(session, (await _tenant(session)).id, budget_id)
     assert [row["kind"] for row in rows] == ["consume", "commit"], "newest first"
     assert rows[0]["ref_type"] == "receipt" and rows[0]["ref_id"] == "gr-drill"
@@ -410,7 +410,7 @@ async def test_rejecting_a_delivery_returns_the_consumed_budget(client, requeste
     from app.services import po as po_service
     from app.services import receiving as receiving_service
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="100000")
         await session.commit()
@@ -434,7 +434,7 @@ async def test_rejecting_a_delivery_returns_the_consumed_budget(client, requeste
                                                        headers=buyer["headers"])).json()["offers"]
                     if o["supplier_id"] == supplier_id)
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq_row = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
         offer_row = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
@@ -442,7 +442,7 @@ async def test_rejecting_a_delivery_returns_the_consumed_budget(client, requeste
         await session.commit()
         po_id, po_lines, po_amount = po.id, list(po.lines), po.amount
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po_row = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()
@@ -454,13 +454,13 @@ async def test_rejecting_a_delivery_returns_the_consumed_budget(client, requeste
     assert created.get("ok") is True, created
     receipt_id = created["receipt_id"]
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
     assert state["consumed"] == po_amount, state
     assert state["committed"] == Decimal("0"), state
 
     # The requester refuses what arrived at inspection.
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         receipt = (await session.execute(
             select(GoodsReceipt).where(GoodsReceipt.id == receipt_id))).scalar_one()
@@ -470,7 +470,7 @@ async def test_rejecting_a_delivery_returns_the_consumed_budget(client, requeste
         await session.commit()
     assert rejected.get("ok") is True, rejected
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
     assert state["consumed"] == Decimal("0"), state
     assert state["committed"] == po_amount, state
@@ -481,7 +481,7 @@ async def test_rejecting_a_delivery_returns_the_consumed_budget(client, requeste
     assert reversals, [entry.kind for entry in entries]
     assert reversals[0].ref_type == "receipt" and reversals[0].ref_id == receipt_id
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         trail = (await session.execute(
             select(AuditLog).where(AuditLog.entity_id == budget_id))).scalars().all()
     assert any(row.action == "budget.reversed_on_reject" for row in trail), [row.action for row in trail]
@@ -493,7 +493,7 @@ async def test_a_receipt_line_with_an_unknown_field_is_refused_loudly(client, re
     from app.services import po as po_service
     from app.services import receiving as receiving_service
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="100000")
         await session.commit()
@@ -517,7 +517,7 @@ async def test_a_receipt_line_with_an_unknown_field_is_refused_loudly(client, re
                                                        headers=buyer["headers"])).json()["offers"]
                     if o["supplier_id"] == supplier_id)
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq_row = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
         offer_row = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
@@ -525,7 +525,7 @@ async def test_a_receipt_line_with_an_unknown_field_is_refused_loudly(client, re
         await session.commit()
         po_id = po.id
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po_row = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()
@@ -546,7 +546,7 @@ async def _chain_fixture(client, requester, buyer, monkeypatch, *, budget_amount
     from app.services import po as po_service
 
     monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount=budget_amount, cost_center_id="cc-chain")
         await session.commit()
@@ -556,7 +556,7 @@ async def _chain_fixture(client, requester, buyer, monkeypatch, *, budget_amount
     await _code_to_budget(pr_id, cost_center_id="cc-chain", category=category, total=requisition)
     if grant:
         # The grant is what lets the over-cap need through at submit time, so it comes first.
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant = await _tenant(session)
             row = (await session.execute(select(Budget).where(Budget.id == budget_id))).scalar_one()
             await budget_service.grant_override(
@@ -588,7 +588,7 @@ async def _award(fixture):
     from app.db.models.entities import RFQ, Offer
     from app.services import po as po_service
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq_row = (await session.execute(select(RFQ).where(RFQ.id == fixture["rfq_id"]))).scalar_one()
         offer_row = (await session.execute(
@@ -604,7 +604,7 @@ async def test_an_order_inside_the_requisition_grant_is_awarded(client, requeste
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="1000",
                                    requisition="1200", unit_price="800", grant="1200")
     po_id, amount = await _award(fixture)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id,
                                                   fixture["budget_id"])
     assert amount == Decimal("800.00"), amount
@@ -620,7 +620,7 @@ async def test_an_order_exactly_at_the_grant_ceiling_is_awarded(client, requeste
                                    requisition="1200", unit_price="1200", grant="1200")
     po_id, amount = await _award(fixture)
     assert amount == Decimal("1200.00"), amount
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id,
                                                   fixture["budget_id"])
     assert state["committed"] == amount, state
@@ -634,7 +634,7 @@ async def test_an_order_above_the_grant_ceiling_is_refused_with_the_gap(client, 
         await _award(fixture)
     message = str(raised.value)
     assert "exceeds the grant" in message and "needs its own grant" in message, message
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id,
                                                   fixture["budget_id"])
     assert state["committed"] == Decimal("1200.0000"), state  # only the requisition is held
@@ -663,13 +663,13 @@ async def test_cancelling_the_rfq_after_the_order_holds_the_money_releases_nothi
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
                                    requisition="1000", unit_price="1000", grant=None)
     po_id, amount = await _award(fixture)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         before = await budget_service.budget_state(session, (await _tenant(session)).id,
                                                    fixture["budget_id"])
     assert before["committed"] == amount, before
     closed = await client.post(f"/api/v1/rfqs/{fixture['rfq_id']}/close", headers=admin["headers"])
     assert closed.status_code == 200, closed.text
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         after = await budget_service.budget_state(session, (await _tenant(session)).id,
                                                   fixture["budget_id"])
     assert after["committed"] == amount, after
@@ -681,7 +681,7 @@ async def _receive(po_id: str, *, fraction: str) -> None:
     from app.db.models.entities import GoodsReceipt
     from app.services import receiving as receiving_service
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()
@@ -703,7 +703,7 @@ async def _receive(po_id: str, *, fraction: str) -> None:
 async def _close(po_id: str, reason: str = "closing") -> dict:
     from app.services import receiving as receiving_service
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()
@@ -713,7 +713,7 @@ async def _close(po_id: str, reason: str = "closing") -> dict:
 
 
 async def _close_trail(po_id: str) -> list:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return list((await session.execute(
             select(AuditLog).where(AuditLog.entity_id == po_id))).scalars().all())
 
@@ -727,7 +727,7 @@ async def test_closing_after_a_full_receipt_releases_nothing_and_records_no_shor
     closed = await _close(po_id)
     assert closed["ok"] is True, closed
     assert Decimal(str(closed["shortfall"])) == Decimal("0"), closed
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id,
                                                   fixture["budget_id"])
     assert state["consumed"] == amount, state
@@ -747,7 +747,7 @@ async def test_closing_after_a_short_delivery_releases_the_remainder_and_records
     assert Decimal(str(closed["ordered_value"])) == amount, closed
     assert Decimal(str(closed["received_value"])) == amount / 2, closed
     assert Decimal(str(closed["shortfall"])) == amount / 2, closed
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id,
                                                   fixture["budget_id"])
     assert state["committed"] == Decimal("0"), state
@@ -768,7 +768,7 @@ async def test_closing_with_nothing_received_releases_the_whole_commitment(
     closed = await _close(po_id, reason="supplier never delivered")
     assert closed["ok"] is True, closed
     assert Decimal(str(closed["shortfall"])) == amount, closed
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id,
                                                   fixture["budget_id"])
     assert state["committed"] == Decimal("0"), state
@@ -783,7 +783,7 @@ async def test_closing_twice_releases_once(client, requester, buyer, monkeypatch
     first = await _close(po_id)
     second = await _close(po_id)
     assert first["ok"] is True and second["ok"] is False, (first, second)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id,
                                                   fixture["budget_id"])
     assert state["committed"] == Decimal("0"), state
@@ -800,7 +800,7 @@ async def test_an_invoice_line_with_an_unknown_field_is_refused_loudly(client, r
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
                                    requisition="1000", unit_price="900", grant=None)
     po_id, amount = await _award(fixture)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == po_id))).scalar_one()

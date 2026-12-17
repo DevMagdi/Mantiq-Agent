@@ -4,11 +4,12 @@ from __future__ import annotations
 import logging
 import os
 from decimal import Decimal
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import REPO_DIR, settings
+from app.core.config import settings
 from app.core.rbac import ROLE_PERMISSIONS, role_definitions
 from app.core.security import hash_password, password_policy_errors, random_password
 from app.db.base import utcnow
@@ -301,13 +302,36 @@ async def ensure_user(session: AsyncSession, *, tenant: Tenant, email: str, pass
         await bind_tenant(session, None)
 
 
+def dev_credentials_path() -> Path:
+    """Where the generated development credentials go.
+
+    The working directory by default, never the source tree's parent: in the shipped image the code
+    sits at `/app`, so `REPO_DIR` is `/` and the old path resolved to `/.dev-credentials`, which the
+    container cannot write and which turned a successful bootstrap into a PermissionError. A
+    deployment that wants it elsewhere sets `DEV_CREDENTIALS_PATH`.
+    """
+    configured = (settings.dev_credentials_path or "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return Path.cwd() / ".dev-credentials"
+
+
 def _write_dev_credentials(entries: list[tuple[str, str, str]]) -> None:
-    path = REPO_DIR / ".dev-credentials"
+    path = dev_credentials_path()
     lines = ["# ProcureAI development credentials (generated once) — DO NOT COMMIT", ""]
     for email, password, role in entries:
         lines.append(f"{role}: {email} / {password}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(path, 0o600)
+    try:
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.chmod(path, 0o600)
+    except OSError as exc:
+        # Not fatal: the same passwords are in the report this command prints. A container that
+        # mounts its working directory read-only should still get a working bootstrap.
+        log.warning(
+            "could not save the generated development credentials to %s (%s). They are in the report "
+            "above; set DEV_CREDENTIALS_PATH to a writable file to have them saved.",
+            path, exc,
+        )
 
 
 def _validate_prod_password(password: str, email: str) -> None:
@@ -317,6 +341,56 @@ def _validate_prod_password(password: str, email: str) -> None:
             "Refusing to bootstrap in production: BOOTSTRAP password does not satisfy policy: "
             + "; ".join(errors)
         )
+
+
+async def bootstrap_owner_requirement(session: AsyncSession) -> str | None:
+    """Why this connection cannot bootstrap, or None when it can.
+
+    Bootstrap creates the first tenant and its superadmin, and `app_user` is tenant-scoped: the
+    policies refuse that insert on the least-privilege role a deployment runs the API as. It is an
+    owning-role job, and knowing that up front is the difference between one clear line in the log
+    and a stack of refused inserts on every start.
+    """
+    bind = session.bind
+    if bind is None or bind.dialect.name != "postgresql":
+        return None  # SQLite has no policies, and a local dev database is its own owner
+    from sqlalchemy import text
+
+    row = (await session.execute(text(
+        "SELECT current_user, rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
+    ))).one_or_none()
+    if row is None or row[1]:
+        return None
+    return (
+        f"bootstrap must run as the owning role: this connection is {row[0]!r}, which row-level "
+        "security subjects to the tenant policies, so the first tenant and its superadmin cannot be "
+        "created here. Run it once as the owner (in the compose stack that is the migrate service: "
+        "`docker compose run --rm migrate python -m app.cli bootstrap --demo`) and start the API "
+        "afterwards. The API keeps serving without it."
+    )
+
+
+async def bootstrap_at_startup() -> str | None:
+    """The startup half of bootstrap: one clear line instead of a refused insert, never a crash.
+
+    Returns the line it logged when bootstrap was skipped or failed, and None when it ran. The API
+    calls this so a deployment whose bootstrap has not been run says so once, plainly, and carries on
+    serving rather than failing every start or, worse, failing quietly on every request.
+    """
+    from app.db.session import SessionLocal
+
+    async with SessionLocal() as session:
+        reason = await bootstrap_owner_requirement(session)
+        if reason:
+            log.warning("%s", reason)
+            return reason
+        try:
+            await bootstrap(session)
+            await session.commit()
+        except Exception:  # noqa: BLE001 - a dev server must not die on bootstrap
+            log.exception("bootstrap failed at startup")
+            return "bootstrap failed at startup; see the traceback above"
+    return None
 
 
 async def bootstrap(session: AsyncSession, *, force: bool = False, demo: bool | None = None) -> dict:

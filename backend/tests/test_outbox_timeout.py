@@ -13,9 +13,9 @@ import time
 import uuid
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import OutboxEvent, Tenant, User
-from app.db.session import SessionLocal
 from app.services import email_config, email_provider, outbox_dispatch
 from app.services.email_provider import SenderConfig
 
@@ -61,7 +61,7 @@ def test_the_send_timeout_is_a_named_number():
 
 async def test_a_hanging_server_cannot_hold_a_pass_past_the_timeout(monkeypatch):
     with _HangingServer() as hang:
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
             user = (await session.execute(select(User).where(User.email != ""))).scalars().first()
             event = OutboxEvent(tenant_id=tenant.id, topic="notification.email", status="pending",
@@ -90,7 +90,7 @@ async def test_a_hanging_server_cannot_hold_a_pass_past_the_timeout(monkeypatch)
 
 async def test_a_pass_stops_claiming_work_when_it_runs_out_of_time():
     """A slow send must not make one pass swallow the whole queue: the rest is deferred to the next pass."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         user = (await session.execute(select(User).where(User.email != ""))).scalars().first()
         for _ in range(3):

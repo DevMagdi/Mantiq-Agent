@@ -9,6 +9,7 @@ import io
 import re
 
 import openpyxl
+from tenant_db import bound_session
 
 from app.db.models.entities import Tenant
 from app.services import documents
@@ -122,10 +123,9 @@ async def test_the_supplier_portal_message_is_in_the_tenant_language():
     from sqlalchemy import select
 
     from app.db.models.entities import Supplier, Tenant
-    from app.db.session import SessionLocal
     from app.services.portal import create_portal_token, portal_view
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         supplier = Supplier(tenant_id=tenant.id, name=f"Portal {uuid.uuid4().hex[:6]}", status="active",
                             country="EG", city="Cairo", preferred_language="ar")

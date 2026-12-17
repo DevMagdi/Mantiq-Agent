@@ -14,9 +14,10 @@ request never reached the handler. A 5xx is a different bug: the row was found a
 from __future__ import annotations
 
 from sqlalchemy import select
+from tenant_db import bind
 
 from app.db.models import entities as E
-from app.db.session import SessionLocal, bind_tenant
+from app.db.session import SessionLocal
 from app.main import app
 from app.services import seed
 
@@ -71,13 +72,15 @@ WRITE_BODIES = {
 
 
 async def _second_tenant_ids() -> dict[str, str]:
+    # Unbound on purpose for the two tenant lookups below: the tenant table is the one an unbound
+    # session may read, and this fixture has to name a tenant before it can bind to one.
     async with SessionLocal() as session:
         tenant = (await session.execute(select(E.Tenant).where(E.Tenant.slug == "isolation-co"))).scalar_one()
         first = (await session.execute(select(E.Tenant).where(E.Tenant.slug == "nile"))).scalar_one()
         # Everything below belongs to the second tenant, and a least-privilege connection cannot write
         # a tenant-scoped row with no tenant bound: the WITH CHECK clause refuses it. Binding here is
         # what lets this sweep run against the same role a deployment uses.
-        await bind_tenant(session, tenant.id)
+        await bind(session, tenant.id)
         if not (tenant.settings or {}).get("demo_seeded"):
             await seed.seed_demo(session, tenant)
             tenant.settings = {**(tenant.settings or {}), "demo_seeded": True}
@@ -109,9 +112,9 @@ async def _clone_into(session, model, tenant_id: str, source_tenant_id: str):
     # Read the source under the first tenant's binding, then write under the second's: with the
     # policies in force a session sees one tenant at a time, and this sweep has to run as the role a
     # deployment uses, not as an owner that bypasses them.
-    await bind_tenant(session, source_tenant_id)
+    await bind(session, source_tenant_id)
     source = (await session.execute(select(model).limit(1))).scalars().first()
-    await bind_tenant(session, tenant_id)
+    await bind(session, tenant_id)
     if source is None:
         return None
     values = {}

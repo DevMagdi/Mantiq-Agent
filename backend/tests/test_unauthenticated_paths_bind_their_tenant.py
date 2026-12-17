@@ -20,6 +20,7 @@ import uuid
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import ProgrammingError
+from tenant_db import allow_unbound_writes
 
 from app.db.models.entities import AuditLog, ChannelEvent, IntegrationConfig, Tenant, User
 from app.db.session import SessionLocal, tenant_session
@@ -62,11 +63,14 @@ async def test_an_unbound_session_cannot_write_a_channel_event():
     """The failure the fix removes, stated directly: no binding, no insert."""
     tenant = await _tenant()
     async with SessionLocal() as session:
-        session.add(ChannelEvent(tenant_id=tenant.id, channel="whatsapp",
-                                 kind="unbound_probe", detail={}))
-        with pytest.raises(ProgrammingError) as caught:
-            await session.flush()
-        await session.rollback()
+        # This test's subject *is* the unbound write, so the harness's own guard stands aside and lets
+        # the database refuse it: what is being proved is the policy, not the guard.
+        with allow_unbound_writes(session):
+            session.add(ChannelEvent(tenant_id=tenant.id, channel="whatsapp",
+                                     kind="unbound_probe", detail={}))
+            with pytest.raises(ProgrammingError) as caught:
+                await session.flush()
+            await session.rollback()
     assert "row-level security" in str(caught.value)
 
 

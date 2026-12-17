@@ -1208,7 +1208,19 @@ class AuditLog(Base, UUIDMixin):
     """
     __tablename__ = "audit_log"
     # Verification walks the chain per tenant in (created_at, id) order; 0018 built this index.
-    __table_args__ = (Index("ix_audit_log_chain", "tenant_id", "created_at", "id"),)
+    # The chain key is unique so a second writer cannot claim a predecessor that is already taken: two
+    # rows with the same (tenant_id, prev_hash) fork the trail and no later verification can repair it.
+    # NULLS NOT DISTINCT is load-bearing - platform rows carry tenant_id NULL, and the default NULL
+    # handling would let every one of them share a predecessor without ever colliding. 0038 built it.
+    __table_args__ = (
+        Index("ix_audit_log_chain", "tenant_id", "created_at", "id"),
+        UniqueConstraint(
+            "tenant_id",
+            "prev_hash",
+            name="audit_log_chain_unique",
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
     tenant_id: Mapped[str | None] = mapped_column(String(36), index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
     actor_type: Mapped[str] = mapped_column(String(16), default="user")

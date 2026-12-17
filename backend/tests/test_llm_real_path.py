@@ -17,11 +17,11 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.adapters.base import InboundMessage
 from app.core.config import settings
 from app.db.models.entities import RFQ, ExtractionResult, Supplier, Tenant
-from app.db.session import SessionLocal
 from app.services import extraction
 from app.services.llm import clear_cache
 from app.services.llm.base import LLMMessage, LLMRequest
@@ -293,7 +293,7 @@ async def test_a_supplier_reply_is_extracted_by_a_real_llm_over_http(
 
     try:
         rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
             # A tenant-level override (set by another test or by an admin) outranks the platform
             # default by design; this test is about the platform default.

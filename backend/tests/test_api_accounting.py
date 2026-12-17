@@ -6,18 +6,19 @@ review evidence without ever being able to move money.
 """
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 
 from conftest import unique
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, PurchaseOrder, Supplier, Tenant
-from app.db.session import SessionLocal
 
 
 async def _seed_po() -> str:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         rfq = (await session.execute(
             select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at)
@@ -100,11 +101,14 @@ async def test_a_controller_can_add_an_account_and_a_cost_centre(client, control
     assert duplicate.status_code == 422
     assert duplicate.json()["code"] == "duplicate_account"
 
+    # A unique code per run: the suite has to be re-runnable against a database that already holds
+    # the previous run's rows, and a fixed code is a duplicate on the second pass.
+    centre_code = f"CC-{uuid.uuid4().hex[:8].upper()}"
     centre = await client.post("/api/v1/accounting/cost-centers", headers=controller["headers"], json={
-        "code": "CC-SADAT", "name": "Sadat plant", "name_ar": "مصنع السادات"})
+        "code": centre_code, "name": "Sadat plant", "name_ar": "مصنع السادات"})
     assert centre.status_code == 201, centre.text
     listed = await client.get("/api/v1/accounting/cost-centers", headers=controller["headers"])
-    assert any(row["code"] == "CC-SADAT" for row in listed.json()["items"])
+    assert any(row["code"] == centre_code for row in listed.json()["items"])
 
     # The auditor reads master data and must not change it.
     denied = await client.post("/api/v1/accounting/accounts", headers=auditor["headers"], json={

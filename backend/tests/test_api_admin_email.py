@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from smtp_sink import SmtpSink
 from sqlalchemy import select
+from tenant_db import bound_session, tenant_id_for
 
 from app.db.models.entities import AuditLog, Tenant, TenantEmailConfig
 from app.db.session import SessionLocal
@@ -11,13 +12,16 @@ SECRET = "smtp-password-that-must-never-come-back"
 
 
 async def _clear_config(email: str):
-    async with SessionLocal() as session:
-        tenant = (await session.execute(select(Tenant).where(Tenant.id.is_not(None)))).scalars().first()
-        rows = (await session.execute(select(TenantEmailConfig))).scalars().all()
-        for row in rows:
-            await session.delete(row)
-        await session.commit()
-        return tenant.id
+    # Every tenant's sender, each on a session bound to that tenant: an unbound delete matches no row
+    # under the policies and raises nothing, which is how these rows survived into the next test.
+    async with SessionLocal() as lookup:  # the tenant table is the one an unbound session may read
+        tenant_ids = [row[0] for row in (await lookup.execute(select(Tenant.id))).all()]
+    for tenant_id in tenant_ids:
+        async with bound_session(tenant_id) as session:
+            for row in (await session.execute(select(TenantEmailConfig))).scalars().all():
+                await session.delete(row)
+            await session.commit()
+    return await tenant_id_for("nile")
 
 
 async def _save_config(admin, host: str, port: int, secret: str = SECRET):
@@ -77,7 +81,7 @@ def test_a_test_send_reaches_the_mail_server_and_is_audited(client, admin):
             assert body["message_id"]
         assert len(sink.messages) == 1, "the test email never reached the server"
         assert b"Test email from MANTIQ" in sink.messages[0]
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             rows = list((await session.execute(
                 select(AuditLog).where(AuditLog.action == "email_config.test_sent"))).scalars().all())
             assert rows, "the test send was not audited"

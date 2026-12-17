@@ -9,22 +9,23 @@ exactly the addresses it always had.
 from __future__ import annotations
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import Tenant, User
 from app.services.seed import seed_demo
 
 
 async def _emails_for(slug: str) -> set[str]:
-    from app.db.session import SessionLocal
+    from tenant_db import TenantBindingError, create_tenant, tenant_id_for
 
-    async with SessionLocal() as session:
-        tenant = (await session.execute(select(Tenant).where(Tenant.slug == slug))).scalar_one_or_none()
-        if tenant is None:
-            # The same row `create-tenant` makes: a tenant with its defaults and nothing else.
-            tenant = Tenant(name=f"Seed {slug}", slug=slug, plan_code="growth", status="active",
-                            currency="EGP", timezone="Africa/Cairo", settings={})
-            session.add(tenant)
-            await session.flush()
+    try:
+        tenant_id = await tenant_id_for(slug)
+    except TenantBindingError:
+        # The same row `create-tenant` makes: a tenant with its defaults and nothing else. It cannot
+        # be written on a session bound to another tenant, so it is created unbound and read back here.
+        tenant_id = (await create_tenant(slug, name=f"Seed {slug}")).id
+    async with bound_session(tenant_id) as session:
+        tenant = (await session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one()
         if not (tenant.settings or {}).get("demo_seeded"):
             await seed_demo(session, tenant)
             tenant.settings = {**(tenant.settings or {}), "demo_seeded": True}

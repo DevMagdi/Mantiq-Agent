@@ -7,6 +7,7 @@ reveals a competitor price, promises an award, or changes a specification.
 from __future__ import annotations
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import (
     RFQ,
@@ -17,7 +18,6 @@ from app.db.models.entities import (
     VoiceCall,
     VoiceCallTurn,
 )
-from app.db.session import SessionLocal
 from app.services import voice_agent
 from app.services.messaging import set_opt_in
 from app.services.suppliers import primary_contact, upsert_contact
@@ -75,7 +75,7 @@ async def _scene(session, *, phone: str = CLEAN_PHONE):
 
 
 async def test_the_call_discloses_consents_records_turns_and_extracts_an_offer():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session)
         result = await voice_agent.run_ai_call(session, tenant, rfq=rfq, supplier=supplier,
                                                language="ar-EG", actor_id="u1")
@@ -99,7 +99,7 @@ async def test_the_call_discloses_consents_records_turns_and_extracts_an_offer()
 
 
 async def test_a_competitor_question_is_refused_and_the_disclosure_code_is_recorded():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session, phone=COMPETITOR_PHONE)
         result = await voice_agent.run_ai_call(session, tenant, rfq=rfq, supplier=supplier)
         assert result["ai_agent"]["blocked_turns"] >= 1
@@ -116,7 +116,7 @@ async def test_a_competitor_question_is_refused_and_the_disclosure_code_is_recor
 
 
 async def test_a_commitment_request_is_refused_under_the_accept_code():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session, phone=COMMITMENT_PHONE)
         result = await voice_agent.run_ai_call(session, tenant, rfq=rfq, supplier=supplier)
         assert "BLOCK_ACCEPT_INTENT" in result["ai_agent"]["topics_blocked"]
@@ -127,7 +127,7 @@ async def test_a_commitment_request_is_refused_under_the_accept_code():
 
 
 async def test_a_specification_change_is_refused_and_never_applied():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session, phone=SPEC_CHANGE_PHONE)
         description_before = rfq.title
         result = await voice_agent.run_ai_call(session, tenant, rfq=rfq, supplier=supplier)
@@ -172,7 +172,7 @@ async def test_the_classifier_separates_allowed_from_forbidden_in_both_languages
 
 
 async def test_the_voice_ai_flag_blocks_the_call_before_dialling():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session)
         tenant.settings = {**(tenant.settings or {}), "features": {"voice_ai_calls": False}}
         result = await voice_agent.run_ai_call(session, tenant, rfq=rfq, supplier=supplier)
@@ -186,7 +186,7 @@ async def test_the_voice_ai_flag_blocks_the_call_before_dialling():
 
 
 async def test_the_call_log_and_console_expose_the_policy_snapshot():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session, phone=COMPETITOR_PHONE)
         result = await voice_agent.run_ai_call(session, tenant, rfq=rfq, supplier=supplier)
         call = (await session.execute(
@@ -201,7 +201,7 @@ async def test_the_call_log_and_console_expose_the_policy_snapshot():
 
 
 async def test_a_call_that_is_not_answered_produces_no_transcript_and_no_offer():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session, phone=NO_ANSWER_PHONE)
         result = await voice_agent.run_ai_call(session, tenant, rfq=rfq, supplier=supplier)
         call = (await session.execute(

@@ -81,7 +81,10 @@ async def test_sso_config_is_public_and_reports_disabled(client):
     assert body["providers"] == []
 
 
-async def test_mfa_setup_enable_disable_cycle(client, buyer):
+async def test_mfa_setup_enable_disable_cycle(client, mfa_user):
+    # A user of its own, never the shared demo buyer: enabling MFA on that account changes what its
+    # sign-in answers, and every later fixture that logs in as it dies with KeyError('access_token').
+    buyer = mfa_user
     setup = await client.post("/api/v1/auth/mfa/setup", headers=buyer["headers"])
     assert setup.status_code == 200
     assert setup.json().get("secret") and setup.json().get("otpauth_uri", "").startswith("otpauth://")
@@ -98,16 +101,18 @@ async def test_mfa_setup_enable_disable_cycle(client, buyer):
     assert enabled.json().get("backup_codes")
 
     challenge = await client.post("/api/v1/auth/login",
-                                  json={"email": "buyer@nile.example.com", "password": DEMO_PASSWORD})
+                                  json={"email": buyer["email"], "password": buyer["password"]})
     assert challenge.status_code == 200 and challenge.json()["mfa_required"] is True
     assert "access_token" not in challenge.json()
 
     verified = await client.post("/api/v1/auth/mfa/verify", json={
-        "challenge_token": challenge.json()["challenge_token"], "code": totp_now(setup.json()["secret"]),
+        "challenge_token": challenge.json()["challenge_token"],
+        "code": totp_now(setup.json()["secret"]),
     })
     assert verified.status_code == 200 and verified.json().get("access_token")
 
-    # Restore: disable MFA so the rest of the suite keeps the simple login flow.
+    # The cycle closes here. Nothing has to be restored for anyone else: this account exists for
+    # this test, and the fixture deletes it afterwards.
     headers = {"authorization": f"Bearer {verified.json()['access_token']}"}
     disabled = await client.post("/api/v1/auth/mfa/disable", headers=headers, json={"code": totp_now(setup.json()["secret"])})
     assert disabled.status_code == 200
@@ -234,14 +239,14 @@ async def test_a_new_api_key_says_it_is_not_honoured_yet(client, admin):
 async def test_an_empty_scope_list_becomes_read_rather_than_a_scopeless_key(client, admin):
     """The form sends [] when the field is blank; that must not mint a key that can do nothing."""
     from sqlalchemy import select
+    from tenant_db import bound_session
 
     from app.db.models.entities import ApiKey
-    from app.db.session import SessionLocal
 
     created = await client.post("/api/v1/api-keys", headers=admin["headers"],
                                 json={"name": "Blank scopes", "scopes": []})
     assert created.status_code in {200, 201}
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         row = (await session.execute(
             select(ApiKey).where(ApiKey.id == created.json()["id"])
         )).scalar_one()
@@ -262,11 +267,11 @@ async def test_llm_config_requires_admin_permission_and_accepts_override(client,
     finally:
         # The tenant override would otherwise decide the LLM for every later test in this suite.
         from sqlalchemy import delete
+        from tenant_db import bound_session
 
         from app.db.models.entities import LlmProviderConfig, Tenant
-        from app.db.session import SessionLocal
 
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant = (await session.execute(
                 select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
             await session.execute(delete(LlmProviderConfig).where(

@@ -10,15 +10,15 @@ from datetime import UTC, datetime, timedelta
 
 from conftest import rfq_fixture
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, RFQSupplier
-from app.db.session import SessionLocal
 
 
 async def _two_rfqs(client, buyer, requester) -> tuple[str, str]:
     due_id, _supplier, _name = await rfq_fixture(client, buyer, requester, title="Reminder due")
     expired_id, _supplier2, _name2 = await rfq_fixture(client, buyer, requester, title="Reminder expired")
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         due = (await session.execute(select(RFQ).where(RFQ.id == due_id))).scalar_one()
         expired = (await session.execute(select(RFQ).where(RFQ.id == expired_id))).scalar_one()
         due.deadline = datetime.now(UTC) + timedelta(days=1)
@@ -39,7 +39,7 @@ async def test_a_reminder_for_one_rfq_leaves_another_alone(client, buyer, reques
     response = await client.post(f"/api/v1/rfqs/{due_id}/reminders", headers=buyer["headers"])
     assert response.status_code == 200, response.text
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         due_invites = (await session.execute(
             select(RFQSupplier).where(RFQSupplier.rfq_id == due_id))).scalars().all()
         expired_invites = (await session.execute(

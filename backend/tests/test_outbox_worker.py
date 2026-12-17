@@ -4,10 +4,10 @@ from __future__ import annotations
 import asyncio
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app import outbox_worker
 from app.db.models.entities import OutboxEvent, Tenant
-from app.db.session import SessionLocal
 from app.services import email_provider
 
 
@@ -57,7 +57,7 @@ async def test_the_worker_sends_a_real_queued_notification():
     from app.services import email_config
 
     with SmtpSink() as sink:
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
             from app.db.models.entities import TenantEmailConfig
             for row in (await session.execute(select(TenantEmailConfig))).scalars().all():

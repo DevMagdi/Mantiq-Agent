@@ -14,6 +14,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from sqlalchemy import func, select
+from tenant_db import bound_session
 
 from app.agents.tools import TOOLS, ToolContext, ToolSpec, invoke_tool
 from app.db.models.entities import (
@@ -26,7 +27,6 @@ from app.db.models.entities import (
     ToolCall,
     User,
 )
-from app.db.session import SessionLocal
 from app.services import negotiation
 
 
@@ -72,7 +72,7 @@ async def _outbound_count(session, tenant_id: str, supplier_id: str) -> int:
 
 
 async def test_a_message_above_the_walkaway_price_never_leaves_the_building():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, supplier = await _rfq_and_supplier(session, tenant)
         await _policy(session, tenant, rfq, walkaway="21000")
@@ -98,7 +98,7 @@ async def test_a_message_above_the_walkaway_price_never_leaves_the_building():
 async def test_a_clean_question_is_allowed_and_sent(monkeypatch):
     # The send must not depend on the wall clock of whoever runs the suite.
     monkeypatch.setattr("app.services.policy_engine._outside_working_hours", lambda ctx: False)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, supplier = await _rfq_and_supplier(session, tenant)
         # semi_auto lets the policy engine itself authorise the send; draft_only would keep it for a
@@ -123,7 +123,7 @@ async def test_a_clean_question_is_allowed_and_sent(monkeypatch):
 
 
 async def test_a_message_that_reads_as_an_acceptance_is_blocked():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, supplier = await _rfq_and_supplier(session, tenant)
         await _policy(session, tenant, rfq)
@@ -145,7 +145,7 @@ async def test_a_message_that_reads_as_an_acceptance_is_blocked():
 
 
 async def test_a_competitor_name_in_the_text_is_blocked():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, supplier = await _rfq_and_supplier(session, tenant)
         await _policy(session, tenant, rfq)
@@ -171,7 +171,7 @@ async def test_a_competitor_name_in_the_text_is_blocked():
 
 
 async def test_no_negotiation_policy_means_no_message():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, supplier = await _rfq_and_supplier(session, tenant)
         for row in (await session.execute(
@@ -205,7 +205,7 @@ async def test_a_policy_tool_that_returns_no_decision_is_refused():
     TOOLS["__test_forgetful_send"] = ToolSpec("__test_forgetful_send", "test only", SendRfqIn, "rfq:send",
                                               _forgetful, mutating=True, requires_policy=True)
     try:
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant = await _tenant(session)
             rfq, _supplier = await _rfq_and_supplier(session, tenant)
             buyer = await _buyer(session, tenant)
@@ -221,7 +221,7 @@ async def test_a_policy_tool_that_returns_no_decision_is_refused():
 
 
 async def test_a_refused_tool_call_is_audited_as_blocked():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, supplier = await _rfq_and_supplier(session, tenant)
         await _policy(session, tenant, rfq, walkaway="21000")

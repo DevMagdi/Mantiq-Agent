@@ -14,6 +14,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from sqlalchemy import func, select
+from tenant_db import bound_session
 
 from app.db.models.entities import (
     RFQ,
@@ -25,7 +26,6 @@ from app.db.models.entities import (
     Tenant,
     User,
 )
-from app.db.session import SessionLocal
 from app.services import approval as approval_service
 from app.services.audit import list_audit
 from tests.conftest import unique
@@ -93,7 +93,7 @@ async def _order_count(session, rfq_id: str) -> int:
 
 
 async def test_an_award_above_the_committing_approvers_limit_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         await _one_step_chain(session, tenant, "finance_approver")
@@ -116,7 +116,7 @@ async def test_an_award_above_the_committing_approvers_limit_is_refused():
 
 
 async def test_an_approver_with_no_configured_limit_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         await _one_step_chain(session, tenant, "finance_approver")
@@ -142,7 +142,7 @@ async def test_an_approver_with_no_configured_limit_is_refused():
 
 
 async def test_the_buyer_cannot_approve_the_award_they_buy():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         manager = await _user(session, "manager@nile.example.com")
@@ -163,7 +163,7 @@ async def test_the_buyer_cannot_approve_the_award_they_buy():
 
 
 async def test_the_requester_cannot_approve_their_own_requisition():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         # The requester holds the procurement_manager role in this scenario (small tenant, one hat
@@ -191,7 +191,7 @@ async def test_the_requester_cannot_approve_their_own_requisition():
 
 
 async def test_a_delegate_can_decide_and_everyone_else_still_cannot():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         await _one_step_chain(session, tenant, "procurement_manager")
@@ -237,7 +237,7 @@ async def test_a_delegate_can_decide_and_everyone_else_still_cannot():
 
 
 async def test_admin_does_not_bypass_the_step_role():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         admin = User(tenant_id=tenant.id, email=f"{unique('admin')}@nile.example.com",
@@ -258,7 +258,7 @@ async def test_admin_does_not_bypass_the_step_role():
 
 
 async def test_an_approval_with_no_offer_attached_does_not_award_by_rank():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         await _one_step_chain(session, tenant, "finance_approver")
@@ -281,7 +281,7 @@ async def test_an_approval_with_no_offer_attached_does_not_award_by_rank():
 
 
 async def test_every_refusal_is_written_to_the_audit_trail():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         await _one_step_chain(session, tenant, "finance_approver")

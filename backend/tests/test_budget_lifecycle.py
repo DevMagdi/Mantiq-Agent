@@ -12,9 +12,9 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import AuditLog, Budget, Tenant
-from app.db.session import SessionLocal
 from app.services import budget as budget_service
 
 
@@ -32,7 +32,7 @@ async def _budget(session, tenant) -> Budget:
 
 
 async def test_deactivating_a_budget_that_still_holds_money_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant)
         await session.commit()
@@ -48,7 +48,7 @@ async def test_deactivating_a_budget_that_still_holds_money_is_refused():
 
 
 async def test_deactivating_after_the_money_comes_back_is_allowed_and_audited():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant)
         await session.commit()
@@ -77,7 +77,7 @@ async def test_voiding_an_invoice_returns_what_it_consumed():
     from app.db.models.entities import AuditLog, Budget, SupplierInvoice
     from app.services import invoicing
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant)
         await session.commit()
@@ -119,7 +119,7 @@ async def test_a_credit_note_reduces_the_spend_without_reversing_the_invoice():
     from app.db.models.entities import Budget, BudgetLedgerEntry, SupplierCreditNote, SupplierInvoice
     from app.services import invoicing
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant)
         await session.commit()
@@ -170,20 +170,24 @@ async def test_releasing_a_cancelled_document_reads_the_ledger_not_the_requisiti
     the order itself wrote is the durable record, so `release_reference` reads that instead — and it
     gives back only what is still open once the receipts have consumed their share.
     """
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant)
         await session.commit()
+        # Reference ids of this run's own: the ledger rows are committed, so a fixed id would let the
+        # previous run's consumption count towards this one's "kept" total.
+        po_ref = f"po-cancel-{uuid.uuid4().hex[:8]}"
+        receipt_ref = f"gr-cancel-{uuid.uuid4().hex[:8]}"
         row = (await session.execute(select(Budget).where(Budget.id == budget.id))).scalar_one()
         await budget_service.commit(session, tenant, row, amount=Decimal("1000"),
-                                    ref_type="purchase_order", ref_id="po-cancel")
+                                    ref_type="purchase_order", ref_id=po_ref)
         await budget_service.consume(session, tenant, row, amount=Decimal("400"),
-                                     ref_type="receipt", ref_id="gr-cancel")
+                                     ref_type="receipt", ref_id=receipt_ref)
         await session.commit()
 
         released = await budget_service.release_reference(
-            session, tenant, ref_type="purchase_order", ref_id="po-cancel",
-            consumed_refs=[("receipt", "gr-cancel")], reason="order cancelled")
+            session, tenant, ref_type="purchase_order", ref_id=po_ref,
+            consumed_refs=[("receipt", receipt_ref)], reason="order cancelled")
         await session.commit()
 
         assert released["released"] is True, released
@@ -196,8 +200,8 @@ async def test_releasing_a_cancelled_document_reads_the_ledger_not_the_requisiti
 
         # Twice is once: the second call finds nothing open and writes no second release.
         again = await budget_service.release_reference(
-            session, tenant, ref_type="purchase_order", ref_id="po-cancel",
-            consumed_refs=[("receipt", "gr-cancel")], reason="order cancelled")
+            session, tenant, ref_type="purchase_order", ref_id=po_ref,
+            consumed_refs=[("receipt", receipt_ref)], reason="order cancelled")
         await session.commit()
         assert again["released"] is False, again
         state = await budget_service.budget_state(session, tenant.id, budget.id)

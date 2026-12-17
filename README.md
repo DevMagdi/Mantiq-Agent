@@ -46,7 +46,13 @@ pip install -e ".[dev]"
 cp ../deploy/.env.example .env          # set SECRET_KEY and ENCRYPTION_MASTER_KEY
 procureai migrate && procureai bootstrap --demo && procureai seed-demo
 uvicorn app.main:app --reload --port 8000
+```
+`bootstrap` creates the first tenant and its superadmin, which row-level security only allows on the
+owning role. Locally that is the role your `DATABASE_URL` points at; in the compose stack it is the
+`migrate` service, and the API itself refuses and says so once in its log:
+`docker compose run --rm migrate python -m app.cli bootstrap --demo`.
 
+```bash
 # frontend
 cd ../frontend
 npm ci && npm run dev                   # http://localhost:5173 (proxies /api to :8000)

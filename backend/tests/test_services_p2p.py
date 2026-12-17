@@ -11,6 +11,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import (
     RFQ,
@@ -24,7 +25,6 @@ from app.db.models.entities import (
     Supplier,
     Tenant,
 )
-from app.db.session import SessionLocal
 from app.services import audit_package, p2p
 
 
@@ -79,7 +79,7 @@ def test_a_bare_request_is_stage_one():
 
 
 async def test_an_rfq_in_draft_still_counts_as_procurement_working_on_it():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = await _supplier(session, tenant)
         pr = await _requisition(session, tenant)
@@ -92,7 +92,7 @@ async def test_an_rfq_in_draft_still_counts_as_procurement_working_on_it():
 
 
 async def test_assignment_moves_the_request_into_procurement():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = await _supplier(session, tenant)
         buyer_id = "buyer-1"
@@ -108,7 +108,7 @@ async def test_assignment_moves_the_request_into_procurement():
 
 
 async def test_sending_the_rfq_and_receiving_offers_advance_the_rail():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = await _supplier(session, tenant)
         pr = await _requisition(session, tenant, status="in_procurement")
@@ -128,7 +128,7 @@ async def test_sending_the_rfq_and_receiving_offers_advance_the_rail():
 
 
 async def test_a_pending_approval_holds_the_flow_under_approval():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = await _supplier(session, tenant)
         pr = await _requisition(session, tenant, status="in_procurement")
@@ -149,7 +149,7 @@ async def test_a_pending_approval_holds_the_flow_under_approval():
 
 
 async def test_dispatch_moves_the_order_to_pending_receipt():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = await _supplier(session, tenant)
         pr = await _requisition(session, tenant, status="in_procurement")
@@ -163,7 +163,7 @@ async def test_dispatch_moves_the_order_to_pending_receipt():
 
 
 async def test_receipt_then_confirmation_then_package_then_posting():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = await _supplier(session, tenant)
         pr = await _requisition(session, tenant, status="in_procurement")
@@ -195,7 +195,7 @@ async def test_receipt_then_confirmation_then_package_then_posting():
 
 
 async def test_a_rejected_receipt_does_not_count_as_a_receipt():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = await _supplier(session, tenant)
         pr = await _requisition(session, tenant, status="in_procurement")
@@ -211,7 +211,7 @@ async def test_a_rejected_receipt_does_not_count_as_a_receipt():
 
 # ------------------------------------------------------------------ recorded history
 async def test_record_stage_is_idempotent_and_writes_the_backlog_once():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = await _supplier(session, tenant)
         pr = await _requisition(session, tenant, status="in_procurement")
@@ -221,8 +221,12 @@ async def test_record_stage_is_idempotent_and_writes_the_backlog_once():
         await p2p.record_stage(session, tenant.id, po, "pending_receipt", actor_id="u1", source="po.dispatch")
         first = list((await session.execute(
             select(P2PStageEvent).where(P2PStageEvent.po_id == po.id))).scalars().all())
-        assert [row.stage for row in first] == ["requested", "in_procurement", "rfq_sent", "offers_received",
-                                               "under_approval", "po_issued", "pending_receipt"]
+        # The rows come back in whatever order the database chooses, so the expectation is applied
+        # to the stage order rather than to the row order: the same seven stages, each exactly once.
+        order = {code: index for index, (code, _label, _label_ar) in enumerate(p2p.stages())}
+        assert sorted((row.stage for row in first), key=order.__getitem__) == [
+            "requested", "in_procurement", "rfq_sent", "offers_received",
+            "under_approval", "po_issued", "pending_receipt"]
         stamps = {row.stage: row.reached_at for row in first}
         assert all(row.source == "po.dispatch" for row in first)
 
@@ -236,7 +240,7 @@ async def test_record_stage_is_idempotent_and_writes_the_backlog_once():
 
 
 async def test_touch_returns_and_persists_the_current_stage():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = await _supplier(session, tenant)
         pr = await _requisition(session, tenant, status="in_procurement")
@@ -246,12 +250,16 @@ async def test_touch_returns_and_persists_the_current_stage():
         assert stage == "po_issued"
         stored = list((await session.execute(
             select(P2PStageEvent).where(P2PStageEvent.po_id == po.id))).scalars().all())
-        assert stored and stored[-1].stage == "po_issued"
+        # Furthest stage reached, not the last row returned: record_stage writes every stage up to
+        # the target, and the query has no order of its own.
+        order = {code: index for index, (code, _label, _label_ar) in enumerate(p2p.stages())}
+        assert stored, "touch must persist the stages it derived"
+        assert max((row.stage for row in stored), key=order.__getitem__) == "po_issued"
         await session.rollback()
 
 
 async def test_lifecycle_reports_state_labels_and_the_next_action():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = await _supplier(session, tenant)
         pr = await _requisition(session, tenant, status="in_procurement")
@@ -276,7 +284,7 @@ async def test_lifecycle_reports_state_labels_and_the_next_action():
 
 
 async def test_stage_summary_is_compact_for_lists():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = await _supplier(session, tenant)
         pr = await _requisition(session, tenant, status="in_procurement")
@@ -311,7 +319,7 @@ async def _confirmed_world(session, tenant):
 
 
 async def test_assembly_seals_every_document_that_exists():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po, _receipt = await _confirmed_world(session, tenant)
         package = await audit_package.assemble(session, tenant, po, notes="Quarterly sampling")
@@ -338,7 +346,7 @@ async def test_assembly_seals_every_document_that_exists():
 
 
 async def test_the_manifest_verifies_and_detects_tampering():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po, _ = await _confirmed_world(session, tenant)
         package = await audit_package.assemble(session, tenant, po)
@@ -357,7 +365,7 @@ async def test_the_manifest_verifies_and_detects_tampering():
 
 
 async def test_review_records_the_human_decision_and_gates_posting():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po, _ = await _confirmed_world(session, tenant)
         package = await audit_package.assemble(session, tenant, po)
@@ -390,7 +398,7 @@ async def test_review_records_the_human_decision_and_gates_posting():
 
 
 async def test_new_evidence_invalidates_a_previous_acceptance():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po, receipt = await _confirmed_world(session, tenant)
         package = await audit_package.assemble(session, tenant, po)
@@ -413,7 +421,7 @@ async def test_new_evidence_invalidates_a_previous_acceptance():
 
 
 async def test_latest_returns_the_sealed_package_and_toc_orders_the_documents():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po, _ = await _confirmed_world(session, tenant)
         assert await audit_package.latest(session, tenant.id, po.id) is None

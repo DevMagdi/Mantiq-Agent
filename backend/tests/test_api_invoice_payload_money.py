@@ -8,6 +8,8 @@ cannot read, and a negative amount, before the service sees it.
 """
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from tests.test_api_post_po import _seed_po
@@ -54,6 +56,7 @@ async def test_a_readable_invoice_is_still_recorded(client, finance):
     po_id = await _seed_po()
     response = await client.post(f"/api/v1/purchase-orders/{po_id}/invoices",
                                  headers=finance["headers"],
-                                 json=_invoice(number="INV-TYPED-OK", tax_amount="1000"))
+                                 json=_invoice(number=f"INV-TYPED-{uuid.uuid4().hex[:8]}",
+                                               tax_amount="1000"))
     assert response.status_code == 201, response.text
     assert response.json()["ok"] is True
