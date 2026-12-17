@@ -233,8 +233,25 @@ class PageFetcher:
 
 
 def build_search_provider(kind: str, api_key: str, base_url: str = "") -> Any:
-    if kind == "serpapi" and api_key:
+    """The provider the selection names, or the fake when the selection is a fake.
+
+    A *named* real provider with no key is refused here, at the one place adapters are built, rather
+    than falling through to :class:`FakeSearchProvider`. That fallback is how a deployment with
+    `SEARCH_PROVIDER=serpapi` and an empty `SEARCH_API_KEY` filled its discovery screen with invented
+    `.example` companies: the caller cannot tell the fake from a real answer, and neither could the
+    buyer reading it. The unknown-name case still resolves to the fake, because a caller with no
+    selection at all is a dev/test caller and that is the documented offline path.
+    """
+    if kind in {"serpapi", "brave"} and not (api_key or "").strip():
+        from app.core.providers import ProviderNotConfigured
+
+        raise ProviderNotConfigured(
+            f"search: SEARCH_PROVIDER={kind} requires SEARCH_API_KEY; refusing to fall back to the "
+            "synthetic supplier generator.",
+            problems=[f"search: SEARCH_PROVIDER={kind} has no SEARCH_API_KEY"],
+        )
+    if kind == "serpapi":
         return SerpApiSearchProvider(api_key, base_url=base_url or SERPAPI_BASE)
-    if kind == "brave" and api_key:
+    if kind == "brave":
         return BraveSearchProvider(api_key, base_url=base_url or BRAVE_BASE)
     return FakeSearchProvider()

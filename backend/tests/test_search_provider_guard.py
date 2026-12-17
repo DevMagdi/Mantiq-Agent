@@ -17,7 +17,11 @@ import logging
 import pytest
 
 from app.adapters.base import registry
-from app.adapters.search import FakeSearchProvider, SerpApiSearchProvider
+from app.adapters.search import (
+    FakeSearchProvider,
+    SerpApiSearchProvider,
+    build_search_provider,
+)
 from app.core.config import settings
 from app.core.providers import ProviderNotConfigured
 
@@ -72,6 +76,17 @@ def test_a_misspelt_provider_is_an_error_in_every_environment(search_settings) -
         registry.resolve("search")
 
     assert "serp_api" in str(raised.value)
+
+
+def test_the_adapter_itself_refuses_a_named_provider_with_no_key() -> None:
+    """The guard belongs where the adapter is built, not only at startup: `registry` and the tenant
+    integration path both call this, and any future caller gets the same answer."""
+    with pytest.raises(ProviderNotConfigured) as raised:
+        build_search_provider("serpapi", "")
+
+    assert "SEARCH_API_KEY" in str(raised.value)
+    # The documented offline path is unchanged: no selection at all is still the fake.
+    assert isinstance(build_search_provider("fake", ""), FakeSearchProvider)
 
 
 def test_a_configured_key_builds_the_real_client(search_settings) -> None:
