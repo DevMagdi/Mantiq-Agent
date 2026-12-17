@@ -51,9 +51,11 @@ async function dashboardTotal(page: Page): Promise<number> {
   // The dashboard paints its shell before the payload lands, so the card is waited for by name.
   await expect(kpi).toContainText(/Spend by category|الإنفاق حسب الفئة/, { timeout: 20_000 });
   const text = await kpi.innerText();
-  // The tenant's spend total is the figure in that card's header. It carries no label of its own
-  // yet, so it is read from the card it sits in rather than from words beside it.
-  const match = text.match(/(?:Spend by category|الإنفاق حسب الفئة)[^\d]*([\d,]+(?:\.\d+)?)/i);
+  // The tenant's spend total is the figure in that card's header, and the figure now carries its own
+  // label: "Committed" ("ملتزم به"), because the number is committed spend rather than cash out. Read
+  // it from that label. Reading the first number after the card's title stopped working when the
+  // header gained a period subtitle: the first number there is the period ("Last 90 days"), not money.
+  const match = text.match(/(?:Committed|ملتزم به)[^\d]*([\d,]+(?:\.\d+)?)/i);
   expect(match, `no spend figure on the dashboard; it reads: ${text.slice(0, 400)}`).not.toBeNull();
   return Number(((match as RegExpMatchArray)[1] ?? "").replace(/,/g, ""));
 }
