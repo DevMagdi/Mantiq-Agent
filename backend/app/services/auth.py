@@ -223,14 +223,23 @@ async def refresh(session: AsyncSession, refresh_token: str, *, user_agent: str 
 
 
 async def logout(session: AsyncSession, refresh_token: str) -> None:
+    from app.db.session import bind_tenant
+
     try:
         payload = decode_token(refresh_token, "refresh")
     except ValueError:
         return
+    # Same shape as `refresh`: the row is tenant-scoped and nothing has bound a tenant yet, so the
+    # read matched nothing and sign-out revoked nothing at all while still answering ok. The token
+    # names its tenant, so bind it and hold the row to it.
+    tenant_id = payload.get("tenant_id") or ""
+    if not tenant_id:
+        return
+    await bind_tenant(session, tenant_id)
     row = (await session.execute(
         select(RefreshSession).where(RefreshSession.jti == payload.get("jti"))
     )).scalar_one_or_none()
-    if row:
+    if row and row.tenant_id == tenant_id and row.user_id == payload.get("sub"):
         row.revoked_at = datetime.now(UTC)
         await session.flush()
 
