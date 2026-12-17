@@ -214,6 +214,36 @@ async def db():
         yield session
 
 
+@pytest_asyncio.fixture
+async def operator_db():
+    """A session on the operator connection: the audit rows that belong to no tenant.
+
+    Platform rows carry `tenant_id IS NULL`. The application role can write them and, by design,
+    cannot read them back; migration 0036 gives `procureai_operator` a SELECT policy on exactly those
+    rows, and a deployment connects as a login role that inherits it (`OPERATOR_DATABASE_URL`).
+
+    In the prepared production shape a missing setting is an error rather than a skip: a skipped
+    isolation check reads like a green one at the bottom of a log, which is the failure mode this
+    suite exists to remove. On the SQLite fallback there are no roles to connect as, so it skips.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    if not _PREPARED_POSTGRES:
+        pytest.skip("the operator connection exists only in the prepared production shape")
+    if not settings.operator_database_url:
+        raise RuntimeError(
+            "OPERATOR_DATABASE_URL is required when TEST_DATABASE_PREPARED=1: the operator policy on "
+            "audit_log (migration 0036) is granted to procureai_operator, and this fixture connects as "
+            "a login role that inherits it (deploy/initdb creates procureai_ops for that)"
+        )
+    engine = create_async_engine(settings.operator_database_url)
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            yield session
+    finally:
+        await engine.dispose()
+
+
 async def _login(client: httpx.AsyncClient, email: str) -> dict:
     resp = await client.post("/api/v1/auth/login", json={"email": email, "password": DEMO_PASSWORD})
     assert resp.status_code == 200, resp.text
