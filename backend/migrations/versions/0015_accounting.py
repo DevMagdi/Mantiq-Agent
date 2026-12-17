@@ -386,10 +386,12 @@ def upgrade() -> None:
         # p2p_stage_event is in this revoke on purpose, and it is why a test that has to remove a stage
         # row cannot do it through the connection under test: the setup in
         # tests/test_api_p2_route_hardening.py crosses to OWNER_DATABASE_URL for that one write, and
-        # binds the owner session to the tenant so the harness's own guard accepts it. The owner there
-        # has to bypass the policies as well, since the tables below are FORCE ROW LEVEL SECURITY. Do
-        # not "simplify" that setup back onto the application role, and do not grant DELETE here: the
-        # append-only history is a property of the product, not an obstacle in a test.
+        # binds that session to the tenant. FORCE ROW LEVEL SECURITY below does not require a bypass -
+        # it makes an ordinary owner subject to the policies too - so the bound tenant is what lets a
+        # role holding SELECT and DELETE work under the policy rather than around it. The CI superuser
+        # happens to bypass RLS as well; the setup does not depend on that. Do not "simplify" it back
+        # onto the application role, and do not grant DELETE here: the append-only history is a property
+        # of the product, not an obstacle in a test.
         op.execute("REVOKE UPDATE, DELETE ON journal_line, cost_allocation, p2p_stage_event FROM procureai_app")
         for table in TENANT_TABLES:
             op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
