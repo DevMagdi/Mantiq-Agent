@@ -82,6 +82,41 @@ def seed_demo(slug: str = typer.Option("nile", help="Tenant slug to seed")):
     typer.echo(json.dumps(_run(_inner()), indent=2, default=str))
 
 
+@app.command("link-award-approvals")
+def link_award_approvals(
+    slug: str | None = typer.Option(None, help="Only this tenant slug (default: every tenant)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report what would change, write nothing"),
+):
+    """Record the approval that authorised each order that has none, and name the ones it cannot.
+
+    Orders created before migration 0035 carry no link to their award, and the cancellation gate
+    refuses to guess which approval authorised them rather than let the wrong person cancel. This
+    command applies the same rule the backfill used, links what it can resolve, and prints the order
+    ids it could not, so that refusal has an action behind it instead of being a dead end.
+    """
+    from app.services.award_link import link_unlinked_orders
+
+    async def _inner():
+        async with SessionLocal() as session:
+            tenant = None
+            if slug:
+                tenant = (await session.execute(
+                    select(Tenant).where(Tenant.slug == slug))).scalar_one_or_none()
+                if tenant is None:
+                    raise typer.BadParameter(f"no tenant with slug {slug!r}")
+            report = await link_unlinked_orders(session, tenant=tenant, dry_run=dry_run)
+            if not dry_run:
+                await session.commit()
+            return report
+
+    report = _run(_inner())
+    typer.echo(json.dumps(report, indent=2, default=str))
+    if report["ambiguous"]:
+        typer.echo(f"{len(report['ambiguous'])} order(s) could not be resolved: they are listed above "
+                   "with their candidate approvals, and they stay uncancellable until the approving "
+                   "step is recorded on them.", err=True)
+
+
 @app.command("create-tenant")
 def create_tenant(name: str, slug: str, plan: str = "growth", locale: str = "ar"):
     """Create a customer tenant with default categories, templates and approval chain."""

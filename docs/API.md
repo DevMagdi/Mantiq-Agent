@@ -124,9 +124,40 @@ POST /api/v1/invoices/{invoice_id}/payments          {"amount": "2448400", "meth
 GET  /api/v1/supplier-balances
 GET  /api/v1/suppliers/{supplier_id}/balance
 POST /api/v1/purchase-orders/{po_id}/close           # only after the requester confirmed
+POST /api/v1/purchase-orders/{po_id}/cancel          {"reason": "the wrong supplier was awarded"}
 ```
 
-**Status model.** `issued → in_transit → partially_received → received → confirmed → closed`.
+**Cancelling an order** (`po:cancel`). Available from any status, `closed` included, and refused to
+anyone below the authority that committed the award: the same role, delegation, segregation-of-duties
+rule and approval limit that issued the order (403 with the platform's own reasons otherwise). A
+reason is required (422 without one) and the attempt is audited either way (`po.cancelled`,
+`po.cancel_refused`). A second cancellation is a 409.
+
+The response says exactly what the cancellation did and what it left behind:
+
+```json
+{"ok": true, "status": "cancelled", "from_status": "partially_received",
+ "budget": {"released": "6000.0000", "consumed_kept": "4000.0000", "currency": "EGP"},
+ "route": "return_goods",
+ "obligations": {"goods_returns": [{"code": "GR-2026-00009", "value": "4000.0000"}],
+                 "invoice_credits": []}}
+```
+
+`budget.released` is the commitment the order still held, given back to its envelope;
+`budget.consumed_kept` is what a receipt already spent, which stays spent until the goods go back or
+the supplier credits them. Goods cannot be un-received and an invoice cannot be un-issued, so the
+order's paper is routed (`nothing_to_unwind | return_goods | credit_invoice |
+return_goods_and_credit_invoice`) rather than erased. The same `cancellation_obligations` block is
+returned on `GET /purchase-orders/{id}` **before** the cancellation too, so a screen can show what
+cancelling will cost before anyone confirms; it is re-derived from the receipts and invoices on every
+read, so a credit note recorded later closes its line without editing the cancellation.
+
+A cancelled order cannot be shipped, received, closed, sent to its supplier, invoiced, or have an
+invoice approved for payment.
+
+**Status model.** `issued → in_transit → partially_received → received → confirmed → closed`, or
+`cancelled` from any of them (including `closed`), which is terminal and keeps
+`cancelled_from_status`.
 `received` means the warehouse has the goods; `confirmed` means the requesting team accepted them.
 Invoices are `matched | mismatched | approved | partially_paid | paid | disputed`.
 

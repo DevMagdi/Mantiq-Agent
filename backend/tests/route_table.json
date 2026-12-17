@@ -672,6 +672,13 @@
     "app.api.v1.orders.get_po"
   ],
   [
+    "/purchase-orders/{po_id}/cancel",
+    [
+      "POST"
+    ],
+    "app.api.v1.orders.cancel_purchase_order"
+  ],
+  [
     "/purchase-orders/{po_id}/ship",
     [
       "POST"

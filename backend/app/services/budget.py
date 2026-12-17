@@ -321,6 +321,137 @@ async def release_document(session: AsyncSession, tenant: Tenant, *, cost_center
             "amount": str(held), "state": jsonable(await budget_state(session, tenant.id, budget.id))}
 
 
+async def open_commitment(session: AsyncSession, tenant: Tenant, *, ref_type: str, ref_id: str,
+                          consumed_refs: list[tuple[str, str]] | None = None) -> dict:
+    """What a document still holds on its budget, without moving anything.
+
+    The same arithmetic `release_reference` uses, exposed for the screens: a dialog that promises money
+    back has to read the ledger, because the order amount is not the answer when the order is not
+    coded to a budget, when the remainder was already released on close, or when a receipt consumed
+    part of it.
+    """
+    pairs = [(ref_type, ref_id), *(consumed_refs or [])]
+    rows = list((await session.execute(
+        select(BudgetLedgerEntry).where(BudgetLedgerEntry.tenant_id == tenant.id,
+                                        BudgetLedgerEntry.ref_type.in_({pair[0] for pair in pairs}),
+                                        BudgetLedgerEntry.ref_id.in_({pair[1] for pair in pairs}))
+    )).scalars().all())
+    mine = {(ref_type, ref_id)}
+    if not rows:
+        return {"amount": "0", "currency": "", "budgeted": False}
+    held_total = Decimal("0")
+    currency = ""
+    for budget_id in {row.budget_id for row in rows}:
+        budget = (await session.execute(
+            select(Budget).where(Budget.id == budget_id, Budget.tenant_id == tenant.id))).scalar_one()
+        held = Decimal("0")
+        for row in rows:
+            if row.budget_id != budget_id:
+                continue
+            own = (row.ref_type, row.ref_id) in mine
+            if own and row.kind in {COMMIT, REVERSAL}:
+                held += row.amount_base
+            elif own and row.kind == RELEASE:
+                held -= row.amount_base
+            elif not own and row.kind == CONSUME:
+                held -= row.amount_base
+            elif not own and row.kind == REVERSAL:
+                held += row.amount_base
+        state = await budget_state(session, tenant.id, budget.id)
+        held = numbers.money(min(max(held, Decimal("0")), max(state["committed"], Decimal("0"))))
+        held_total += held
+        currency = currency or budget.currency
+    return {"amount": str(numbers.money(held_total)), "currency": currency, "budgeted": True}
+
+
+async def release_reference(session: AsyncSession, tenant: Tenant, *, ref_type: str, ref_id: str,
+                           consumed_refs: list[tuple[str, str]] | None = None,
+                           actor_id: str | None = None, reason: str = "") -> dict:
+    """Release what a cancelled document still holds, found through the ledger rather than its paper.
+
+    `release_document` resolves the budget from the document's requisition, which is the right route
+    while the requisition still exists. A cancellation has to work when it does not: the requisition
+    may be gone or recoded, and the order still holds money. The ledger the order itself wrote is the
+    durable record of where that money is held, so it is what gets read here.
+
+    Only the open part is released. What the document consumed is not held any more, and the goods
+    arriving is when that happened — a receipt consumes against *its own* reference, not the order's,
+    so `consumed_refs` names the documents whose spend belongs to this one. Without it the order
+    would look as if it still held everything and the release would be refused by the budget for
+    over-releasing, which is how a cancellation would silently stop giving money back.
+
+    A budget that does not reconcile is logged and skipped rather than undoing the cancellation,
+    exactly as a delivery is never lost to a budget mismatch.
+    """
+    pairs = [(ref_type, ref_id), *(consumed_refs or [])]
+    rows = list((await session.execute(
+        select(BudgetLedgerEntry).where(BudgetLedgerEntry.tenant_id == tenant.id,
+                                        BudgetLedgerEntry.ref_type.in_({pair[0] for pair in pairs}),
+                                        BudgetLedgerEntry.ref_id.in_({pair[1] for pair in pairs}))
+    )).scalars().all())
+    mine = {(ref_type, ref_id)}
+    if not rows:
+        return {"released": False, "amount": "0", "consumed_kept": "0",
+                "reason": "nothing committed on this reference"}
+
+    movements: list[dict] = []
+    released_total = Decimal("0")
+    consumed_total = Decimal("0")
+    currency = ""
+    for budget_id in {row.budget_id for row in rows}:
+        budget = (await session.execute(
+            select(Budget).where(Budget.id == budget_id, Budget.tenant_id == tenant.id))).scalar_one()
+        held = Decimal("0")
+        consumed = Decimal("0")
+        for row in rows:
+            if row.budget_id != budget_id:
+                continue
+            own = (row.ref_type, row.ref_id) in mine
+            if own and row.kind in {COMMIT, REVERSAL}:
+                held += row.amount_base
+            elif own and row.kind == RELEASE:
+                held -= row.amount_base
+            if own and row.kind == CONSUME:
+                consumed += row.amount_base
+            elif row.kind == REVERSAL:
+                # A reversal on this document or on a receipt of it returns spend to being held.
+                consumed -= row.amount_base
+                if not own:
+                    held += row.amount_base
+            elif not own and row.kind == CONSUME:
+                consumed += row.amount_base
+                held -= row.amount_base
+        consumed = numbers.money(max(consumed, Decimal("0")))
+        consumed_total += consumed
+        currency = currency or budget.currency
+        # Never more than the budget itself still holds: the cap that keeps a release honest when
+        # another document's movements are also in the ledger.
+        state = await budget_state(session, tenant.id, budget.id)
+        held = numbers.money(min(max(held, Decimal("0")), max(state["committed"], Decimal("0"))))
+        if held <= 0:
+            continue
+        # `release` is idempotent per (kind, ref_type, ref_id) and returns the row it already wrote.
+        # Counting that row's amount again would report a release that happened earlier as this one.
+        if await _existing(session, budget.id, kind=RELEASE, ref_type=ref_type, ref_id=ref_id):
+            continue
+        try:
+            entry = await release(session, tenant, budget, amount=held, currency=budget.currency,
+                                  ref_type=ref_type, ref_id=ref_id,
+                                  actor_type="user" if actor_id else "system", actor_id=actor_id,
+                                  reason=reason or f"released on cancellation of {ref_type} {ref_id}")
+        except BudgetError as exc:
+            log.warning("could not release %s %s on budget %s: %s", ref_type, ref_id, budget.code, exc)
+            movements.append({"budget_id": budget.id, "code": budget.code, "released": "0",
+                              "error": str(exc)})
+            continue
+        released_total += entry.amount_base
+        movements.append({"budget_id": budget.id, "code": budget.code, "entry_id": entry.id,
+                          "released": str(entry.amount_base), "currency": budget.currency})
+    return {"released": released_total > 0, "amount": str(numbers.money(released_total)),
+            "currency": currency, "consumed_kept": str(numbers.money(consumed_total)),
+            "movements": movements}
+
+
 async def reverse_consumption(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
                               ref_type: str, ref_id: str, currency: str | None = None,
                               actor_type: str = "system", actor_id: str | None = None,

@@ -34,7 +34,8 @@ from app.services.common import lock_for_update, next_code, notify, notify_role
 log = logging.getLogger("procureai.receiving")
 
 # PO lifecycle: issued -> in_transit -> partially_received -> received -> confirmed -> closed
-PO_STATUSES = ("issued", "in_transit", "partially_received", "received", "confirmed", "closed")
+PO_STATUSES = ("issued", "in_transit", "partially_received", "received", "confirmed", "closed",
+               "cancelled")
 # A receipt only counts once the requesting team signed off on it.
 MATCHABLE_RECEIPT_STATUSES = ("confirmed",)
 EPOCH = Decimal("0.000001")
@@ -178,6 +179,12 @@ async def create_receipt(session: AsyncSession, tenant: Tenant, po: PurchaseOrde
         po = locked
     if po.status == "closed":
         return {"ok": False, "error": "This purchase order is closed and cannot receive more goods."}
+    if po.status == "cancelled":
+        # Goods arriving after the order was cancelled are not a delivery of this order: they are a
+        # return waiting to happen, and booking them here would consume budget the cancellation just
+        # gave back.
+        return {"ok": False, "error": ("This purchase order was cancelled and cannot receive goods. "
+                                        "Record what arrived as a return against the supplier instead.")}
     ordered = po_lines(po)
     if not ordered:
         return {"ok": False, "error": "This purchase order has no lines to receive."}
@@ -394,7 +401,9 @@ async def confirm_receipt(session: AsyncSession, tenant: Tenant, receipt: GoodsR
 
 async def recompute_po_status(session: AsyncSession, tenant_id: str, po: PurchaseOrder) -> str:
     """Derive the PO delivery status from confirmed/unconfirmed receipts, never from a manual flag."""
-    if po.status == "closed":
+    if po.status in {"closed", "cancelled"}:
+        # Terminal outcomes stay terminal: a cancellation is not undone by a receipt arriving or a
+        # requester signing one off afterwards.
         return po.status
     ordered = po_lines(po)
     if not ordered:

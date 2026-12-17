@@ -486,7 +486,8 @@ async def finalize_award(session: AsyncSession, tenant: Tenant, rfq: RFQ, approv
         for offer in offers:
             offer.status = "selected"
             orders.append(await create_po_for_offer(session, tenant, rfq, offer, created_by=user.id,
-                                                   share=shares[offer.id]))
+                                                   share=shares[offer.id],
+                                                   award_approval=approval))
     elif approval.offer_id:
         over = await award_over_approval(session, tenant, rfq, approval, [])
         if over:
@@ -497,7 +498,8 @@ async def finalize_award(session: AsyncSession, tenant: Tenant, rfq: RFQ, approv
                                    code=SPLIT_OFFER_NOT_ON_RFQ.lower())
         offer = offers[0]
         offer.status = "selected"
-        orders.append(await create_po_for_offer(session, tenant, rfq, offer, created_by=user.id))
+        orders.append(await create_po_for_offer(session, tenant, rfq, offer, created_by=user.id,
+                                               award_approval=approval))
     else:
         # `decide` refuses this case before it gets here. The guard stays so no other caller can
         # turn "highest weighted score" into an award without a named decision.
