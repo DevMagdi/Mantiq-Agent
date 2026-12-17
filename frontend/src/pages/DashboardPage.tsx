@@ -106,7 +106,11 @@ export default function DashboardPage() {
 
       <div className="grid gap-4 xl:grid-cols-3">
         <Card accent className="xl:col-span-2">
-          <CardHeader title={t("dashboard.spendTitle")} subtitle={t("analytics.spendByCategory")} action={<span className="text-xs text-ink-muted">{money(data.spend?.total, "EGP", lang)}</span>} />
+          <CardHeader title={t("dashboard.spendTitle")} subtitle={t("dashboard.spendPeriod", { days: num(kpis.period_days, lang) })} action={
+            <span className="text-xs text-ink-muted">
+              {`${t("dashboard.spendCommitted")} · ${money(data.spend?.total, "EGP", lang)}`}
+            </span>
+          } />
           {spendRows.length === 0 ? (
             <EmptyState title={t("common.empty")} />
           ) : (

@@ -175,6 +175,8 @@ const ar = {
       posIssued: "{{value}} أمر شراء صادر",
     },
     spendTitle: "الإنفاق حسب الفئة",
+    spendCommitted: "ملتزم به",
+    spendPeriod: "آخر {{days}} يومًا",
     savingsTitle: "الوفورات مقابل الميزانية",
     trendTitle: "اتجاه الأسعار",
     recentRfqs: "أحدث طلبات عروض الأسعار",

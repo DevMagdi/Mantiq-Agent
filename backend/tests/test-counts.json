@@ -117,7 +117,7 @@
     "test_seed_language": 2,
     "test_seed_tenant_addresses": 2,
     "test_services_accounting": 24,
-    "test_services_analytics": 11,
+    "test_services_analytics": 13,
     "test_services_approval_auth": 20,
     "test_services_approval_authority": 8,
     "test_services_assistant": 11,
@@ -150,5 +150,5 @@
     "test_ws_fanout": 6,
     "test_ws_hub": 3
   },
-  "total": 1582
+  "total": 1584
 }

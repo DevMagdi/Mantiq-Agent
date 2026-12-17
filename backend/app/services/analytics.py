@@ -90,18 +90,25 @@ async def kpis(session: AsyncSession, tenant: Tenant, *, days: int = 90) -> dict
     }
 
 
-async def spend_breakdown(session: AsyncSession, tenant: Tenant) -> dict:
+async def spend_breakdown(session: AsyncSession, tenant: Tenant, *, days: int | None = None) -> dict:
     """Spend by supplier / category / plant with a fixed number of queries.
 
     This used to look up the supplier, RFQ, requisition, plant and category once per purchase order
     (a classic N+1: 55 ms of pure query time with twelve orders, and linear growth after that). Every
     lookup is now batched into one `IN` query, so the cost is constant regardless of order count.
+
+    `days` keeps only the orders created inside that window, counted from the same instant `kpis()`
+    counts its own period from. The dashboard asks for it because the card prints the KPI period next
+    to this figure: an all-time total under "the last 90 days" is a false statement on screen. Left
+    out, the breakdown covers every order the tenant ever placed, which is what the Excel report and
+    `/analytics/spend` still return.
     """
     from app.db.models.entities import Category, Plant
 
-    orders = list((await session.execute(
-        select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id)
-    )).scalars().all())
+    statement = select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id)
+    if days is not None:
+        statement = statement.where(PurchaseOrder.created_at >= datetime.now(UTC) - timedelta(days=days))
+    orders = list((await session.execute(statement)).scalars().all())
     # A cancelled order is not spend: its commitment went back to the budget and its place in the
     # supplier/category/plant totals would be money the company never parted with.
     orders = [po for po in orders if po.status != "cancelled"]
@@ -308,9 +315,12 @@ async def report_excel(session: AsyncSession, tenant: Tenant) -> bytes:
 async def dashboard(session: AsyncSession, tenant: Tenant) -> dict:
     # One pass over the price history feeds both the chart and the forecast: it used to be queried twice.
     trends = (await price_trends(session, tenant.id))[-12:]
+    # The KPIs decide the period the dashboard is about, and the spend card prints that period beside
+    # its figure, so the figure is that period's spend rather than every order the tenant ever placed.
+    kpi = await kpis(session, tenant)
     return {
-        "kpis": await kpis(session, tenant),
-        "spend": await spend_breakdown(session, tenant),
+        "kpis": kpi,
+        "spend": await spend_breakdown(session, tenant, days=kpi["period_days"]),
         "price_trends": trends,
         "forecast": forecast([row["avg_price"] for row in trends]),
         "savings_by_buyer": await savings_by_buyer(session, tenant),

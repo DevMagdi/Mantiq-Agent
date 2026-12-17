@@ -122,4 +122,23 @@ describe("dashboard states", () => {
 
     expect(await screen.findByText("approvals are unavailable")).toBeTruthy();
   });
+
+  it("names the spend figure as committed, not as money already spent", async () => {
+    apiMock.get.mockImplementation((path: string) => {
+      const target = String(path);
+      if (target.startsWith("/api/v1/dashboard")) return Promise.resolve(payload);
+      return Promise.resolve({ items: [], total: 0, page: 1, page_size: 8 });
+    });
+
+    renderPage();
+
+    // The figure moves when an order is placed and does not move when it is paid, so it is a
+    // commitment. A bare currency amount here reads as cash out, which it is not.
+    const label = await screen.findByText(/ملتزم به/);
+    expect(label.textContent).toContain("5,000");
+    // The card used to print its own title twice; the subtitle now says what the figure covers.
+    expect(screen.getByText("آخر 90 يومًا")).toBeTruthy();
+    // One title, not the same phrase twice: the card printed its title as its own subtitle.
+    expect(screen.getAllByText("الإنفاق حسب الفئة")).toHaveLength(1);
+  });
 });

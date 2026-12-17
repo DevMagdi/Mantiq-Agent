@@ -198,3 +198,96 @@ def test_the_top_ten_rows_fold_the_tail_into_one_row_so_they_still_sum_to_the_to
     assert sum(Decimal(row["value"]) for row in rows) == sum(buckets.values())
     assert [row["label"] for row in _top({"a": Decimal(1)})] == ["a"]
     assert Decimal(_top({"a": Decimal(1)})[0]["value"]) == Decimal(1)
+
+
+async def test_spend_breakdown_counts_only_the_window_when_one_is_given():
+    """A window filters the orders, and leaving it out still covers every order.
+
+    The dashboard card prints the KPI period ("the last 90 days") beside this figure, so the figure
+    has to be that period's spend: an order older than the window must not be in it. The callers that
+    pass no window (the Excel report, `/analytics/spend`) must keep getting the all-time total.
+    """
+    import uuid
+    from datetime import UTC, datetime, timedelta
+
+    from app.db.models.entities import PurchaseOrder, Supplier
+
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        supplier = Supplier(tenant_id=tenant.id, name=f"Window {uuid.uuid4().hex[:6]}", status="active",
+                            country="EG", city="Cairo")
+        session.add(supplier)
+        await session.flush()
+        now = datetime.now(UTC)
+        for label, amount, age_days in (("IN", Decimal("999000"), 10), ("OUT", Decimal("555000"), 200)):
+            session.add(PurchaseOrder(tenant_id=tenant.id, code=f"PO-WIN-{label}-{uuid.uuid4().hex[:6]}",
+                                      rfq_id="", supplier_id=supplier.id, amount=amount, currency="EGP",
+                                      status="issued", lines=[],
+                                      created_at=now - timedelta(days=age_days)))
+        await session.flush()
+
+        windowed = await analytics.spend_breakdown(session, tenant, days=90)
+        all_time = await analytics.spend_breakdown(session, tenant)
+
+        since = datetime.now(UTC) - timedelta(days=90)
+        expected_windowed = sum(
+            Decimal(str(po.amount)) for po in (await session.execute(
+                select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id,
+                                            PurchaseOrder.status != "cancelled",
+                                            PurchaseOrder.created_at >= since)
+            )).scalars().all())
+        expected_all = sum(
+            Decimal(str(po.amount)) for po in (await session.execute(
+                select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id,
+                                            PurchaseOrder.status != "cancelled")
+            )).scalars().all())
+
+        assert Decimal(windowed["total"]) == expected_windowed, (windowed["total"], expected_windowed)
+        assert Decimal(all_time["total"]) == expected_all, (all_time["total"], expected_all)
+        # The order this test booked 200 days ago is in the all-time total and not in the window.
+        assert expected_all - expected_windowed >= Decimal("555000")
+        assert Decimal(windowed["total"]) < Decimal(all_time["total"])
+        rows = {row["label"]: Decimal(row["value"]) for row in windowed["by_supplier"]}
+        assert rows[supplier.name] == Decimal("999000"), rows.get(supplier.name)
+        # The parts still add up to the whole inside the window.
+        assert sum(Decimal(row["value"]) for row in windowed["by_category"]) == Decimal(windowed["total"])
+        assert sum(Decimal(row["value"]) for row in windowed["by_plant"]) == Decimal(windowed["total"])
+        await session.rollback()
+
+
+async def test_dashboard_spend_is_the_period_its_card_prints():
+    """The dashboard's spend figure is the spend of the period its card prints beside it.
+
+    The card reads "committed spend, last 90 days". The figure under that label used to be every
+    order the tenant ever placed, so the subtitle named a period the number did not have.
+    """
+    import uuid
+    from datetime import UTC, datetime, timedelta
+
+    from app.db.models.entities import PurchaseOrder, Supplier
+
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        supplier = Supplier(tenant_id=tenant.id, name=f"Dashboard {uuid.uuid4().hex[:6]}", status="active",
+                            country="EG", city="Cairo")
+        session.add(supplier)
+        await session.flush()
+        now = datetime.now(UTC)
+        for label, amount, age_days in (("IN", Decimal("777000"), 5), ("OUT", Decimal("333000"), 400)):
+            session.add(PurchaseOrder(tenant_id=tenant.id, code=f"PO-DSH-{label}-{uuid.uuid4().hex[:6]}",
+                                      rfq_id="", supplier_id=supplier.id, amount=amount, currency="EGP",
+                                      status="issued", lines=[],
+                                      created_at=now - timedelta(days=age_days)))
+        await session.flush()
+
+        payload = await analytics.dashboard(session, tenant)
+        days = payload["kpis"]["period_days"]
+        windowed = await analytics.spend_breakdown(session, tenant, days=days)
+        all_time = await analytics.spend_breakdown(session, tenant)
+
+        assert days == 90
+        assert Decimal(payload["spend"]["total"]) == Decimal(windowed["total"])
+        # The 400-day-old order is outside the period the card names, so it is not in the card's number.
+        assert Decimal(all_time["total"]) - Decimal(payload["spend"]["total"]) >= Decimal("333000")
+        assert Decimal(payload["spend"]["total"]) < Decimal(all_time["total"])
+        await session.rollback()
