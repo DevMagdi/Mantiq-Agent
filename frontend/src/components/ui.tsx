@@ -1,13 +1,11 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
-import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 import { clsx, type ClassValue } from "clsx";
 import { AlertTriangle, Check, Loader2, X } from "lucide-react";
 import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -329,24 +327,6 @@ export function TabPanel({ value, children }: { value: string; children: ReactNo
   );
 }
 
-export function Hint({ text, children }: { text: string; children: ReactNode }) {
-  return (
-    <TooltipPrimitive.Provider delayDuration={250}>
-      <TooltipPrimitive.Root>
-        <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
-        <TooltipPrimitive.Portal>
-          <TooltipPrimitive.Content
-            sideOffset={6}
-            className="z-50 max-w-xs rounded-md border border-line bg-surface-raised px-2 py-1 text-xs text-ink shadow-pop"
-          >
-            {text}
-          </TooltipPrimitive.Content>
-        </TooltipPrimitive.Portal>
-      </TooltipPrimitive.Root>
-    </TooltipPrimitive.Provider>
-  );
-}
-
 /* ------------------------------------------------------------------ toasts */
 
 type Toast = { id: number; message: string; tone: "ok" | "danger" | "info" };
@@ -403,14 +383,3 @@ export function useToast(): ToastContextValue {
   return ctx;
 }
 
-/** Escape-to-close hook for custom overlays. */
-export function useEscape(onEscape: () => void, active = true) {
-  useEffect(() => {
-    if (!active) return;
-    const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onEscape();
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [onEscape, active]);
-}

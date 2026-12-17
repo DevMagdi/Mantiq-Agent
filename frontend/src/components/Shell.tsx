@@ -9,7 +9,7 @@ import { useRealtime } from "@/lib/realtime";
 import { dateTime } from "@/lib/format";
 import type { AppLang } from "@/i18n";
 import type { NotificationFeed } from "@/lib/types";
-import { Avatar, Badge, cn, EmptyState } from "./ui";
+import { Avatar, cn, EmptyState } from "./ui";
 import { Sidebar } from "./Sidebar";
 import { NAV_GROUPS, useSidebarCollapsed } from "@/lib/nav";
 
@@ -267,6 +267,3 @@ export function PageHeading({
   );
 }
 
-export function LiveBadge({ label }: { label: string }) {
-  return <Badge tone="ok">{label}</Badge>;
-}

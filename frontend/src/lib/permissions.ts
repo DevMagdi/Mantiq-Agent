@@ -60,4 +60,3 @@ export const PERM = {
   adminBilling: "admin:billing",
 } as const;
 
-export type PermissionName = (typeof PERM)[keyof typeof PERM];

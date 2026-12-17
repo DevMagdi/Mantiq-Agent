@@ -976,8 +976,6 @@ export type PoAccounting = {
 };
 
 /* ------------------------------------------------------------------ phase 3: channels, inbox, voice */
-export type ChannelKey = "whatsapp" | "voice" | "email" | "web_form";
-
 export type ChannelLabel = {
   channel: string;
   label: string;
@@ -1022,19 +1020,6 @@ export type ResolvedChannel = {
   candidates: ChannelState[];
   rfq_id: string | null;
   invitation_id: string | null;
-};
-
-export type ChannelCapabilities = {
-  channels: ChannelLabel[];
-  default_order: string[];
-  whatsapp: {
-    provider: string;
-    supports_templates: boolean;
-    supports_documents: boolean;
-    supports_interactive: boolean;
-    supports_read_receipts: boolean;
-  };
-  features: FeatureFlag[];
 };
 
 export type SupplierChannels = {
