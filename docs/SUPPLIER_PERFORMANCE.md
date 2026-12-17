@@ -178,3 +178,37 @@ visible for comparison.
 | API | `backend/app/api/v1/intake.py` (`/suppliers/{id}/scorecard`, `/reviews`, `/quality-override`) |
 | Storage | migration `0040_supplier_performance` |
 | Screen | `frontend/src/components/SupplierPerformancePanel.tsx` |
+
+## What an independent review changed
+
+Six defects were found against the first head, and all six are fixed here. They are recorded because
+each one is a way the number could have been quoted wrongly.
+
+1. **A score is only presented when the period supports it.** One receipt of one unit used to read as a
+   confident 100 — and a new supplier is exactly a supplier with one receipt. The composite is now
+   withheld below a stated floor (default **3 measured orders and 2 receipts**), returns null with the
+   counts, and every scorecard carries an `evidence` block: per metric the event count, the period, and
+   a sentence a procurement head can read ("Based on 3 orders, 2 receipts and 1 invoice over 90 days").
+   The counts are the answer below the floor, not a percentage.
+2. **OTIF's blind spot is visible.** Orders in the period with no promised date are reported as missing
+   data in the evidence block and in the sentence, not renormalised away: a missing promise is
+   something the buyer can fix by recording one at issue. The promise itself now cannot be moved after
+   a partial receipt — a fresh ETA on a partly delivered order is refused, because it would turn a late
+   order into an on-time one — and an ETA that becomes the baseline is written to the audit chain as
+   `po.promise.recorded`.
+3. **A periodic review does not overwrite the live measured rating.** It records the period's figure
+   and the arithmetic behind it; applying a period figure to the live rating goes through the override,
+   which needs a name and a reason. A review over a period with no evidence is refused outright: a
+   verdict over nothing is the cheapest way to bury a bad quarter.
+4. **Clearing an override cannot leave the cleared number in force.** It falls back to the measured
+   value, else the last rating that was not an override, else zero.
+5. **Invoice accuracy reads the first match, not the latest run.** The outcome of the first three-way
+   match is stored once, in the same transaction that produced it (`supplier_invoice.first_match_status`),
+   so approval re-running the match cannot erase "billed before anything was received".
+6. **Voided invoices are excluded** and counted separately: cancelling a wrong invoice and reissuing it
+   is the behaviour we want, and a buyer's own wrong order must not follow the supplier for ever.
+
+Two smaller notes: the review decision (`approved`, `watch`, `probation`, `suspended`) is recorded and
+shown but read by nothing — it does not suspend a supplier, which stays a separate named action — and
+`POST /suppliers/{id}/ratings` now returns 422 for a quality value without a reason, which is a
+deliberate tightening of that endpoint's contract.

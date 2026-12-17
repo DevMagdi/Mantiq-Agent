@@ -77,6 +77,13 @@ async def mark_in_transit(session: AsyncSession, tenant: Tenant, po: PurchaseOrd
     """Buyer records that the supplier dispatched the goods (still not a receipt)."""
     if po.status not in {"issued", "partially_received"}:
         return {"ok": False, "error": f"A purchase order in status '{po.status}' cannot be marked in transit."}
+    if expected_at is not None and po.status == "partially_received":
+        # A partly received order already has a promise the first delivery is measured against.
+        # Accepting a fresh future ETA here would move that baseline after the lateness is known and
+        # turn a late order into an on-time one.
+        return {"ok": False, "error": ("This order is partly received: its delivery promise is already "
+                                        "the baseline on-time delivery is measured against and cannot be "
+                                        "moved. Record the balance's expected date as a note instead.")}
     po.status = "in_transit" if po.status == "issued" else po.status
     if expected_at is not None and po.promised_at is None:
         # The ETA the buyer was given when the supplier shipped is the promise OTIF is measured
@@ -84,6 +91,10 @@ async def mark_in_transit(session: AsyncSession, tenant: Tenant, po: PurchaseOrd
         # commitment the order was placed on, and a later ETA does not rewrite it.
         po.promised_at = expected_at
         po.promised_source = "dispatch_eta"
+        await audit(session, tenant_id=tenant.id, action="po.promise.recorded", actor_id=actor_id,
+                    entity_type="purchase_order", entity_id=po.id,
+                    after={"code": po.code, "promised_at": expected_at.isoformat(),
+                           "source": "dispatch_eta", "carrier": carrier[:120]})
     await session.flush()
     await notify(session, tenant_id=tenant.id, user_id=po.created_by, kind="po_in_transit",
                  title=f"PO {po.code} is in transit" + (f" via {carrier}" if carrier else ""),
