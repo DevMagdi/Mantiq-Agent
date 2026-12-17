@@ -94,7 +94,7 @@ What the specs cover:
 | `cross-tenant.spec.ts` | a second tenant cannot open another tenant's RFQ by URL, and its row is absent from the list by row id - in the board payload and in the rendered rows |
 | `post-rfq.spec.ts` | the award from the Details header, the approval chain, the order, a short receipt, the invoice and the payment - and the comparison tab's own **Request approval** as the other entry path |
 | `storage.spec.ts` | an uploaded spreadsheet is written to object storage and parsed back, and a supplier reply with an attachment is stored and read back for extraction |
-| `verification-drawer.spec.ts` | the human-verification drawer sets price and currency in one action, read in Arabic and in English |
+| `verification-drawer.spec.ts` | the drawer renders right-to-left in Arabic with the currency undecided, sets price and currency in one action, reads correctly once settled - and the shell does not scroll sideways |
 
 `npm run e2e:typecheck` compiles the suite under the project's strict TypeScript settings and runs in
 CI, so the specs cannot rot silently even where browsers are unavailable.

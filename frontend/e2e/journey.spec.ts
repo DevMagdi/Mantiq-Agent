@@ -6,9 +6,10 @@ import { createReadyRequisition } from "./support/requisition";
  * One continuous journey through the interface, the way a person would do it.
  *
  * This spec covers the first leg: the requester's side, from a plain-language need to a requisition
- * that is coded, clarified and ready to source. The sourcing leg (RFQ, offers, award, approval,
- * purchase order, invoice, payment, and the dashboard totals that must agree with them) is the next
- * one and does not exist yet - see docs/E2E.md.
+ * that is coded, clarified and ready to source. The legs after it have their own specs -
+ * `sourcing.spec.ts` takes a ready requisition to an RFQ, and `post-rfq.spec.ts` carries it through
+ * the award, the approval chain, the order, the receipt, the invoice and the payment - see
+ * docs/E2E.md.
  *
  * The other specs each prove one screen mounts. This one proves the screens hand work to each other:
  * a request typed in by a requester becomes a requisition, is submitted, waits for a human decision,
