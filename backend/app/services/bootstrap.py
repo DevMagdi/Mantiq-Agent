@@ -319,6 +319,56 @@ def _validate_prod_password(password: str, email: str) -> None:
         )
 
 
+async def bootstrap_owner_requirement(session: AsyncSession) -> str | None:
+    """Why this connection cannot bootstrap, or None when it can.
+
+    Bootstrap creates the first tenant and its superadmin, and `app_user` is tenant-scoped: the
+    policies refuse that insert on the least-privilege role a deployment runs the API as. It is an
+    owning-role job, and knowing that up front is the difference between one clear line in the log
+    and a stack of refused inserts on every start.
+    """
+    bind = session.bind
+    if bind is None or bind.dialect.name != "postgresql":
+        return None  # SQLite has no policies, and a local dev database is its own owner
+    from sqlalchemy import text
+
+    row = (await session.execute(text(
+        "SELECT current_user, rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
+    ))).one_or_none()
+    if row is None or row[1]:
+        return None
+    return (
+        f"bootstrap must run as the owning role: this connection is {row[0]!r}, which row-level "
+        "security subjects to the tenant policies, so the first tenant and its superadmin cannot be "
+        "created here. Run it once as the owner (in the compose stack that is the migrate service: "
+        "`docker compose run --rm migrate python -m app.cli bootstrap --demo`) and start the API "
+        "afterwards. The API keeps serving without it."
+    )
+
+
+async def bootstrap_at_startup() -> str | None:
+    """The startup half of bootstrap: one clear line instead of a refused insert, never a crash.
+
+    Returns the line it logged when bootstrap was skipped or failed, and None when it ran. The API
+    calls this so a deployment whose bootstrap has not been run says so once, plainly, and carries on
+    serving rather than failing every start or, worse, failing quietly on every request.
+    """
+    from app.db.session import SessionLocal
+
+    async with SessionLocal() as session:
+        reason = await bootstrap_owner_requirement(session)
+        if reason:
+            log.warning("%s", reason)
+            return reason
+        try:
+            await bootstrap(session)
+            await session.commit()
+        except Exception:  # noqa: BLE001 - a dev server must not die on bootstrap
+            log.exception("bootstrap failed at startup")
+            return "bootstrap failed at startup; see the traceback above"
+    return None
+
+
 async def bootstrap(session: AsyncSession, *, force: bool = False, demo: bool | None = None) -> dict:
     """Idempotent bootstrap: platform tenant + SuperAdmin, optional demo tenant + Admin."""
     if not force and settings.is_prod and not settings.bootstrap_on_start:

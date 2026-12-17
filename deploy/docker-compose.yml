@@ -1,6 +1,9 @@
 # ProcureAI — single-node production-like stack.
 #   cp .env.example .env && docker compose up -d --build
-#   docker compose exec api procureai bootstrap --demo
+#   docker compose run --rm migrate python -m app.cli bootstrap --demo
+#     (bootstrap creates the first tenant and superadmin: an owning-role job, so it runs in the
+#      migrate service, which is the only process here with the owning connection. The API cannot do
+#      it and says so once in its log.)
 name: procureai
 
 x-api-env: &api-env

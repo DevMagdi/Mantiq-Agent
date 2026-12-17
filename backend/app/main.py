@@ -20,7 +20,6 @@ from app.core.providers import assert_ready
 from app.core.rate_limit import enforce as rate_enforce
 from app.core.rate_limit import retry_after_seconds as rate_retry_after
 from app.db.session import SessionLocal, engine
-from app.services.bootstrap import bootstrap
 from app.services.migrations import run_migrations
 from app.services.seed import seed_demo_tenant
 
@@ -78,11 +77,12 @@ async def lifespan(app: FastAPI):
     except Exception:  # pragma: no cover - migration tooling optional in tests
         log.exception("migration run failed at startup")
     if settings.bootstrap_on_start:
-        try:
-            async with SessionLocal() as session:
-                await bootstrap(session)
-        except Exception:  # pragma: no cover - bootstrap must not crash dev servers
-            log.exception("bootstrap failed at startup")
+        from app.services.bootstrap import bootstrap_at_startup
+
+        # Bootstrap creates the first tenant and superadmin, which is an owning-role job: the API
+        # connects as the least-privilege role, so on a deployment this logs one line saying where
+        # bootstrap belongs and keeps serving instead of failing every start.
+        await bootstrap_at_startup()
     if settings.demo_seed_on_start and not settings.is_prod:
         # Idempotent (`seed_demo` records `demo_seeded` on the tenant), and never in production.
         try:
