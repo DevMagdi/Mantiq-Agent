@@ -126,7 +126,7 @@ or `response_format=json_object` (OpenAI) and validate the answer against the ta
 | `SEARCH_PROVIDER` + `SEARCH_API_KEY` | `fake` \| `serpapi` \| `brave` | Supplier discovery. |
 | `WHATSAPP_APP_SECRET` | Meta app secret | `cloud_api` webhook payload signature. |
 | `WHATSAPP_QUOTE_FLOW_ID` | Flow id | Structured quote form; without it an approved template is used. |
-| `AWS_STORAGE_BUCKET` (+ `AWS_ENDPOINT`, `AWS_ACCESS_KEY`, `AWS_SECRET_KEY`) | empty (dev) \| bucket name | **Critical in staging/production**: empty bucket = local disk = boot failure. S3, Cloudflare R2, GCS (S3-interop) and MinIO are supported; `AWS_ENDPOINT` selects a non-AWS gateway (path-style addressing is used). The bucket must already exist; the application never creates it. |
+| `AWS_STORAGE_BUCKET` (+ `AWS_ENDPOINT`, `AWS_ACCESS_KEY`, `AWS_SECRET_KEY`) | empty (dev) \| bucket name | **Critical in staging/production**: empty bucket = local disk = boot failure. S3, Cloudflare R2, GCS (S3-interop) and any S3 gateway - the compose stack runs VersityGW - are supported; `AWS_ENDPOINT` selects a non-AWS gateway (path-style addressing is used). The application never creates the bucket, so the deployment must: the compose stack does it in `minio-init`, and a Kubernetes install needs an equivalent init step. |
 | `OCR_PROVIDER` | `fake` \| `tesseract` | Scanned quotations (the container image ships `tesseract-ocr` with `ara`). |
 | `BUDGET_ENFORCEMENT_ENABLED` | no (false) | Commitment control. While false, budget movements are recorded but never refused. While true, a requisition or award that would take a budget past its cap is refused (or routed to an audited override). Turning it on does not retroactively block documents already in flight. |
 | `STT_PROVIDER` | `fake` \| `whisper` | Reuses `LLM_BASE_URL` / `LLM_API_KEY`, i.e. any Whisper-compatible endpoint. |
@@ -218,8 +218,8 @@ deployment is still missing a credential — it never prints a secret value, onl
 
 `AWS_STORAGE_BUCKET` unset keeps media on local disk — allowed in dev/test, a **boot failure** in
 staging/production. Set it — together with `AWS_ENDPOINT`, `AWS_ACCESS_KEY`, `AWS_SECRET_KEY` — to
-use S3, Cloudflare R2, GCS (S3 API interop) or MinIO; the bucket must already exist, the application
-never creates it. Non-AWS gateways are contacted with path-style addressing. The adapter exposes
+use S3, Cloudflare R2, GCS (S3 API interop) or an S3 gateway such as the VersityGW the compose stack
+runs; the bucket must already exist, the application never creates it. Non-AWS gateways are contacted with path-style addressing. The adapter exposes
 `signed_url()` for expiring, single-purpose object links and `delete()` for retention purges.
 
 ## 8. `procureai live-smoke` — the go-live gate

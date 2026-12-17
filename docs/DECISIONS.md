@@ -19,8 +19,11 @@ enterprise-grade direction, and recorded here. Format: **decision — why — co
    runs with zero external accounts. In `staging`/`production` the fakes are refused (see §97): the
    original wording of this entry ("otherwise the deterministic fake") was the shape of the bug this
    project had to remove.
-5. **No MinIO in dev.** `LocalStorage` implements the same `StorageAdapter` protocol under
-   `backend/var/storage`; compose wires MinIO for production.
+5. **No object store in dev.** `LocalStorage` implements the same `StorageAdapter` protocol under
+   `backend/var/storage`; compose wires an S3 gateway for production. That gateway is VersityGW
+   (Apache-2.0, S3 over a POSIX directory), behind the service name `minio` because that is the host
+   the API resolves: `minio/minio:latest` no longer exists - MinIO archived the repository and
+   distributes the community edition as source only, so the image cannot be pulled at all.
 
 ## Tenancy & identity
 
