@@ -75,6 +75,8 @@ DEFAULT_MIN_RECEIPTS = 2
 DECISIONS = ("approved", "watch", "probation", "suspended", "no_change")
 COMPONENTS = ("quality", "otif", "invoice_accuracy")
 MATCHED = "matched"
+#: Issues that say something about the buyer's confirmation queue rather than about the supplier.
+RECEIPT_DEPENDENT_CODES = frozenset({"NO_CONFIRMED_RECEIPT", "QTY_EXCEEDS_RECEIPT"})
 
 
 @dataclass(frozen=True)
@@ -354,38 +356,32 @@ async def invoice_accuracy_metrics(session: AsyncSession, tenant_id: str, suppli
                     issue_counts[code] = issue_counts.get(code, 0) + 1
             continue
         result = invoice.match_result or {}
-        # The first match, not the latest run: approval re-runs the match, and a "billing before
-        # anything was received" error is exactly what a later clean run would hide.
+        # The first match's *outcome* is what the invoice is judged on, not the latest run's.
         status = invoice.first_match_status or result.get("status")
-        if status == "incomplete":
-            # "Incomplete" means nothing had been confirmed received when the invoice arrived. The
-            # normal order of events is goods, invoice, then the requester's confirmation days later,
-            # so the missing receipt on its own is not the supplier's fault. But the match may already
-            # have found real errors that do not depend on a receipt — a price variance, a currency or
-            # total mismatch — and dropping the whole invoice would make "bill early and bill wrong"
-            # the cheapest move. Only the receipt-dependent codes are set aside.
-            receipt_dependent = {"NO_CONFIRMED_RECEIPT", "QTY_EXCEEDS_RECEIPT"}
-            codes = {issue.get("code") for issue in result.get("issues") or []
-                     if issue.get("code")} - receipt_dependent
-            if not codes:
-                billed_early += 1
-                continue
-            measured += 1
-            for code in codes:
-                issue_counts[code] = issue_counts.get(code, 0) + 1
-            continue
-        if status not in {MATCHED, "mismatch"}:
+        if status not in {MATCHED, "mismatch", "incomplete"}:
             unchecked += 1  # never checked: not evidence either way
             continue
-        measured += 1
-        if status == MATCHED:
+        codes = {issue.get("code") for issue in result.get("issues") or [] if issue.get("code")}
+        non_receipt_codes = codes - RECEIPT_DEPENDENT_CODES
+        if status == MATCHED and not non_receipt_codes:
+            measured += 1
             matched += 1
             continue
-        codes = {issue.get("code") for issue in result.get("issues") or [] if issue.get("code")}
-        if not codes:
-            codes = {"INCOMPLETE" if status == "incomplete" else "UNSPECIFIED"}
-        for code in codes:
-            issue_counts[code] = issue_counts.get(code, 0) + 1
+        if non_receipt_codes:
+            # A real error that does not depend on a receipt: a price variance, a currency or total
+            # mismatch, an unknown line. Counted whatever the status says, because a status is a
+            # property of the whole order and this is a property of the invoice.
+            measured += 1
+            for code in non_receipt_codes:
+                issue_counts[code] = issue_counts.get(code, 0) + 1
+            continue
+        # Only receipt-dependent issues: nothing was confirmed for that line yet, or the quantity runs
+        # past what was received. The normal order of events is goods, invoice, then the requester's
+        # confirmation, and staggered deliveries on a multi-line order make that routine, so this is
+        # reported as billed before confirmation and left out of the accuracy figure. Keying it on the
+        # invoice's status instead let one confirmed line on the same order turn a prompt invoice into
+        # a supplier error.
+        billed_early += 1
 
     score = float(Decimal(matched) / Decimal(measured) * 100) if measured else None
     return {
@@ -397,27 +393,6 @@ async def invoice_accuracy_metrics(session: AsyncSession, tenant_id: str, suppli
         "invoices_billed_before_confirmation": billed_early,
         "issue_counts": issue_counts,
     }
-
-
-async def _measured_orders(session: AsyncSession, tenant_id: str, supplier_id: str,
-                           start: datetime, end: datetime) -> int:
-    """Orders in the window that could be measured for OTIF: promised, not cancelled."""
-    # The same membership rule the scorecard's OTIF uses: promised inside the window, or completed
-    # inside it. Without the lower bound, three orders promised two years ago and never delivered would
-    # clear the live floor while the scorecard for the same window withheld — one supplier, one day,
-    # two answers.
-    promised = list((await session.execute(
-        select(PurchaseOrder.id).where(
-            PurchaseOrder.tenant_id == tenant_id,
-            PurchaseOrder.supplier_id == supplier_id,
-            PurchaseOrder.status != "cancelled",
-            PurchaseOrder.promised_at.is_not(None),
-            PurchaseOrder.promised_at >= start,
-            PurchaseOrder.promised_at <= end,
-        )
-    )).all())
-    completed = {row.po_id for row in await _receipts(session, tenant_id, supplier_id, start, end)}
-    return len({row[0] for row in promised} | completed)
 
 
 # ------------------------------------------------------------------ the scorecard
@@ -549,7 +524,11 @@ async def recompute_quality(session: AsyncSession, tenant: Tenant, supplier: Sup
     # The same floor the scorecard applies, applied here too: the live rating feeds the supplier card,
     # the list sort and agent ranking, so a single accepted delivery must not become a confident 100
     # on those surfaces while the scorecard politely withholds it.
-    measured_orders = await _measured_orders(session, tenant.id, supplier.id, start, end)
+    # One membership rule, not two: the live floor asks the same function the scorecard does, so the
+    # supplier card and the scorecard cannot disagree about which orders count.
+    otif = await otif_metrics(session, tenant.id, supplier.id, start, end,
+                              grace_days=cfg.on_time_grace_days)
+    measured_orders = len(otif["orders"])
     below_floor = quality["receipts"] < cfg.min_receipts or measured_orders < cfg.min_orders
     if quality["score"] is not None and not below_floor:
         supplier.rating_quality_derived = Decimal(str(quality["score"]))
