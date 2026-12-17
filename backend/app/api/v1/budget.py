@@ -103,7 +103,7 @@ def _state_view(budget: Budget, committed: Decimal, consumed: Decimal) -> dict:
     }
 
 
-async def _sums(session, budget_ids: list[str]) -> dict[str, dict[str, Decimal]]:
+async def _sums(session, tenant_id: str, budget_ids: list[str]) -> dict[str, dict[str, Decimal]]:
     """Committed / consumed per budget in one grouped pass.
 
     The formula is the service's (`commit - consume - release`, floored at zero), batched so a list of
@@ -119,7 +119,8 @@ async def _sums(session, budget_ids: list[str]) -> dict[str, dict[str, Decimal]]
     rows = (await session.execute(
         select(BudgetLedgerEntry.budget_id, BudgetLedgerEntry.kind,
                func.coalesce(func.sum(BudgetLedgerEntry.amount_base), 0))
-        .where(BudgetLedgerEntry.budget_id.in_(budget_ids))
+        .where(BudgetLedgerEntry.tenant_id == tenant_id,
+               BudgetLedgerEntry.budget_id.in_(budget_ids))
         .group_by(BudgetLedgerEntry.budget_id, BudgetLedgerEntry.kind)
     )).all()
     for budget_id, kind, total in rows:
@@ -244,7 +245,7 @@ async def list_budgets(ctx: Context = Depends(require("budget:read")),
         select(Budget).where(*filters).order_by(Budget.period_start.desc(), Budget.code)
         .limit(page_size).offset((page - 1) * page_size)
     )).scalars().all())
-    sums = await _sums(ctx.session, [row.id for row in rows])
+    sums = await _sums(ctx.session, ctx.tenant_id, [row.id for row in rows])
     items = [await _budget_view(ctx.session, row, sums[row.id]) for row in rows]
     return {"items": items, "total": int(total), "page": page, "page_size": page_size}
 
@@ -269,15 +270,18 @@ async def scope_options(ctx: Context = Depends(require("pr:read"))):
 @router.get("/budgets/{budget_id}", summary="Budget detail with its scope labels and state")
 async def get_budget(budget_id: str, ctx: Context = Depends(require("budget:read"))):
     budget = await _tenant_budget(ctx, budget_id)
-    sums = await _sums(ctx.session, [budget.id])
+    sums = await _sums(ctx.session, ctx.tenant_id, [budget.id])
     view = await _budget_view(ctx.session, budget, sums[budget.id])
     entries = (await ctx.session.execute(
         select(func.count()).select_from(BudgetLedgerEntry)
-        .where(BudgetLedgerEntry.budget_id == budget.id)
+        .where(BudgetLedgerEntry.budget_id == budget.id,
+               BudgetLedgerEntry.tenant_id == ctx.tenant_id)
     )).scalar_one()
     view["ledger_entries"] = int(entries)
     view["last_movement_at"] = (await ctx.session.execute(
-        select(func.max(BudgetLedgerEntry.created_at)).where(BudgetLedgerEntry.budget_id == budget.id)
+        select(func.max(BudgetLedgerEntry.created_at))
+        .where(BudgetLedgerEntry.budget_id == budget.id,
+               BudgetLedgerEntry.tenant_id == ctx.tenant_id)
     )).scalar_one()
     view["overrides_active"] = int((await ctx.session.execute(
         select(func.count()).select_from(BudgetOverride)
@@ -438,7 +442,7 @@ async def create_budget(payload: BudgetIn, ctx: Context = Depends(require("budge
                        "category_code": budget.category_code},
                 ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
-    sums = await _sums(ctx.session, [budget.id])
+    sums = await _sums(ctx.session, ctx.tenant_id, [budget.id])
     return await _budget_view(ctx.session, budget, sums[budget.id])
 
 
@@ -475,7 +479,7 @@ async def update_budget(budget_id: str, payload: BudgetPatch,
                        "status": budget.status, "notes": budget.notes},
                 ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
-    sums = await _sums(ctx.session, [budget.id])
+    sums = await _sums(ctx.session, ctx.tenant_id, [budget.id])
     return await _budget_view(ctx.session, budget, sums[budget.id])
 
 
@@ -544,6 +548,16 @@ async def revoke_budget_override(budget_id: str, override_id: str, payload: Over
         raise _refuse("This deployment cannot record overrides yet.",
                       code="budget_override_unavailable", status=503)
     budget = await _tenant_budget(ctx, budget_id)
+    # The path names a budget and an override; without this check the budget id was decoration, and an
+    # override belonging to another envelope (or, with RLS off, another tenant) could be revoked through
+    # the wrong budget's URL.
+    owned = (await ctx.session.execute(
+        select(BudgetOverride.id).where(BudgetOverride.id == override_id,
+                                        BudgetOverride.budget_id == budget.id,
+                                        BudgetOverride.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if not owned:
+        raise NotFound("Override not found on this budget.")
     try:
         result = await budget_service.revoke_override(
             ctx.session, ctx.tenant, override_id, actor_id=ctx.user_id,
@@ -599,7 +613,7 @@ async def _coding_view(ctx: Context, pr: PurchaseRequisition) -> dict:
     )
     budget_view = None
     if resolved:
-        sums = await _sums(ctx.session, [resolved.id])
+        sums = await _sums(ctx.session, ctx.tenant_id, [resolved.id])
         budget_view = await _budget_view(ctx.session, resolved, sums[resolved.id])
     return {
         "pr_id": pr.id, "code": pr.code, "status": pr.status,
