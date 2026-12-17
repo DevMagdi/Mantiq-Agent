@@ -25,9 +25,8 @@ from app.db.models.entities import (
     Tenant,
     WebFormToken,
 )
-from app.services import email_delivery
+from app.services import email_delivery, numbers
 from app.services import integrations as integration_adapters
-from app.services import numbers
 from app.services.common import meter, notify
 from app.services.policy_engine import check_dispatch
 from app.services.suppliers import contact_pii, primary_contact

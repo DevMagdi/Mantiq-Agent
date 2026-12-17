@@ -151,7 +151,6 @@ async def check_email(email_to: str, *, timeout_s: int) -> Check:
                      "no recipient — pass --email-to or set LIVE_SMOKE_EMAIL_TO to a real mailbox you control")
 
     from app.adapters.email import SmtpEmailProvider
-
     from app.adapters.registry import smtp_tls
 
     client = SmtpEmailProvider(settings.smtp_host, settings.smtp_port, settings.smtp_user,

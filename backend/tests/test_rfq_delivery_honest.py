@@ -24,7 +24,6 @@ from app.db.models.entities import (
     RFQ,
     ChannelEvent,
     ChannelMessage,
-    MessageTemplate,
     Notification,
     OutboxEvent,
     RFQLine,
@@ -48,16 +47,14 @@ async def _clean_scenes():
     and board tests walk over. Everything here is created under an `RFQ-DLV-` code.
     """
     yield
-    from app.db.models.entities import (
-        RFQ as _RFQ,
-        ChannelEvent as _Event,
-        MessageThread as _Thread,
-        RFQLine as _Line,
-        RFQSupplier as _Invitation,
-        Supplier as _Supplier,
-        SupplierContact as _Contact,
-        WebFormToken as _Token,
-    )
+    from app.db.models.entities import RFQ as _RFQ
+    from app.db.models.entities import ChannelEvent as _Event
+    from app.db.models.entities import MessageThread as _Thread
+    from app.db.models.entities import RFQLine as _Line
+    from app.db.models.entities import RFQSupplier as _Invitation
+    from app.db.models.entities import Supplier as _Supplier
+    from app.db.models.entities import SupplierContact as _Contact
+    from app.db.models.entities import WebFormToken as _Token
 
     async with bound_session(slug="nile") as session:
         rfqs = [row for row in (await session.execute(select(_RFQ))).scalars().all()
@@ -645,7 +642,6 @@ async def test_a_call_script_is_a_manual_outcome_rather_than_an_unreachable_chan
 # ------------------------------------------------------------------ the one-time correction
 async def test_the_backfill_clears_a_message_the_fake_adapter_stamped_sent():
     """Rows written before this fix are corrected by migration 0044, not left with green ticks."""
-    from importlib import import_module
 
     import importlib.util
 

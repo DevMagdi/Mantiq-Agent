@@ -15,6 +15,7 @@ import socket
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from smtp_sink import SmtpSink
 from sqlalchemy import select
 from tenant_db import bound_session
 
@@ -24,7 +25,6 @@ from app.services import integrations as integration_service
 from app.services.crypto import encrypt_text
 from app.services.llm import clear_cache, llm_for
 from app.services.llm.providers import AnthropicProvider
-from smtp_sink import SmtpSink
 
 
 def _free_port() -> int:
