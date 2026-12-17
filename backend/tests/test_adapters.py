@@ -30,6 +30,7 @@ from app.adapters.telephony_ocr_stt import (
     extract_numbers,
 )
 from app.adapters.whatsapp import FakeWhatsAppProvider
+from app.core.providers import ProviderNotConfigured
 
 
 # ----------------------------------------------------------------------- email
@@ -131,9 +132,10 @@ async def test_fake_search_is_deterministic_and_dedups():
     assert candidates and all(candidate.confidence > 0 for candidate in candidates)
 
 
-async def test_search_provider_factory_falls_back_to_fake():
+async def test_search_provider_factory_requires_fake_opt_in_and_rejects_unknown_names():
     assert build_search_provider("fake", "").name == "fake"
-    assert build_search_provider("unknown", "") is not None
+    with pytest.raises(ProviderNotConfigured, match="unsupported SEARCH_PROVIDER=unknown"):
+        build_search_provider("unknown", "")
 
 
 def test_page_fetcher_blocks_private_targets():

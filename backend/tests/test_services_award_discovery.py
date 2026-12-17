@@ -9,19 +9,23 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
 from sqlalchemy import select
 from tenant_db import bound_session
 
+from app.core.errors import AppError
+from app.core.providers import ProviderNotConfigured
 from app.db.models.entities import (
     RFQ,
     AgentRun,
     DataErasureRequest,
     DiscoveryCandidate,
+    DiscoveryJob,
     Offer,
     Tenant,
     UsageEvent,
 )
-from app.services import billing_helpers, comparison, discovery, privacy
+from app.services import billing_helpers, comparison, discovery, integrations, privacy
 from app.services.llm.base import LLMResponse
 
 
@@ -170,6 +174,43 @@ async def test_discovery_finds_candidates_then_creates_them_only_after_approval(
         duplicates = [c.id for c in candidates if c.status == "duplicate"]
         if duplicates:
             assert await discovery.reject_candidates(session, tenant.id, duplicates) == len(duplicates)
+        await session.rollback()
+
+
+async def test_discovery_provider_failure_is_not_recorded_as_zero_results(monkeypatch):
+    class BrokenSearch:
+        name = "serpapi"
+
+        async def discover_suppliers(self, query, *, country, limit):
+            raise OSError("provider unreachable")
+
+    async def _adapter_for(_session, _tenant, _kind):
+        return BrokenSearch()
+
+    monkeypatch.setattr(discovery.integration_adapters, "adapter_for", _adapter_for)
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        with pytest.raises(AppError) as raised:
+            await discovery.run_discovery(session, tenant, query="rebar supplier", country="EG")
+        assert raised.value.status_code == 503
+        assert raised.value.code == "supplier_discovery_unavailable"
+        assert "SEARCH_API_KEY" in raised.value.detail
+        jobs = (await session.execute(
+            select(DiscoveryJob).where(DiscoveryJob.tenant_id == tenant.id,
+                                       DiscoveryJob.query == "rebar supplier")
+        )).scalars().all()
+        assert jobs == []
+        await session.rollback()
+
+
+async def test_enabled_incomplete_tenant_search_config_does_not_fall_back_to_fixtures():
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        await integrations.save(session, tenant, "search", provider="serpapi", config={},
+                                secrets={}, enabled=True)
+        with pytest.raises(ProviderNotConfigured) as raised:
+            await integrations.adapter_for(session, tenant, "search")
+        assert "SEARCH_API_KEY" in str(raised.value)
         await session.rollback()
 
 

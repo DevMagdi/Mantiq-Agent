@@ -32,11 +32,18 @@ export default function SuppliersPage() {
 
   const runDiscovery = useMutation({
     mutationFn: () => api.post<DiscoveryJob>("/api/v1/suppliers/discovery", { query, country, max_results: 12 }),
+    onMutate: () => {
+      setDiscovery(null);
+      setError("");
+    },
     onSuccess: (job) => {
       setDiscovery(job);
       setError("");
     },
-    onError: (err) => setError(errorMessage(err)),
+    onError: (err) => {
+      setDiscovery(null);
+      setError(errorMessage(err));
+    },
   });
 
   const approve = async (candidateId: string, approve: boolean) => {
@@ -170,7 +177,9 @@ export default function SuppliersPage() {
           <div className="mt-3 rounded-md border border-line">
             <div className="flex items-center justify-between border-b border-line px-3 py-2 text-xs text-ink-muted">
               <span>{`${discovery.found} ${t("suppliers.title")}`}</span>
-              <Badge tone="info">{discovery.provider} · {t("suppliers.sandbox")}</Badge>
+              <Badge tone={discovery.provider === "fake" ? "warn" : "info"}>
+                {discovery.provider === "fake" ? t("suppliers.fakeData") : discovery.provider}
+              </Badge>
             </div>
             <ul className="divide-y divide-line/60">
               {(discovery.candidates ?? []).map((candidate) => (

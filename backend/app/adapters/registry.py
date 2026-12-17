@@ -5,8 +5,8 @@ Rules, in order of importance:
 1. **A fake is never a silent fallback in a real deployment.** `APP_ENV=prod|staging` (unless
    `ALLOW_FAKE_PROVIDERS=true` is set on purpose) turns a missing credential into
    :class:`~app.core.providers.ProviderNotConfigured` here — and, earlier and louder, into a startup
-   failure via :func:`app.core.providers.assert_ready`. Dev and test keep the deterministic fakes so
-   the full pipeline runs offline.
+   failure via :func:`app.core.providers.assert_ready`. Dev/test retain deterministic fakes for
+   offline workflows; supplier search is stricter and requires its own `ALLOW_FAKE_SEARCH=true` opt-in.
 2. **Every branch is a real client.** The provider names map to the HTTP/API implementations
    (`CloudWhatsAppProvider`, `TwilioWhatsAppProvider`, `TwilioSmsProvider`, `SmtpEmailProvider`,
    `TwilioTelephonyProvider`, `AnthropicProvider`, …); nothing in this file pretends.
@@ -26,12 +26,11 @@ from app.adapters.erp_fx_payment import (
     HttpFxProvider,
     LocalStorage,
     OdooConnector,
-    PaymobGateway,
     S3Storage,
     StaticFxProvider,
     StripeGateway,
 )
-from app.adapters.search import FakeSearchProvider, build_search_provider
+from app.adapters.search import build_search_provider
 from app.adapters.telephony_ocr_stt import (
     FakeOcrProvider,
     FakeSttProvider,
@@ -137,47 +136,61 @@ def _build_telephony() -> Any:
 
 
 def _build_ocr() -> Any:
-    if settings.ocr_provider == "tesseract":
+    provider = (settings.ocr_provider or "").strip().lower()
+    if provider == "tesseract":
         return TesseractOcrProvider()
-    return _unconfigured("ocr", "OCR_PROVIDER", FakeOcrProvider())
+    if provider in FAKE_PROVIDERS:
+        return _explicit_fake_fixture("ocr", "OCR_PROVIDER", settings.allow_fake_ocr,
+                                      "ALLOW_FAKE_OCR", FakeOcrProvider())
+    raise ProviderNotConfigured(
+        f"ocr: unsupported OCR_PROVIDER={settings.ocr_provider}; set OCR_PROVIDER=tesseract or fake.",
+        problems=[f"ocr: unsupported OCR_PROVIDER={settings.ocr_provider}"],
+    )
 
 
 def _build_stt() -> Any:
-    if settings.stt_provider == "whisper":
+    provider = (settings.stt_provider or "").strip().lower()
+    if provider == "whisper":
         missing = _missing(("LLM_BASE_URL", settings.llm_base_url),
                            ("LLM_API_KEY", settings.llm_api_key))
-        if not missing:
-            return WhisperSttProvider(settings.llm_base_url, settings.llm_api_key)
-        return _refuse_or_fake("stt", "STT_PROVIDER=whisper", missing, FakeSttProvider())
-    return _unconfigured("stt", "STT_PROVIDER", FakeSttProvider())
+        if missing:
+            raise ProviderNotConfigured(
+                f"stt: STT_PROVIDER=whisper requires {', '.join(missing)}; set these values instead "
+                "of using a fixture transcript.",
+                problems=[f"stt: STT_PROVIDER=whisper missing {', '.join(missing)}"],
+            )
+        return WhisperSttProvider(settings.llm_base_url, settings.llm_api_key)
+    if provider in FAKE_PROVIDERS:
+        return _explicit_fake_fixture("stt", "STT_PROVIDER", settings.allow_fake_stt,
+                                      "ALLOW_FAKE_STT", FakeSttProvider())
+    raise ProviderNotConfigured(
+        f"stt: unsupported STT_PROVIDER={settings.stt_provider}; set STT_PROVIDER=whisper or fake.",
+        problems=[f"stt: unsupported STT_PROVIDER={settings.stt_provider}"],
+    )
+
+
+def _explicit_fake_fixture(adapter: str, selection: str, enabled: bool, opt_in: str,
+                           fake: Any) -> Any:
+    """Allow synthetic document/speech fixtures only through their own local/test opt-in."""
+    if settings.app_env.strip().lower() in {"staging", "prod", "production"}:
+        raise ProviderNotConfigured(
+            f"{adapter}: {selection}=fake is forbidden in staging and production; configure the "
+            f"real provider instead.",
+            problems=[f"{adapter}: fake fixture forbidden in APP_ENV={settings.app_env}"],
+        )
+    if not enabled:
+        raise ProviderNotConfigured(
+            f"{adapter}: fake fixtures are disabled. For local/test data only, set {opt_in}=true.",
+            problems=[f"{adapter}: {opt_in} is not enabled"],
+        )
+    log.warning("%s: using synthetic fixture output because %s=true", adapter, opt_in)
+    return fake
 
 
 def _build_search() -> Any:
-    provider = (settings.search_provider or "fake").lower()
-    if provider in FAKE_PROVIDERS:
-        if settings.strict_providers:
-            raise ProviderNotConfigured(
-                "search: SEARCH_PROVIDER is a fake; set SEARCH_PROVIDER=serpapi|brave and "
-                "SEARCH_API_KEY, or ALLOW_FAKE_PROVIDERS=true",
-                problems=["search: SEARCH_PROVIDER"],
-            )
-        return build_search_provider(provider, settings.search_api_key)
-    if provider not in {"serpapi", "brave"}:
-        # A misspelt provider name used to reach the synthetic supplier generator, which fills the
-        # discovery screen with invented companies that look like search results. A name this build
-        # cannot call is a configuration error in every environment, so it stops here.
-        raise ProviderNotConfigured(
-            f"search: SEARCH_PROVIDER={settings.search_provider} is not a provider this build can "
-            "call (expected fake, serpapi or brave).",
-            problems=[f"search: unsupported SEARCH_PROVIDER={settings.search_provider}"],
-        )
-    missing = _missing(("SEARCH_API_KEY", settings.search_api_key))
-    if missing:
-        # The hole this closes: SEARCH_PROVIDER=serpapi with no key fell through to the synthetic
-        # generator - in production too - so a buyer saw fabricated suppliers presented as discovery
-        # results. Now the deployment refuses to start in prod/staging, and dev gets a loud log line.
-        return _refuse_or_fake("search", f"SEARCH_PROVIDER={provider}", missing,
-                               FakeSearchProvider())
+    provider = (settings.search_provider or "").strip().lower()
+    # The search factory enforces its own fake-only dev/test opt-in, regardless of the broader
+    # ALLOW_FAKE_PROVIDERS escape hatch.
     return build_search_provider(provider, settings.search_api_key)
 
 
@@ -196,13 +209,22 @@ def _build_fx() -> Any:
 
 def _build_payment() -> Any:
     provider = (settings.payment_provider or "fake").lower()
-    if provider == "stripe" and settings.stripe_key:
+    if provider == "stripe":
+        if not (settings.stripe_key or "").strip():
+            raise ProviderNotConfigured(
+                "payment: PAYMENT_PROVIDER=stripe requires STRIPE_KEY; refusing to report a fake "
+                "payment as successful. Set STRIPE_KEY for Stripe or select PAYMENT_PROVIDER=fake "
+                "only for an intentional fake run.",
+                problems=["payment: PAYMENT_PROVIDER=stripe has no STRIPE_KEY"],
+            )
         return StripeGateway(settings.stripe_key)
     if provider == "paymob":
-        return PaymobGateway()
-    if provider == "stripe":
-        return _refuse_or_fake("payment", "PAYMENT_PROVIDER=stripe", ["STRIPE_KEY"],
-                               FakePaymentGateway())
+        raise ProviderNotConfigured(
+            "payment: PAYMOB credentials are not configured; PAYMENT_PROVIDER=paymob is an "
+            "unconfigured adapter in this build. It must not verify webhooks with an empty HMAC "
+            "secret; use a configured Stripe provider or an intentional fake run.",
+            problems=["payment: PAYMOB credentials are not configured"],
+        )
     return _unconfigured("payment", "PAYMENT_PROVIDER", FakePaymentGateway())
 
 

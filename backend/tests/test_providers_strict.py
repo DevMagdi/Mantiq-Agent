@@ -22,7 +22,6 @@ from app.core.providers import (
     fake_selections,
     problems,
     requirements,
-    warnings,
 )
 from app.services.llm import default_provider
 from app.services.llm.fake import FakeLLM
@@ -42,8 +41,11 @@ def clean_settings(monkeypatch):
             "twilio_sms_from": "", "telephony_sid": "", "telephony_token": "", "telephony_from": "",
             "llm_provider": "fake", "llm_api_key": "", "llm_base_url": "", "llm_model": "claude-sonnet-4-5",
             "email_provider": "fake", "smtp_host": "localhost", "smtp_from": "rfq@procureai.local",
-            "search_provider": "fake", "search_api_key": "", "payment_provider": "fake",
-            "stt_provider": "fake", "erp_provider": "file",
+            "ocr_provider": "fake", "allow_fake_ocr": False,
+            "stt_provider": "fake", "allow_fake_stt": False,
+            "search_provider": "fake", "search_api_key": "", "allow_fake_search": False,
+            "payment_provider": "fake", "stripe_key": "",
+            "erp_provider": "file",
         }.items():
             monkeypatch.setattr(settings, name, value, raising=True)
         registry.clear_overrides()
@@ -60,6 +62,80 @@ def test_dev_and_test_resolve_the_deterministic_fakes(clean_settings):
     assert isinstance(default_provider(), FakeLLM)
     assert problems() == []
     assert_ready()  # must not raise
+
+
+@pytest.mark.parametrize("app_env", ["dev", "test", "staging", "prod", "production"])
+def test_a_selected_stripe_provider_never_falls_back_to_paid_fake(clean_settings, app_env: str):
+    clean_settings.setattr(settings, "app_env", app_env)
+    clean_settings.setattr(settings, "allow_fake_providers", True)
+    clean_settings.setattr(settings, "payment_provider", "stripe")
+    clean_settings.setattr(settings, "stripe_key", "")
+
+    with pytest.raises(ProviderNotConfigured) as raised:
+        registry.resolve("payment")
+
+    assert "STRIPE_KEY" in str(raised.value)
+    assert "refusing to report a fake payment as successful" in str(raised.value)
+
+
+@pytest.mark.parametrize("search_provider", ["fake", "", "serp_api", "serpapi"])
+@pytest.mark.parametrize("allow_fake_providers", [False, True])
+def test_strict_startup_rejects_fake_empty_unknown_and_unconfigured_search(
+    clean_settings, search_provider: str, allow_fake_providers: bool,
+):
+    clean_settings.setattr(settings, "app_env", "prod")
+    clean_settings.setattr(settings, "allow_fake_providers", allow_fake_providers)
+    clean_settings.setattr(settings, "allow_fake_search", True)
+    clean_settings.setattr(settings, "search_provider", search_provider)
+    clean_settings.setattr(settings, "search_api_key", "")
+
+    with pytest.raises(ProviderNotConfigured) as raised:
+        assert_ready()
+
+    assert any(problem.startswith("search:") for problem in raised.value.problems)
+
+
+@pytest.mark.parametrize(
+    ("adapter", "provider_setting", "opt_in_setting", "opt_in_name"),
+    [
+        ("ocr", "ocr_provider", "allow_fake_ocr", "ALLOW_FAKE_OCR"),
+        ("stt", "stt_provider", "allow_fake_stt", "ALLOW_FAKE_STT"),
+    ],
+)
+def test_ocr_and_stt_fixtures_need_explicit_local_opt_ins(
+    clean_settings, adapter, provider_setting, opt_in_setting, opt_in_name,
+):
+    clean_settings.setattr(settings, provider_setting, "fake")
+    with pytest.raises(ProviderNotConfigured, match=opt_in_name):
+        registry.resolve(adapter)
+
+    clean_settings.setattr(settings, opt_in_setting, True)
+    registry.clear_overrides()
+    assert registry.resolve(adapter).name == "fake"
+
+    clean_settings.setattr(settings, "app_env", "production")
+    registry.clear_overrides()
+    with pytest.raises(ProviderNotConfigured, match="forbidden in staging and production"):
+        registry.resolve(adapter)
+
+
+def test_whisper_without_its_required_credentials_never_uses_a_fake_transcript(clean_settings):
+    clean_settings.setattr(settings, "stt_provider", "whisper")
+    clean_settings.setattr(settings, "allow_fake_stt", True)
+    clean_settings.setattr(settings, "llm_base_url", "")
+    clean_settings.setattr(settings, "llm_api_key", "")
+
+    with pytest.raises(ProviderNotConfigured, match="LLM_BASE_URL.*LLM_API_KEY"):
+        registry.resolve("stt")
+
+
+def test_paymob_is_refused_until_credentials_and_webhook_secret_are_configurable(clean_settings):
+    clean_settings.setattr(settings, "app_env", "prod")
+    clean_settings.setattr(settings, "allow_fake_providers", True)
+    clean_settings.setattr(settings, "payment_provider", "paymob")
+
+    with pytest.raises(ProviderNotConfigured, match="PAYMOB credentials are not configured"):
+        registry.resolve("payment")
 
 
 # ------------------------------------------------------------------ staging refuses
@@ -101,13 +177,14 @@ def test_startup_lists_every_missing_variable_in_one_message(clean_settings):
 def test_an_explicit_opt_out_allows_a_deliberately_fake_deployment(clean_settings):
     clean_settings.setattr(settings, "app_env", "staging")
     clean_settings.setattr(settings, "allow_fake_providers", True)
+    clean_settings.setattr(settings, "search_provider", "serpapi")
+    clean_settings.setattr(settings, "search_api_key", "search-key")
 
-    assert_ready()  # no raise: the operator asked for it
+    assert_ready()  # no raise: the operator asked for generic staging fakes
     assert isinstance(registry.resolve("whatsapp"), FakeWhatsAppProvider)
     assert "WHATSAPP_PROVIDER=fake" in fake_selections()
     assert "WHATSAPP_PROVIDER=fake" in critical_fake_selections()
     assert settings.strict_providers is False
-    assert any("SEARCH_PROVIDER" in entry for entry in warnings())
 
 
 # ------------------------------------------------------------------ real providers build
@@ -125,6 +202,10 @@ def test_a_configured_twilio_account_builds_the_real_clients(clean_settings):
     clean_settings.setattr(settings, "email_provider", "smtp")
     clean_settings.setattr(settings, "smtp_host", "smtp.example.com")
     clean_settings.setattr(settings, "smtp_from", "rfq@example.com")
+    clean_settings.setattr(settings, "search_provider", "serpapi")
+    clean_settings.setattr(settings, "search_api_key", "search-key")
+    clean_settings.setattr(settings, "search_provider", "serpapi")
+    clean_settings.setattr(settings, "search_api_key", "search-key")
     # …and so are the voice providers, because AI calls are enabled by default.
     clean_settings.setattr(settings, "telephony_provider", "twilio")
     clean_settings.setattr(settings, "telephony_from", "+14155238886")

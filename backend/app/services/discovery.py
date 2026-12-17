@@ -8,6 +8,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import AppError
 from app.db.models.entities import DiscoveryCandidate, DiscoveryJob, Supplier, Tenant
 from app.services import integrations as integration_adapters
 from app.services.suppliers import create_supplier, find_duplicates, screen_sanctions
@@ -19,10 +20,22 @@ async def run_discovery(session: AsyncSession, tenant: Tenant, *, query: str, co
                         category_code: str | None = None, max_results: int = 24,
                         requested_by: str | None = None) -> DiscoveryJob:
     provider = await integration_adapters.adapter_for(session, tenant, "search")
+    started_at = datetime.now(UTC)
+    try:
+        candidates = await provider.discover_suppliers(query, country=country, limit=max_results)
+    except Exception as exc:  # provider outages are failures, never successful empty searches
+        log.warning("discovery provider failed: %s (%s)", getattr(provider, "name", "unknown"),
+                    type(exc).__name__)
+        raise AppError(
+            "Supplier discovery could not complete with the configured search provider. Check "
+            "SEARCH_PROVIDER and SEARCH_API_KEY, then verify the provider is available and retry.",
+            code="supplier_discovery_unavailable", status_code=503,
+        ) from exc
+
     job = DiscoveryJob(
         tenant_id=tenant.id, query=query, category_code=category_code, country=country,
-        provider=getattr(provider, "name", "fake"), status="running", max_results=max_results,
-        started_at=datetime.now(UTC), requested_by=requested_by,
+        provider=getattr(provider, "name", "unknown"), status="running", max_results=max_results,
+        started_at=started_at, requested_by=requested_by,
     )
     session.add(job)
     await session.flush()
@@ -30,13 +43,6 @@ async def run_discovery(session: AsyncSession, tenant: Tenant, *, query: str, co
     existing = list((await session.execute(
         select(Supplier).where(Supplier.tenant_id == tenant.id)
     )).scalars().all())
-
-    try:
-        candidates = await provider.discover_suppliers(query, country=country, limit=max_results)
-    except Exception as exc:  # provider outage is non-fatal
-        log.warning("discovery provider failed: %s", exc)
-        candidates = []
-        job.error = str(exc)[:300]
 
     seen_domains: set[str] = set()
     for data in candidates:

@@ -1,9 +1,9 @@
 """Provider configuration policy — no fake adapter may survive into a real deployment.
 
-The adapters are chosen from environment variables (``WHATSAPP_PROVIDER``, ``LLM_PROVIDER``, …). When
-the chosen provider is not configured, dev and test fall back to a deterministic fake so the whole
-pipeline runs offline; **staging and production must not**, because a silent fake means a supplier
-never receives an RFQ and nobody notices until the money is missing.
+The adapters are chosen from environment variables (``WHATSAPP_PROVIDER``, ``LLM_PROVIDER``, …). Dev and
+test retain deterministic fakes for offline work; strict deployments reject unconfigured real
+providers, and several high-risk fixture paths (search, OCR/STT, and Stripe) have stricter rules that
+the broad ``ALLOW_FAKE_PROVIDERS`` override cannot bypass.
 
 Two entry points:
 
@@ -15,9 +15,12 @@ Two entry points:
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from app.core.config import Settings, settings
+
+log = logging.getLogger("procureai.providers")
 
 
 class ProviderNotConfigured(RuntimeError):
@@ -34,8 +37,12 @@ class Requirement:
     selected_by: str
     env: tuple[str, ...]
     note: str = ""
+    error: str = ""
+    enforce_with_fake_override: bool = False
 
     def missing(self, config: Settings) -> list[str]:
+        if self.error:
+            return [self.error]
         values = {name: getattr(config, name.lower(), "") for name in self.env}
         return [name for name, value in values.items() if not str(value or "").strip()]
 
@@ -87,9 +94,21 @@ def requirements(config: Settings | None = None) -> list[Requirement]:
             reqs.append(Requirement("email", "EMAIL_PROVIDER=smtp with SMTP_USER",
                                     ("SMTP_PASSWORD",)))
 
-    if (config.search_provider or "fake").lower() in {"serpapi", "brave"}:
-        reqs.append(Requirement("search", f"SEARCH_PROVIDER={config.search_provider}",
-                                ("SEARCH_API_KEY",)))
+    search = (config.search_provider or "").strip().lower()
+    strict_environment = config.app_env.strip().lower() in {"staging", "prod", "production"}
+    if search in {"serpapi", "brave"}:
+        reqs.append(Requirement("search", f"SEARCH_PROVIDER={search}", ("SEARCH_API_KEY",),
+                                enforce_with_fake_override=True))
+    elif strict_environment:
+        if search in FAKE_PROVIDERS:
+            detail = (f"search: SEARCH_PROVIDER={search or 'unset'} is not allowed in strict "
+                      "deployments. Set SEARCH_PROVIDER=serpapi or brave and configure "
+                      "SEARCH_API_KEY.")
+        else:
+            detail = (f"search: unsupported SEARCH_PROVIDER={search or 'unset'}. Set "
+                      "SEARCH_PROVIDER=serpapi or brave and configure SEARCH_API_KEY.")
+        reqs.append(Requirement("search", f"SEARCH_PROVIDER={search or 'unset'}", (),
+                                error=detail, enforce_with_fake_override=True))
 
     if (config.stt_provider or "fake").lower() == "whisper":
         reqs.append(Requirement("stt", "STT_PROVIDER=whisper", ("LLM_BASE_URL", "LLM_API_KEY")))
@@ -175,6 +194,14 @@ def warnings(config: Settings | None = None) -> list[str]:
             if entry not in critical]
 
 
+def _requirement_problem(requirement: Requirement, missing: list[str]) -> str:
+    if requirement.error:
+        return requirement.error
+    hint = f" ({requirement.note})" if requirement.note else ""
+    return (f"{requirement.adapter}: {requirement.selected_by} requires "
+            f"{', '.join(missing)}{hint}")
+
+
 def problems(config: Settings | None = None) -> list[str]:
     """Human-readable list of everything blocking a real deployment (empty when ready)."""
     config = config or settings
@@ -182,9 +209,7 @@ def problems(config: Settings | None = None) -> list[str]:
     for requirement in requirements(config):
         missing = requirement.missing(config)
         if missing:
-            hint = f" ({requirement.note})" if requirement.note else ""
-            found.append(f"{requirement.adapter}: {requirement.selected_by} requires "
-                         f"{', '.join(missing)}{hint}")
+            found.append(_requirement_problem(requirement, missing))
     storage = storage_problem(config)
     if storage:
         found.append(storage)
@@ -194,13 +219,30 @@ def problems(config: Settings | None = None) -> list[str]:
 def assert_ready(config: Settings | None = None) -> None:
     """Fail fast at startup when a real deployment is missing credentials.
 
-    Dev and test return immediately: the deterministic fakes are the point there. Staging with
-    ``ALLOW_FAKE_PROVIDERS=true`` logs loudly instead (explicit, visible, reversible) — that is the
-    only way to boot a staging box before the provider contracts are signed.
+    Dev and test return immediately: deterministic fakes remain available only through their
+    explicit provider settings. `ALLOW_FAKE_PROVIDERS=true` is a broad staging override and is logged;
+    it does not bypass the stricter supplier-search configuration gate.
     """
     config = config or settings
     found = problems(config)
     if not config.strict_providers:
+        strict_environment = config.app_env.strip().lower() in {"staging", "prod", "production"}
+        hard_search_errors = [
+            _requirement_problem(requirement, missing)
+            for requirement in requirements(config)
+            if requirement.adapter == "search" and requirement.enforce_with_fake_override
+            and (missing := requirement.missing(config))
+        ] if strict_environment else []
+        if hard_search_errors:
+            raise ProviderNotConfigured(
+                "Provider configuration is incomplete for APP_ENV="
+                f"{config.app_env}. Fix the search configuration below.\n  - "
+                + "\n  - ".join(hard_search_errors),
+                problems=hard_search_errors,
+            )
+        if config.allow_fake_providers and strict_environment:
+            log.warning("ALLOW_FAKE_PROVIDERS=true bypasses strict provider checks for APP_ENV=%s",
+                        config.app_env)
         return
     fakes = critical_fake_selections(config)
     if fakes:

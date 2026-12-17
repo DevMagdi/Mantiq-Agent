@@ -1,5 +1,7 @@
 # Phase 5 — real integrations, no fakes in the production path
 
+> Historical phase record: this describes the state at Phase 5. Current provider behavior is documented in `ENVIRONMENT.md`.
+
 Branch: `arena/99846bf6-mantiq-agent` (Arena binds this session to that branch; `main` is never
 committed to directly). Base: `1f06786` (merge of PR #8).
 

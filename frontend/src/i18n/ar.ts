@@ -328,6 +328,7 @@ const ar = {
     country: "الدولة",
     categories: "الفئات",
     sandbox: "بيانات تجريبية",
+    fakeData: "بيانات وهمية · موردون اصطناعيون",
     certifications: "الشهادات",
     flags: "الملاحظات",
     sanctionsFlagged: "مطابقة عقوبات",

@@ -331,6 +331,7 @@ const en: typeof ar = {
     country: "Country",
     categories: "Categories",
     sandbox: "Sandbox data",
+    fakeData: "FAKE DATA · synthetic suppliers",
     certifications: "Certifications",
     flags: "Flags",
     sanctionsFlagged: "Sanctions match",

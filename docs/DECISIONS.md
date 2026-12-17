@@ -944,3 +944,7 @@ mode rather than a preference.
     "a server accepted this" and "nothing was attempted" is not.
 
 ## Frontend theme
+
+162. **Supplier discovery fails closed when provider configuration or service availability is missing.** A selected live search provider must have its credential, outages remain errors rather than empty success, and synthetic suppliers require a distinct local-only opt-in. Search failures are surfaced to the UI with an actionable message.
+163. **A selected real payment provider never degrades into a successful fake transaction.** Stripe without its secret is rejected, including when the broad fake-provider override is set; a fake gateway must be selected explicitly.
+164. **Provider safety extends to OCR, speech, and incomplete payment gateways.** Synthetic OCR and speech fixtures use separate local-only opt-ins and are refused in strict environments; Whisper without required credentials refuses. Paymob is rejected until its adapter has real credential settings and a live provider path.

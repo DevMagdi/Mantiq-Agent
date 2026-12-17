@@ -27,7 +27,7 @@ path is refused at boot with the exact variable names, and never falls back sile
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `ALLOW_FAKE_PROVIDERS` | `false` | Deliberately run a staging box on the deterministic fakes. Logs a warning per provider. |
+| `ALLOW_FAKE_PROVIDERS` | `false` | Broad staging demo override for the generic provider gate. In staging/production it emits one startup warning when enabled; it does not bypass the stricter search, OCR/STT fixture, Stripe-key or Paymob refusal rules. |
 | `WS_FANOUT_ENABLED` | `true` | Live events are published to Redis and fanned out to every replica's WebSocket clients. Turning it off is a single-replica-only mode; with it on, an unreachable Redis stops the API from starting rather than silently dropping live updates. |
 
 Critical providers (a fake is fatal in `staging`/`production`): `EMAIL_PROVIDER`, `LLM_PROVIDER`
@@ -35,8 +35,10 @@ Critical providers (a fake is fatal in `staging`/`production`): `EMAIL_PROVIDER`
 `WHATSAPP_PROVIDER` when `WHATSAPP_ENABLED=true`, `TELEPHONY_PROVIDER` and `STT_PROVIDER` when
 `VOICE_AI_ENABLED=true`. **Object storage is also critical**: with `AWS_STORAGE_BUCKET` empty a
 strict deployment refuses to boot, because documents would land on an ephemeral local disk.
-Everything else (SMS, search, OCR, ERP, payment) is an opt-in capability and only produces a
-startup warning.
+Supplier search has a separate strict boot rule: in staging/production `SEARCH_PROVIDER` must be a
+known real provider with `SEARCH_API_KEY`; `fake`, empty and unknown values refuse even when the
+broad provider override is set. OCR/STT fixtures also have separate local/test opt-ins and cannot
+produce canned document text or transcripts in staging/production.
 
 ### 2.1 Runtime integrations (no `.env` edit)
 
@@ -124,16 +126,16 @@ or `response_format=json_object` (OpenAI) and validate the answer against the ta
 
 | Variable | Values | Notes |
 | --- | --- | --- |
-| `SEARCH_PROVIDER` + `SEARCH_API_KEY` | `fake` \| `serpapi` \| `brave` | Supplier discovery. A named real provider with no key is a hard startup error in staging/production and a logged fallback to the fake in dev - it never silently fills the screen with generated suppliers. |
+| `SEARCH_PROVIDER` + `SEARCH_API_KEY` + `ALLOW_FAKE_SEARCH` | `fake` \| `serpapi` \| `brave` | A selected real provider without `SEARCH_API_KEY` refuses in every environment and tells the operator what to set. Strict staging/production boot also refuses `fake`, empty and unsupported provider values, including when `ALLOW_FAKE_PROVIDERS=true`. Synthetic supplier fixtures require `SEARCH_PROVIDER=fake` and `ALLOW_FAKE_SEARCH=true`, are for dev/test only. Provider failures are returned as visible errors, never successful empty results. Helm defaults `SEARCH_PROVIDER=serpapi`, so put `SEARCH_API_KEY` in the secret named by `existingSecret` before installing the chart. |
 | `SANCTIONS_LIST_FILE` | empty (dev) \| path to a JSON file | Sanctions screening list: `[{"name": ..., "program": "OFAC", "country": "RU"}, ...]`. Empty means **not configured**, and the platform says so on the supplier screen and in the policy engine rather than reporting every supplier as clear. `deploy/sanctions-sample.json` is a three-entry sample for demos, not a screening list. |
 | `WHATSAPP_APP_SECRET` | Meta app secret | `cloud_api` webhook payload signature. |
 | `WHATSAPP_QUOTE_FLOW_ID` | Flow id | Structured quote form; without it an approved template is used. |
 | `AWS_STORAGE_BUCKET` (+ `AWS_ENDPOINT`, `AWS_ACCESS_KEY`, `AWS_SECRET_KEY`) | empty (dev) \| bucket name | **Critical in staging/production**: empty bucket = local disk = boot failure. S3, Cloudflare R2, GCS (S3-interop) and any S3 gateway - the compose stack runs VersityGW - are supported; `AWS_ENDPOINT` selects a non-AWS gateway (path-style addressing is used). The application never creates the bucket, so the deployment must: the compose stack does it in `minio-init`, and a Kubernetes install needs an equivalent init step. |
-| `OCR_PROVIDER` | `fake` \| `tesseract` | Scanned quotations (the container image ships `tesseract-ocr` with `ara`). |
+| `OCR_PROVIDER` + `ALLOW_FAKE_OCR` | `fake` \| `tesseract` | Scanned quotations. `tesseract` uses the container image's `tesseract-ocr` with Arabic data. The fake OCR provider returns a fixed purchase request, so it requires the explicit local/test opt-in and is refused in staging/production. |
 | `BUDGET_ENFORCEMENT_ENABLED` | no (false) | Commitment control. While false, budget movements are recorded but never refused. While true, a requisition or award that would take a budget past its cap is refused (or routed to an audited override). Turning it on does not retroactively block documents already in flight. |
-| `STT_PROVIDER` | `fake` \| `whisper` | Reuses `LLM_BASE_URL` / `LLM_API_KEY`, i.e. any Whisper-compatible endpoint. |
+| `STT_PROVIDER` + `ALLOW_FAKE_STT` | `fake` \| `whisper` | Reuses `LLM_BASE_URL` / `LLM_API_KEY`. A selected Whisper provider without either value refuses; fake transcripts require the explicit local/test opt-in and are refused in staging/production. |
 | `ERP_PROVIDER` | `file` \| `odoo` | Accounting export. |
-| `PAYMENT_PROVIDER` + `STRIPE_KEY` | `fake` \| `stripe` \| `paymob` | Recording an intent only: **execution is deliberately outside the platform**. |
+| `PAYMENT_PROVIDER` + `STRIPE_KEY` | `fake` \| `stripe` | Recording an intent only: **execution is deliberately outside the platform**. A selected Stripe provider without `STRIPE_KEY` refuses in every environment. `paymob` is an unconfigured V1.5 adapter and refuses until credential settings and the live provider path exist. |
 | `EMBEDDING_PROVIDER` | `off` \| `openai_compatible` | Supplier similarity. Off keeps lexical / trigram search. `openai_compatible` calls `POST /embeddings` on `EMBEDDING_BASE_URL` (default `LLM_BASE_URL`, else `https://api.openai.com/v1`) with `EMBEDDING_MODEL` (default `text-embedding-3-small`) and `EMBEDDING_API_KEY` (falls back to `LLM_API_KEY`). `EMBEDDING_DIMENSIONS` (default `1536`) must match the model: a vector of any other width is refused at the provider boundary with an `ERROR` line and the supplier is created with no embedding at all, so semantic search answers from the lexical index until the provider matches - check that line after any embedding provider or model change. A failed call never invents a vector: search stays lexical. |
 | `SSO_ENABLED` | `false` | OpenID Connect sign-in. Also needs `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`. Optional `OIDC_REDIRECT_URI` (default `{PUBLIC_APP_URL}/api/v1/auth/sso/callback`). A tenant opts out with `settings.sso.enabled = false`. SSO never creates a user. |
 

@@ -374,15 +374,19 @@ def build_from(kind: str, provider_key: str, config: dict, secrets: dict) -> Any
     if not kind_spec or not kind_spec.tenant_managed:
         raise ProviderNotConfigured(f"{kind}: not tenant-configurable", problems=[f"{kind}: read-only"])
     merged = {**config, **secrets}
+
+    def value(key: str, default: str = "") -> str:
+        return str(merged.get(key) or default).strip()
+
+    if kind == "search":
+        return build_search_provider(provider_key, value("api_key"), value("base_url"))
+
     missing = missing_fields(kind_spec, provider_key, config, secrets)
     if missing:
         raise ProviderNotConfigured(
             f"{kind}: {provider_key} is missing {', '.join(missing)}",
             problems=[f"{kind}: missing {', '.join(missing)}"],
         )
-
-    def value(key: str, default: str = "") -> str:
-        return str(merged.get(key) or default).strip()
 
     if kind == "llm":
         from app.services.llm.providers import AnthropicProvider, OpenAICompatibleProvider
@@ -406,22 +410,6 @@ def build_from(kind: str, provider_key: str, config: dict, secrets: dict) -> Any
     if kind == "telephony":
         return TwilioTelephonyProvider(value("account_sid"), value("auth_token"),
                                        value("from_number"), base_url=value("base_url"))
-    if kind == "search":
-        # An integration row with no key is a half-finished setup, not a licence to invent suppliers:
-        # build_search_provider() answers a missing key with the synthetic generator, so the key is
-        # checked here first and the tenant is told what is missing.
-        if not value("api_key"):
-            raise ProviderNotConfigured(
-                f"search: the {provider_key} integration has no API key, so supplier discovery "
-                "cannot run. Add the key on the integrations screen.",
-                problems=[f"search: {provider_key} integration is missing its API key"],
-            )
-        if provider_key == "brave":
-            from app.adapters.search import BraveSearchProvider
-
-            return BraveSearchProvider(value("api_key"), base_url=value("base_url") or
-                                       "https://api.search.brave.com")
-        return build_search_provider("serpapi", value("api_key"), value("base_url"))
     raise ProviderNotConfigured(f"{kind}: unsupported provider {provider_key}",
                                 problems=[f"{kind}: {provider_key}"])
 
@@ -462,6 +450,20 @@ async def adapter_for(session: AsyncSession, tenant: Tenant, kind: str) -> Any:
         return registry.resolve(kind)
     ready = await configured(session, tenant, kind)
     if ready is None:
+        if kind == "search":
+            row = await _row(session, tenant.id, kind)
+            if row is not None and row.enabled:
+                provider_key = _provider_of(row, kind_spec)
+                secrets = await _secrets(session, tenant, row)
+                missing = missing_fields(kind_spec, provider_key, dict(row.config or {}), secrets)
+                if missing:
+                    names = ["SEARCH_API_KEY" if name == "api_key" else name for name in missing]
+                    raise ProviderNotConfigured(
+                        f"search: enabled tenant {provider_key} integration is missing "
+                        f"{', '.join(names)}. Add the API key in Settings → Integrations, or disable "
+                        "that integration to use the platform search configuration.",
+                        problems=[f"search: tenant integration missing {', '.join(names)}"],
+                    )
         return registry.resolve(kind)
     provider_key, config, secrets = ready
     return build_from(kind, provider_key, config, secrets)

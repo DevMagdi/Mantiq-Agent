@@ -20,6 +20,7 @@ from sqlalchemy import select
 from tenant_db import bound_session
 
 from app.adapters.base import registry
+from app.core.providers import ProviderNotConfigured
 from app.db.models.entities import AuditLog, IntegrationConfig, Tenant
 from app.services import integrations as integration_service
 from app.services.crypto import encrypt_text
@@ -318,11 +319,12 @@ async def test_saving_an_incomplete_configuration_is_error_not_live(client, admi
     assert saved.json()["status"] == "error"
     assert "api_key" in saved.json()["missing"]
 
-    # An incomplete integration must not be used by the runtime — the platform adapter stays in place.
+    # An enabled but incomplete tenant search provider is a refusal, not a fall-through to any
+    # platform fixture or an empty search.
     async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
-        adapter = await integration_service.adapter_for(session, tenant, "search")
-    assert adapter.name == registry.resolve("search").name
+        with pytest.raises(ProviderNotConfigured, match="SEARCH_API_KEY"):
+            await integration_service.adapter_for(session, tenant, "search")
 
 
 # ------------------------------------------------------------------ probes against real sockets

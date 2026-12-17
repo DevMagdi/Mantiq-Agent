@@ -9,6 +9,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 
+from app.core.providers import ProviderNotConfigured
+
 log = logging.getLogger("procureai.errors")
 
 
@@ -95,6 +97,10 @@ def install_error_handlers(app: FastAPI) -> None:
         ]
         return _problem(request, 422, "validation_failed", "Request payload failed validation.",
                         {"errors": errors})
+
+    @app.exception_handler(ProviderNotConfigured)
+    async def _provider_not_configured(request: Request, exc: ProviderNotConfigured):  # noqa: ANN202
+        return _problem(request, 503, "provider_not_configured", str(exc), {"problems": exc.problems})
 
     @app.exception_handler(IntegrityError)
     async def _integrity(request: Request, exc: IntegrityError):  # noqa: ANN202

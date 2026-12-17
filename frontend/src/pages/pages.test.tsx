@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
-import "../i18n";
+import i18n from "../i18n";
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {
@@ -99,8 +99,64 @@ describe("approval inbox", () => {
 
 describe("supplier workspace", () => {
   beforeEach(() => {
-    // Braces matter: returning the mock makes Vitest treat it as a cleanup hook.
     apiMock.get.mockReset();
+    apiMock.post.mockReset();
+  });
+
+  it("shows a failed discovery as an error and clears results from an earlier search", async () => {
+    apiMock.get.mockResolvedValue({ items: [] });
+    apiMock.post
+      .mockResolvedValueOnce({
+        job_id: "job-1",
+        status: "completed",
+        provider: "fake",
+        found: 1,
+        candidates: [{
+          id: "candidate-1",
+          name: "Old search result",
+          country: "EG",
+          city: "Cairo",
+          confidence: 0.8,
+          source_url: "",
+          dedup_status: "novel",
+          status: "rejected",
+        }],
+      })
+      .mockRejectedValueOnce(new Error("SEARCH_API_KEY is required"));
+
+    renderPage(<SuppliersPage />);
+    const queryInput = screen.getByLabelText("وصف الفئة المطلوبة");
+    fireEvent.change(queryInput, { target: { value: "rebar distributors" } });
+    fireEvent.click(screen.getByRole("button", { name: "تشغيل الاكتشاف" }));
+    expect(await screen.findByText("Old search result")).toBeTruthy();
+    expect(screen.getByText("بيانات وهمية · موردون اصطناعيون")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "تشغيل الاكتشاف" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("SEARCH_API_KEY is required");
+    expect(screen.queryByText("Old search result")).toBeNull();
+    expect(screen.queryByText("Sandbox data")).toBeNull();
+  });
+
+  it("labels fixture results as fake in English", async () => {
+    await i18n.changeLanguage("en");
+    try {
+      apiMock.get.mockResolvedValue({ items: [] });
+      apiMock.post.mockResolvedValueOnce({
+        job_id: "job-en",
+        status: "completed",
+        provider: "fake",
+        found: 0,
+        candidates: [],
+      });
+      renderPage(<SuppliersPage />);
+      fireEvent.change(screen.getByLabelText("Describe the category you need"), {
+        target: { value: "rebar suppliers" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Run discovery" }));
+      expect(await screen.findByText("FAKE DATA · synthetic suppliers")).toBeTruthy();
+    } finally {
+      await i18n.changeLanguage("ar");
+    }
   });
 
   it("lists suppliers with score and certification columns", async () => {

@@ -103,7 +103,10 @@ class SerpApiSearchProvider:
                   "gl": country.lower(), "hl": "ar" if country == "EG" else "en"}
         async with httpx.AsyncClient(timeout=25) as client:
             resp = await client.get(f"{self.base_url}/search.json", params=params)
+        resp.raise_for_status()
         data = resp.json()
+        if data.get("error"):
+            raise RuntimeError("SerpAPI returned an error response")
         return [
             SearchHit(title=item.get("title", ""), url=item.get("link", ""),
                       snippet=item.get("snippet", ""), source="serpapi")
@@ -146,6 +149,7 @@ class BraveSearchProvider:
         async with httpx.AsyncClient(timeout=25) as client:
             resp = await client.get(f"{self.base_url}/res/v1/web/search",
                                     headers=headers, params=params)
+        resp.raise_for_status()
         data = resp.json()
         return [
             SearchHit(title=item.get("title", ""), url=item.get("url", ""),
@@ -233,25 +237,43 @@ class PageFetcher:
 
 
 def build_search_provider(kind: str, api_key: str, base_url: str = "") -> Any:
-    """The provider the selection names, or the fake when the selection is a fake.
+    """Build the selected search provider without inventing a fallback result set.
 
-    A *named* real provider with no key is refused here, at the one place adapters are built, rather
-    than falling through to :class:`FakeSearchProvider`. That fallback is how a deployment with
-    `SEARCH_PROVIDER=serpapi` and an empty `SEARCH_API_KEY` filled its discovery screen with invented
-    `.example` companies: the caller cannot tell the fake from a real answer, and neither could the
-    buyer reading it. The unknown-name case still resolves to the fake, because a caller with no
-    selection at all is a dev/test caller and that is the documented offline path.
+    Synthetic suppliers are available only when ``ALLOW_FAKE_SEARCH=true`` in dev/test. A named
+    real provider always refuses without ``SEARCH_API_KEY`` in every environment, and unknown
+    provider names are configuration errors rather than aliases for the fake.
     """
-    if kind in {"serpapi", "brave"} and not (api_key or "").strip():
-        from app.core.providers import ProviderNotConfigured
+    from app.core.config import settings
+    from app.core.providers import ProviderNotConfigured
 
+    selected = (kind or "").strip().lower()
+    if selected == "fake":
+        if settings.app_env.strip().lower() in {"staging", "prod", "production"}:
+            raise ProviderNotConfigured(
+                "search: fake supplier fixtures are disabled in staging and production; configure "
+                "SEARCH_PROVIDER=serpapi or brave and set SEARCH_API_KEY.",
+                problems=["search: fake fixtures are forbidden in this environment"],
+            )
+        if not settings.allow_fake_search:
+            raise ProviderNotConfigured(
+                "search: fake supplier fixtures are disabled. For local/test data only, set "
+                "SEARCH_PROVIDER=fake and ALLOW_FAKE_SEARCH=true.",
+                problems=["search: ALLOW_FAKE_SEARCH is not enabled"],
+            )
+        return FakeSearchProvider()
+    if selected not in {"serpapi", "brave"}:
         raise ProviderNotConfigured(
-            f"search: SEARCH_PROVIDER={kind} requires SEARCH_API_KEY; refusing to fall back to the "
-            "synthetic supplier generator.",
-            problems=[f"search: SEARCH_PROVIDER={kind} has no SEARCH_API_KEY"],
+            f"search: unsupported SEARCH_PROVIDER={kind!s}; set SEARCH_PROVIDER=serpapi or brave "
+            "and configure SEARCH_API_KEY, or explicitly enable local fake data.",
+            problems=[f"search: unsupported SEARCH_PROVIDER={kind!s}"],
         )
-    if kind == "serpapi":
+    if not (api_key or "").strip():
+        raise ProviderNotConfigured(
+            f"search: SEARCH_PROVIDER={selected} requires SEARCH_API_KEY; set SEARCH_API_KEY to "
+            "your provider key. To use synthetic data locally only, set SEARCH_PROVIDER=fake and "
+            "ALLOW_FAKE_SEARCH=true.",
+            problems=[f"search: SEARCH_PROVIDER={selected} has no SEARCH_API_KEY"],
+        )
+    if selected == "serpapi":
         return SerpApiSearchProvider(api_key, base_url=base_url or SERPAPI_BASE)
-    if kind == "brave":
-        return BraveSearchProvider(api_key, base_url=base_url or BRAVE_BASE)
-    return FakeSearchProvider()
+    return BraveSearchProvider(api_key, base_url=base_url or BRAVE_BASE)

@@ -94,6 +94,11 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 90.0
     search_provider: str = "fake"  # fake | serpapi | brave
     search_api_key: str = ""
+    # Synthetic supplier candidates must be deliberately enabled for local/test work. This is
+    # independent of ALLOW_FAKE_PROVIDERS and is never honored in staging or production.
+    allow_fake_search: bool = False
+    allow_fake_ocr: bool = False
+    allow_fake_stt: bool = False
     # Sanctions screening needs a list to screen against. Empty means none is loaded, and the
     # platform says so ("not configured") instead of reporting every supplier as clear.
     # A JSON file: [{"name": ..., "program": "OFAC", "country": "RU"}, ...].
@@ -213,9 +218,9 @@ class Settings(BaseSettings):
     def strict_providers(self) -> bool:
         """True when a missing credential must stop the process instead of degrading to a fake.
 
-        Dev and test keep the deterministic fakes; staging and production do not. The escape hatch
-        (`ALLOW_FAKE_PROVIDERS=true`) is explicit and logged at startup so a deployment can never
-        arrive here by accident.
+        Dev and test keep deterministic fakes selected by their feature-specific settings. The broad
+        `ALLOW_FAKE_PROVIDERS=true` override disables the generic strict check; `assert_ready()` logs
+        that override and still enforces the stricter search configuration gate.
         """
         if self.allow_fake_providers:
             return False

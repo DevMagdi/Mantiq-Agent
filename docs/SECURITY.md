@@ -105,8 +105,7 @@ strict CSP. CORS is an explicit allow-list (`CORS_ORIGINS`), never `*` with cred
   in the environment, then remove the old one. (There is deliberately no ad-hoc `rotate-keys` CLI
   yet — it is a documented extension point.)
 * `.env` is git-ignored; `deploy/.env.example` documents every variable with no real values.
-* Adapters are only constructed when their credentials are present; otherwise the deterministic
-  fake is used, so a missing secret degrades functionality instead of leaking or crashing.
+* Search, OCR and speech fixtures are separate opt-ins for local/test work (`ALLOW_FAKE_SEARCH`, `ALLOW_FAKE_OCR`, `ALLOW_FAKE_STT`). They are refused in staging/production even when the broad provider override is on. A selected Whisper provider without credentials and a selected Stripe provider without `STRIPE_KEY` refuse rather than returning canned text or successful fake payments. Paymob is an unconfigured stub and is not built by the runtime.
 
 ## 7. Logging & monitoring
 
