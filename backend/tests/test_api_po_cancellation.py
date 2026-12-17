@@ -22,6 +22,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import func, select
+from tenant_db import bound_session
 
 from app.core.config import settings
 from app.db.models.entities import (
@@ -36,7 +37,6 @@ from app.db.models.entities import (
     PurchaseOrder,
     Tenant,
 )
-from app.db.session import SessionLocal
 from app.services import budget as budget_service
 
 
@@ -76,14 +76,14 @@ async def _order(client, requester, buyer, *, unit_price: str = "1000",
     the order that was actually created rather than from the fixture text, because the extracted
     requisition decides them.
     """
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant)
         await session.commit()
         budget_id, category = budget.id, budget.category_code
 
     pr_id = await _requisition(client, requester, total=unit_price)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         from app.db.models.entities import PurchaseRequisition
 
         pr = (await session.execute(
@@ -112,7 +112,7 @@ async def _order(client, requester, buyer, *, unit_price: str = "1000",
 
     from app.services import po as po_service
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq_row = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
         offer_row = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
@@ -136,13 +136,13 @@ async def _order(client, requester, buyer, *, unit_price: str = "1000",
 
 
 async def _state(budget_id: str) -> dict:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         budget = (await session.execute(select(Budget).where(Budget.id == budget_id))).scalar_one()
         return await budget_service.budget_state(session, budget.tenant_id, budget_id)
 
 
 async def _releases(po_id: str) -> list[BudgetLedgerEntry]:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return list((await session.execute(
             select(BudgetLedgerEntry).where(BudgetLedgerEntry.ref_type == "purchase_order",
                                             BudgetLedgerEntry.ref_id == po_id,
@@ -207,7 +207,7 @@ async def test_the_cancellation_is_on_the_audit_trail_with_who_when_and_why(clie
     order = await _order(client, requester, buyer)
     assert (await _cancel(client, order["po_id"], manager,
                           reason="the wrong supplier was awarded")).status_code == 200
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         rows = list((await session.execute(
             select(AuditLog).where(AuditLog.entity_id == order["po_id"],
                                    AuditLog.action == "po.cancelled"))).scalars().all())
@@ -225,7 +225,7 @@ async def test_a_cancellation_needs_a_reason(client, requester, buyer, manager):
     empty = await client.post(f"/api/v1/purchase-orders/{order['po_id']}/cancel",
                               headers=manager["headers"], json={"reason": "   "})
     assert empty.status_code == 422, empty.text
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == order["po_id"]))).scalar_one()
     assert po.status == "issued", "a refused cancellation must not half-apply"
@@ -269,7 +269,7 @@ async def test_cancellation_twice_at_once_lands_once(client, requester, buyer, m
     assert all(code < 500 for code in statuses), statuses
     assert sum(1 for code in statuses if code == 200) == 1, statuses
     assert len(await _releases(order["po_id"])) == 1
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         trail = (await session.execute(
             select(func.count()).select_from(AuditLog)
             .where(AuditLog.entity_id == order["po_id"], AuditLog.action == "po.cancelled")
@@ -300,7 +300,7 @@ async def test_a_buyer_cannot_cancel_an_order(client, requester, buyer):
     response = await _cancel(client, order["po_id"], buyer)
     assert response.status_code == 403, response.text
     assert "po:cancel" in response.text or "Missing permission" in response.text, response.text
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == order["po_id"]))).scalar_one()
     assert po.status == "issued"
@@ -314,7 +314,7 @@ async def test_a_manager_below_the_amount_that_was_approved_cannot_cancel(client
     refused = await _cancel(client, order["po_id"], manager)
     assert refused.status_code == 403, refused.text
     assert "finance_approver" in refused.text or "limit" in refused.text.lower(), refused.text
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == order["po_id"]))).scalar_one()
     assert po.status == "issued", "a refused cancellation must not half-apply"
@@ -328,7 +328,7 @@ async def test_the_refused_attempt_is_recorded_against_the_order(client, request
     """An attempt to cancel without the award's authority is what an auditor looks for."""
     order = await _order(client, requester, buyer, approver_role="finance_approver")
     assert (await _cancel(client, order["po_id"], manager)).status_code == 403
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         rows = list((await session.execute(
             select(AuditLog).where(AuditLog.entity_id == order["po_id"],
                                    AuditLog.action == "po.cancel_refused"))).scalars().all())
@@ -339,7 +339,7 @@ async def test_the_refused_attempt_is_recorded_against_the_order(client, request
 async def test_a_cancellation_with_no_award_on_record_still_needs_the_limit(client, buyer, manager,
                                                                           admin):
     """A seeded or imported order has no approving step: the award's limit is still the bar."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         # An RFQ with no approved step at all: the premise of this test is an order that has no
         # award on record, so it must not borrow the demo RFQ's approvals.
@@ -479,7 +479,7 @@ async def test_a_credit_note_recorded_later_closes_its_obligation(client, reques
     from app.db.models.entities import SupplierInvoice as InvoiceRow
     from app.services import invoicing
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         row = (await session.execute(
             select(InvoiceRow).where(InvoiceRow.id == invoice["invoice_id"]))).scalar_one()
@@ -500,20 +500,20 @@ async def test_a_credit_note_recorded_later_closes_its_obligation(client, reques
 async def test_a_cancelled_order_is_not_spend_on_the_dashboard(client, requester, buyer, manager):
     from app.services import analytics
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         before = await analytics.spend_breakdown(session, tenant)
         kpis_before = await analytics.kpis(session, tenant)
 
     order = await _order(client, requester, buyer)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         during = await analytics.spend_breakdown(session, tenant)
     assert Decimal(during["total"]) == Decimal(before["total"]) + order["amount"], during
 
     assert (await _cancel(client, order["po_id"], manager)).status_code == 200
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         after = await analytics.spend_breakdown(session, tenant)
         kpis_after = await analytics.kpis(session, tenant)
@@ -528,7 +528,7 @@ async def test_a_cancelled_order_holds_nothing_on_its_budget(client, requester, 
     """The budget question the task named: the money is back, not merely marked cancelled."""
     order = await _order(client, requester, buyer)
     assert (await _cancel(client, order["po_id"], manager)).status_code == 200
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         budget = (await session.execute(
             select(Budget).where(Budget.id == order["budget_id"]))).scalar_one()
         state = await budget_service.budget_state(session, budget.tenant_id, budget.id)
@@ -580,7 +580,7 @@ async def test_an_invoice_approved_before_the_cancellation_can_no_longer_be_paid
 
     assert (await _cancel(client, order["po_id"], manager)).status_code == 200
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         from app.db.models.entities import SupplierInvoice as InvoiceRow
 
         row = (await session.execute(
@@ -608,14 +608,14 @@ async def test_a_cancelled_order_cannot_be_pushed_to_the_erp(client, requester, 
 async def test_the_erp_reversal_is_raised_when_the_order_had_already_been_exported(
         client, requester, buyer, manager):
     order = await _order(client, requester, buyer)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == order["po_id"]))).scalar_one()
         po.erp_status = "exported"
         await session.commit()
 
     assert (await _cancel(client, order["po_id"], manager)).status_code == 200
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         rows = list((await session.execute(
             select(AuditLog).where(AuditLog.entity_id == order["po_id"],
                                    AuditLog.action == "po.cancel_erp_reversal_required"))).scalars().all())
@@ -670,7 +670,7 @@ async def test_the_obligations_carry_what_the_ledger_will_actually_hand_back(cli
 async def test_an_order_outside_any_budget_says_so_instead_of_promising_money(client, buyer,
                                                                              manager, requester):
     """An uncoded order releases nothing, and the preview has to say that rather than the amount."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = (await session.execute(
             select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at))).scalars().first()
@@ -701,7 +701,7 @@ async def test_the_cancelling_authority_comes_from_the_chain_that_produced_the_o
     """
     order = await _order(client, requester, buyer)
     issued = datetime.now(UTC) - timedelta(days=1)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == order["po_id"]))).scalar_one()
@@ -758,7 +758,7 @@ async def test_an_order_that_does_not_record_its_award_approval_is_refused_not_g
     nothing is released, rather than resolved by a guess.
     """
     order = await _order(client, requester, buyer)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == order["po_id"]))).scalar_one()
         po.award_approval_id = None
@@ -778,7 +778,7 @@ async def test_cancelling_an_order_revokes_the_budget_override_it_carried(
     is back and something still says it may be spent.
     """
     order = await _order(client, requester, buyer)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = (await session.execute(
             select(Budget).where(Budget.id == order["budget_id"]))).scalar_one()
@@ -792,7 +792,7 @@ async def test_cancelling_an_order_revokes_the_budget_override_it_carried(
     allowed = await _cancel(client, order["po_id"], manager)
     assert allowed.status_code == 200, allowed.text
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         row = (await session.execute(
             select(BudgetOverride).where(BudgetOverride.id == override_id))).scalar_one()
@@ -816,7 +816,7 @@ async def test_the_repair_command_links_what_it_can_and_names_what_it_cannot(
 
     resolvable = await _order(client, requester, buyer)
     ambiguous = await _order(client, requester, buyer)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == resolvable["po_id"]))).scalar_one()
@@ -844,7 +844,7 @@ async def test_the_repair_command_links_what_it_can_and_names_what_it_cannot(
         assert {row["order_id"] for row in dry["linked"]} >= {resolvable["po_id"]}, dry["linked"]
         assert any(row["order_id"] == ambiguous["po_id"] for row in dry["ambiguous"]), dry["ambiguous"]
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         report = await award_link.link_unlinked_orders(session, tenant=tenant)
         await session.commit()
@@ -853,7 +853,7 @@ async def test_the_repair_command_links_what_it_can_and_names_what_it_cannot(
         assert leftover, report["ambiguous"]
         assert leftover[0]["candidate_approval_ids"], leftover[0]
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == resolvable["po_id"]))).scalar_one()
         assert po.award_approval_id, "the resolvable order was not linked"
