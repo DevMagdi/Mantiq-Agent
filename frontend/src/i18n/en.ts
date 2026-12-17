@@ -622,7 +622,7 @@ const en: typeof ar = {
       acceptedQty: "Accepted",
       rejectedQty: "Rejected",
       submit: "Record receipt",
-      invalidQuantities: "Received cannot exceed the outstanding quantity, and accepted plus rejected must equal received.",
+      invalidQuantities: "Accepted plus rejected cannot be more than received, and accepted cannot be more than the order still owes.",
     },
     closeTitle: "Close purchase order",
     closeHint: "Only a delivery the requester confirmed can be closed.",

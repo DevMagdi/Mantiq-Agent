@@ -203,6 +203,19 @@ describe("language model panel", () => {
     expect((apiMock.put.mock.calls[0]?.[1] as Record<string, unknown>).api_key).toBe("sk-ant-new");
   });
 
+  it("clears the typed key once it is stored, so the next save does not resend it", async () => {
+    apiMock.get.mockResolvedValue(llmConfig);
+    apiMock.put.mockResolvedValue({ ok: true });
+
+    renderPage(<SettingsPage />);
+    const keyField = (await screen.findByLabelText("مفتاح API")) as HTMLInputElement;
+    fireEvent.change(keyField, { target: { value: "sk-ant-new" } });
+    fireEvent.click(screen.getByRole("button", { name: "حفظ" }));
+
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(keyField.value).toBe(""));
+  });
+
   it("surfaces an expired session on save instead of claiming success", async () => {
     apiMock.get.mockResolvedValue(llmConfig);
     apiMock.put.mockRejectedValue(Object.assign(new Error("Session expired"), { status: 401 }));

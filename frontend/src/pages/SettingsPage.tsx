@@ -288,6 +288,9 @@ function LlmSettings({ lang }: { lang: AppLang }) {
         monthly_token_budget: form.monthly_token_budget,
         ...(keyTyped ? { api_key: form.api_key.trim() } : {}),
       });
+      // The key has been stored; leaving it in the box would keep the panel dirty and re-send the
+      // same secret on the next save that only touches the model.
+      setForm((state) => ({ ...state, api_key: "" }));
       await queryClient.invalidateQueries({ queryKey: ["llm-config"] });
       await queryClient.invalidateQueries({ queryKey: ["capabilities"] });
       toast.push(t("common.save"), "ok");

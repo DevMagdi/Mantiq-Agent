@@ -152,6 +152,37 @@ describe("purchase order detail", () => {
     expect(apiMock.post.mock.calls[0]?.[0]).toBe("/api/v1/purchase-orders/po1/close");
   });
 
+  it("refuses a receipt the receiving service would refuse, and only that", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "تسجيل استلام" }));
+
+    const accepted = (await screen.findByLabelText("Rebar 12mm accepted")) as HTMLInputElement;
+    const received = screen.getByLabelText("Rebar 12mm received") as HTMLInputElement;
+    const rejected = screen.getByLabelText("Rebar 12mm rejected") as HTMLInputElement;
+    const submit = () => screen.getByRole("button", { name: "تسجيل الاستلام" }) as HTMLButtonElement;
+
+    // Defaults: the whole outstanding quantity, all of it accepted.
+    expect(received.value).toBe("10.0000");
+    expect(submit().disabled).toBe(false);
+
+    // Accepted above what the order still owes: the service raises OVER_RECEIPT.
+    fireEvent.change(accepted, { target: { value: "12" } });
+    expect(await screen.findByText(/المقبول ما يزيدش عن المتبقي/)).toBeTruthy();
+    expect(submit().disabled).toBe(true);
+
+    // A short acceptance the service accepts: 8 accepted, 0 rejected, out of 10 received. The first
+    // rule I wrote demanded accepted + rejected === received and blocked this valid receipt.
+    fireEvent.change(accepted, { target: { value: "8" } });
+    fireEvent.change(rejected, { target: { value: "0" } });
+    await waitFor(() => expect(screen.queryByText(/المقبول ما يزيدش عن المتبقي/)).toBeNull());
+    expect(submit().disabled).toBe(false);
+
+    // Accepted plus rejected above what arrived: QUANTITY_OVERFLOW.
+    fireEvent.change(received, { target: { value: "5" } });
+    expect(await screen.findByText(/المقبول زائد المرفوض ما يزيدش عن المستلم/)).toBeTruthy();
+    expect(submit().disabled).toBe(true);
+  });
+
   it("says a document download failed instead of doing nothing", async () => {
     apiMock.download.mockRejectedValue(Object.assign(new Error("Internal Server Error"), { status: 500 }));
 
