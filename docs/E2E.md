@@ -123,15 +123,15 @@ the next person does not rediscover it click by click.
    and the footer offers **New RFQ** instead. There is no separate submit click to wait for.
 4. The requisition is now ready to source.
 
-**Leg 2, sourcing (not implemented yet).** **New RFQ** opens a drawer on `/rfqs` with: the purchase
-request preselected, an optional RFQ code, **Deadline** (days, default 7), **Negotiation mode**
-(draft only / semi-automatic / bounded autonomous), and a supplier checklist with each supplier's
-country and score. **Save** stays disabled until the required fields are set. The board behind the
-drawer has columns Draft, Sent, Replied, Negotiating, Closed.
+**Leg 2, sourcing (implemented in `e2e/sourcing.spec.ts`).** **New RFQ** opens a drawer on `/rfqs`
+with: the purchase request preselected, an optional RFQ code, **Deadline** (days, default 7),
+**Negotiation mode** (draft only / semi-automatic / bounded autonomous), and a supplier checklist with
+each supplier's country and score. **Save** stays disabled until the required fields are set. The board
+behind the drawer has columns Draft, Sent, Replied, Negotiating, Closed.
 
-**Leg 3, money (not implemented yet).** After the award the approval chain is what creates the
-purchase order (`/purchase-orders` says so when empty). Invoices are recorded and matched on
-`/accounting`, payments recorded from the invoice, and the dashboard totals are the assertion that
+**Leg 3, money (the paid half of `e2e/post-rfq.spec.ts`).** After the award the approval chain is what
+creates the purchase order (`/purchase-orders` says so when empty). Invoices are recorded and matched
+on `/accounting`, payments recorded from the invoice, and the dashboard totals are the assertion that
 ties the whole journey together.
 
 **The receiving boundary, which the journey must assert in both directions.** `app/services/receiving.py`
@@ -140,16 +140,18 @@ against the outstanding quantity rather than against `received` (`OVER_RECEIPT`)
 acceptance - 8 accepted out of 10 received with nothing rejected - is valid and must book, while an
 over-receipt must be refused. The frontend form was once stricter than the service and blocked real
 receipts, which is why the pair belongs in the journey: two assertions, opposite directions, same
-boundary. Nothing above the approval decision has ever been exercised through HTTP either - the
-contract smoke stops there - so the journey is the only place the post-award half is covered.
+boundary. The contract smoke stops at the approval decision, so the post-award half is covered in two
+places rather than one: over HTTP by `tests/test_api_p2p_accounting_e2e.py`, and in a browser by this
+journey.
 
-**Leg 4, the post-RFQ chain (branch `feat/post-rfq-journey`, not built yet).**
+**Leg 4, the post-RFQ chain (implemented in `e2e/post-rfq.spec.ts`).**
 
 Driven from the running product, so the next person does not rediscover it:
 
 - The RFQ detail screen carries tabs: **Details**, **Comparison matrix (n)**, **Negotiation**,
-  **Human verification**, **Messages**. The award is not on the Details tab; it belongs to the
-  comparison, so that is where the journey has to look.
+  **Human verification**, **Messages**. The award itself belongs to the comparison; since the
+  award-placement work the Details header also carries a **Ready to award** signpost to it, and that
+  signpost awards nothing on its own, so the chain is still entered from the comparison.
 - Before an offer exists there is no award action and **Export** is disabled, which is correct.
 - **Dispatch to suppliers** appears only while the RFQ is undelivered. Each supplier row then has
   **Send WhatsApp** and **Switch channel**.
