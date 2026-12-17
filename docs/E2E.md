@@ -133,3 +133,12 @@ drawer has columns Draft, Sent, Replied, Negotiating, Closed.
 purchase order (`/purchase-orders` says so when empty). Invoices are recorded and matched on
 `/accounting`, payments recorded from the invoice, and the dashboard totals are the assertion that
 ties the whole journey together.
+
+**The receiving boundary, which the journey must assert in both directions.** `app/services/receiving.py`
+refuses `accepted + rejected` above what was received (`QUANTITY_OVERFLOW`) and checks `accepted`
+against the outstanding quantity rather than against `received` (`OVER_RECEIPT`). So a short
+acceptance - 8 accepted out of 10 received with nothing rejected - is valid and must book, while an
+over-receipt must be refused. The frontend form was once stricter than the service and blocked real
+receipts, which is why the pair belongs in the journey: two assertions, opposite directions, same
+boundary. Nothing above the approval decision has ever been exercised through HTTP either - the
+contract smoke stops there - so the journey is the only place the post-award half is covered.

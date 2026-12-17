@@ -15,7 +15,7 @@ export RATE_LIMIT_ENABLED=false
 export BOOTSTRAP_ON_START=false
 export DEMO_SEED_ON_START=false
 
-SPEC="${1:-e2e/auth.spec.ts}"
+SPEC="${1:-e2e/auth.spec.ts}"; shift 2>/dev/null || true
 
 cd "$ROOT/backend" || exit 1
 rm -f "$DB"
@@ -36,7 +36,7 @@ for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:5173/ >/dev/null 2>&1 && bre
 curl -fsS http://127.0.0.1:5173/ >/dev/null 2>&1 || { echo "VITE NEVER UP"; tail -20 /tmp/h-vite.log; kill $API $VITE; exit 1; }
 echo "frontend up"
 
-npm run e2e:local -- "$SPEC" --reporter=list 2>&1 | tail -40
+shift; npm run e2e:local -- "$SPEC" --reporter=list "$@" 2>&1 | tail -40
 RC=$?
 echo "playwright exit: $RC"
 kill $API $VITE 2>/dev/null
