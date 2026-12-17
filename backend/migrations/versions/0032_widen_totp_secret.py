@@ -38,25 +38,25 @@ OLD_LENGTH = 64
 
 
 def upgrade() -> None:
-    bind = op.get_bind()
-    if bind.dialect.name == "sqlite":
-        # SQLite has no length enforcement on varchar, so there is nothing to change and no way to
-        # express the change. The test harness runs on PostgreSQL; this branch only keeps a
-        # developer's local SQLite file loadable.
-        return
-    op.alter_column("app_user", "totp_secret", existing_type=sa.String(OLD_LENGTH),
-                    type_=sa.String(NEW_LENGTH), existing_nullable=True)
+    # Batch mode on purpose. PostgreSQL takes a plain ALTER; SQLite cannot change a column type at all
+    # and would need the table rebuilt, which is what batch mode does. Returning early on SQLite (the
+    # first shape of this migration) left its schema on varchar(64) while the model said 128, so
+    # `alembic check` reported drift in CI's SQLite job and was right to.
+    with op.batch_alter_table("app_user") as batch:
+        batch.alter_column("totp_secret", existing_type=sa.String(OLD_LENGTH),
+                           type_=sa.String(NEW_LENGTH), existing_nullable=False)
 
 
 def downgrade() -> None:
     bind = op.get_bind()
-    if bind.dialect.name == "sqlite":
-        return
-    # A downgrade with an enrolled user in the table would fail: 80 characters do not fit in 64.
-    # Emptying the column first would silently disable that user's second factor, so the downgrade
-    # refuses instead of guessing which is worse.
-    op.execute("DO $$ BEGIN IF EXISTS (SELECT 1 FROM app_user WHERE length(totp_secret) > 64) THEN "
-               "RAISE EXCEPTION 'cannot narrow app_user.totp_secret: enrolled secrets are longer than 64 "
-               "characters; disable MFA for those users first'; END IF; END $$")
-    op.alter_column("app_user", "totp_secret", existing_type=sa.String(NEW_LENGTH),
-                    type_=sa.String(OLD_LENGTH), existing_nullable=True)
+    if bind.dialect.name == "postgresql":
+        # A downgrade with an enrolled user in the table would fail: 80 characters do not fit in 64.
+        # Emptying the column first would silently disable that user's second factor, so the downgrade
+        # refuses instead of guessing which is worse. SQLite stores the length without enforcing it,
+        # so it has no such row to check and the rebuild below is safe there.
+        op.execute("DO $$ BEGIN IF EXISTS (SELECT 1 FROM app_user WHERE length(totp_secret) > 64) THEN "
+                   "RAISE EXCEPTION 'cannot narrow app_user.totp_secret: enrolled secrets are longer than 64 "
+                   "characters; disable MFA for those users first'; END IF; END $$")
+    with op.batch_alter_table("app_user") as batch:
+        batch.alter_column("totp_secret", existing_type=sa.String(NEW_LENGTH),
+                           type_=sa.String(OLD_LENGTH), existing_nullable=False)
