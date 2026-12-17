@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -100,6 +101,22 @@ def test_the_resolver_sees_every_spelling_of_the_same_import():
 def test_no_service_module_imports_the_api_layer():
     offenders = _into(SERVICES, ("app.api",))
     assert not offenders, f"services must not import the API layer: {offenders}"
+
+
+def test_no_service_module_names_the_api_or_agent_package_in_a_string():
+    """An import can be spelled as a string, and the AST scan cannot see it.
+
+    `importlib.import_module("app.api.ws")`, `__import__("app.api.ws")` and a `"app.api.ws:publish"`
+    plugin path all load the module without an import statement. Nothing in the tree does this
+    today; the scan is here so that it cannot start without a red test.
+    """
+    offenders = {}
+    for path in sorted(SERVICES.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        hits = sorted(set(re.findall(r"""["'](app\.(?:api|agents)[\w.]*)""", source)))
+        if hits:
+            offenders[str(path.relative_to(BACKEND))] = hits
+    assert not offenders, f"a service names the API or agent package in a string: {offenders}"
 
 
 def test_no_service_module_imports_the_agent_package():

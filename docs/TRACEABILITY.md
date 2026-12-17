@@ -38,8 +38,8 @@ output are reproduced in `docs/PR_PHASE5.md`.
 | FR-CMP-3 | Multi-level approval chain by role and amount | `app/services/approval.py` | `tests/test_services_governance.py` (9), `tests/test_services_approval_auth.py` | Done |
 | FR-CMP-5 | Purchase order generation (single and split award) | `app/services/po.py` | `tests/test_services_approval_auth.py`, `tests/test_api_rfq_surface.py` (PDF/Excel/ERP) | Done |
 | FR-CMP-6 | Recommendation with traceable, number-checked justification | `app/services/comparison.py::recommend` | `tests/test_services_award_discovery.py` (fabrication fallback) | Done |
-| FR-NEG-2 | Outbound message guardrails and confidentiality | `app/agents/guardrails.py` | `tests/test_injection_corpus.py` (86), `tests/test_services_negotiation.py` | Done |
-| FR-NEG-4 | No autonomous accept/sign/pay; human approval mandatory | `app/agents/policy_engine.py`, `app/agents/tools.py` | `tests/test_policy_engine.py` (17), `tests/test_agents_graph.py` (11) | Done |
+| FR-NEG-2 | Outbound message guardrails and confidentiality | `app/services/guardrails.py` | `tests/test_injection_corpus.py` (86), `tests/test_services_negotiation.py` | Done |
+| FR-NEG-4 | No autonomous accept/sign/pay; human approval mandatory | `app/services/policy_engine.py`, `app/agents/tools.py` | `tests/test_policy_engine.py` (17), `tests/test_agents_graph.py` (11) | Done |
 | FR-NEG-5 | Negotiation policy versioning, rounds, concessions | `app/services/negotiation.py` | `tests/test_services_negotiation.py` (11), `tests/test_negotiation_guardrails.py` (122) | Done |
 | FR-PO-2 | Goods receipt at the warehouse with per-line received / accepted / rejected quantities | `app/services/receiving.py::create_receipt`, `POST /purchase-orders/{id}/receipts` | `tests/test_services_receiving.py` (17), `tests/test_api_post_po.py` | Done |
 | FR-PO-3 | Requester confirms the delivery matches the original need before the PO can close | `app/services/receiving.py::confirm_receipt`, `POST /receipts/{id}/confirm`, RBAC `receipt:confirm` | `tests/test_services_receiving.py`, `tests/test_api_post_po.py` (separation of duties) | Done |
@@ -67,7 +67,7 @@ output are reproduced in `docs/PR_PHASE5.md`.
 | FR-RBAC-1 | New roles `controller` and `auditor` with a strict, non-overlapping matrix | `app/core/rbac.py`, migration `0015`, demo users in `services/seed.py` | `tests/test_api_accounting.py` (permission boundary per persona), `tests/test_frontend_permissions.py` | Done |
 | FR-RPT-1 | Savings, cycle time, forecast, Excel export | `app/services/analytics.py` | `tests/test_services_analytics.py` (9) | Done |
 | FR-BIL-2 | Usage metering, plans, invoices | `app/services/billing_helpers.py`, `POST /billing/invoice` | `tests/test_services_award_discovery.py`, `tests/test_api_admin.py` | Done |
-| FR-ADM-3 | LLM provider configuration per tenant | `app/agents/llm/__init__.py`, `PUT /llm-config` | `tests/test_api_admin.py`, `tests/test_adapters.py` | Done |
+| FR-ADM-3 | LLM provider configuration per tenant | `app/services/llm/__init__.py`, `PUT /llm-config` | `tests/test_api_admin.py`, `tests/test_adapters.py` | Done |
 | FR-PRT-1 | Public supplier quote form and supplier portal without login | `app/services/portal.py`, `/public/*` | `tests/test_services_privacy_portal.py` (10), `tests/test_public_portal.py` (6) | Done |
 | FR-PRV-1 | Data-subject access export and erasure request | `app/services/privacy.py`, `/admin/data-export`, `/admin/erasure*` | `tests/test_services_privacy_portal.py`, `tests/test_api_admin.py` | Done |
 
@@ -102,10 +102,10 @@ The phase-3 specification numbers its requirements by section (1.1–1.5, 2.1, 2
 | ID | Requirement | Implementation | Proof | Status |
 | --- | --- | --- | --- | --- |
 | NFR-SEC-1 | Secrets never logged; PII encrypted at rest; unreadable ciphertext fails closed | `app/services/crypto.py`, `app/core/logging.py`, `privacy.py` | `tests/test_api_identity.py`, `tests/test_services_voice.py` (ciphertext at rest), `tests/test_crypto_resilience.py` (master-key mismatch withholds PII, list still 200) | Done |
-| NFR-SEC-3 | Untrusted supplier content isolated from instructions | `app/agents/guardrails.py` | `tests/test_injection_corpus.py` (40-payload corpus × AR/EN), `tests/test_services_privacy_portal.py` (public form injection) | Done |
+| NFR-SEC-3 | Untrusted supplier content isolated from instructions | `app/services/guardrails.py` | `tests/test_injection_corpus.py` (40-payload corpus × AR/EN), `tests/test_services_privacy_portal.py` (public form injection) | Done |
 | NFR-SEC-4 | Brute-force resistance, session rotation, lockout | `app/services/auth.py` | `tests/test_services_approval_auth.py`, `tests/test_api_identity.py` | Done |
-| NFR-SAFE-1 | 60-case negotiation guardrail suite agrees with an independent oracle | `app/agents/policy_engine.py` vs. reference implementation in tests | `tests/test_negotiation_guardrails.py` (122 parametrised cases) | Done |
-| NFR-SAFE-2 | Prompt-injection corpus blocked or neutralised | `app/agents/guardrails.py` | `tests/test_injection_corpus.py` | Done |
+| NFR-SAFE-1 | 60-case negotiation guardrail suite agrees with an independent oracle | `app/services/policy_engine.py` vs. reference implementation in tests | `tests/test_negotiation_guardrails.py` (122 parametrised cases) | Done |
+| NFR-SAFE-2 | Prompt-injection corpus blocked or neutralised | `app/services/guardrails.py` | `tests/test_injection_corpus.py` | Done |
 | NFR-AI-2 | Every agent run recorded with model, tokens, cost, reasoning | `agent_run` / `agent_step` / `tool_call`, `app/services/audit.py` | `tests/test_agents_graph.py`, `tests/test_api_admin.py` (`/agent-runs`) | Done |
 | NFR-DATA-1 | Decimal money, FX-safe rounding, bilingual numerals | `app/services/numbers.py` | `tests/test_numbers.py` (22) | Done |
 | NFR-PERF-1 | Indexes for list, board, audit and full-text paths; 50 concurrent users served | migration `0011_indexes_search_vectors`, batched lookups in `analytics.spend_breakdown` and `suppliers.supplier_briefs`, `scripts/load_test.py` | `alembic check` on PostgreSQL 16.2 (CI job `postgres`); load test PASS: 39.5 req/s, p50 15 ms, p95 188 ms, p99 662 ms, 0 errors, 108/108 writes, 44/44 sockets (`docs/LOAD_TEST.md`) | Done |
@@ -160,10 +160,10 @@ The phase-3 specification numbers its requirements by section (1.1–1.5, 2.1, 2
 
 | ID | Requirement | Implementation | Proof | Status |
 | --- | --- | --- | --- | --- |
-| P5-1 | No fake provider on a critical path in `staging`/`production` | `app/core/providers.py` (`requirements`, `assert_ready`, `critical_fake_selections`), `app/adapters/registry.py`, `app/agents/llm/__init__.py::default_provider` | `tests/test_providers_strict.py` (9), boot check in `app/main.py` lifespan | Done |
+| P5-1 | No fake provider on a critical path in `staging`/`production` | `app/core/providers.py` (`requirements`, `assert_ready`, `critical_fake_selections`), `app/adapters/registry.py`, `app/services/llm/__init__.py::default_provider` | `tests/test_providers_strict.py` (9), boot check in `app/main.py` lifespan | Done |
 | P5-2 | WhatsApp + SMS + voice through a real vendor API | `app/adapters/twilio.py`, `app/adapters/telephony_ocr_stt.py::TwilioTelephonyProvider` | `tests/test_adapters_twilio.py` (15, real HTTP server), `scripts/e2e_journeys.py` | Done (vendor endpoint replaced by a local server; live account needs credentials) |
 | P5-3 | Inbound webhooks authenticated | `app/api/v1/rfq.py::inbound` (Twilio HMAC-SHA1, Meta HMAC-256) | `tests/test_adapters_twilio.py`, `tests/test_api_channels.py`, `scripts/e2e_journeys.py` (unsigned → 401) | Done |
-| P5-4 | Real LLM calls with bounded retries and structured output | `app/agents/llm/providers.py`, `app/agents/llm/__init__.py` | `tests/test_llm_real_path.py` (11, including the extraction pipeline over HTTP) | Done (vendor endpoint replaced by a local server) |
+| P5-4 | Real LLM calls with bounded retries and structured output | `app/services/llm/providers.py`, `app/services/llm/__init__.py` | `tests/test_llm_real_path.py` (11, including the extraction pipeline over HTTP) | Done (vendor endpoint replaced by a local server) |
 | P5-5 | Live events reach clients on every replica | `app/services/events.py`, `app/api/ws.py` | `tests/test_ws_fanout.py` (6, real `redis-server`), `scripts/e2e_journeys.py` (two uvicorn replicas) | Done |
 | P5-6 | Every environment variable documented and validated | `docs/ENVIRONMENT.md` (all 83 settings), `deploy/.env.example`, `app/cli.py::doctor` | `tests/test_env_docs.py` (5 — every setting documented, no phantom variable, no secret in the template), `tests/test_cli.py` (doctor reports modes and fails a strict deployment) | Done |
 | P5-7 | Browser end-to-end suite | `frontend/e2e/*.spec.ts`, `frontend/playwright.config.ts` | `npm run e2e:typecheck` in CI | Partial — written and typechecked, not executed: no browser binary can be downloaded here |

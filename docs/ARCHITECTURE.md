@@ -58,7 +58,7 @@ intake (text | Excel | voice note | email | web form)
   → landed cost, TCO, weighted ranking ............. app/services/comparison.py
   → recommendation with number guard ............... app/services/comparison.py
   → negotiation policy → counter-offer draft ....... app/services/negotiation.py
-  → policy decision (send / keep draft / block) .... app/agents/policy_engine.py
+  → policy decision (send / keep draft / block) .... app/services/policy_engine.py
   → approval chain (role + amount bands) ........... app/services/approval.py
   → purchase order + ERP export .................... app/services/po.py
   → savings, cycle time, forecast .................. app/services/analytics.py
@@ -92,14 +92,14 @@ stage is reachable from the UI and covered by an integration test (see `docs/TRA
 * **Orchestrator graph** (`app/agents/graph.py`): thirteen stages; `await_replies`, `verify` and
   `approval` are human-interrupt nodes. A stage failure checkpoints (`agent_run.status = failed`),
   never crashes the API. Dispatch is deferred unless a human explicitly sends.
-* **Guardrails** (`app/agents/guardrails.py`): untrusted content is fenced
+* **Guardrails** (`app/services/guardrails.py`): untrusted content is fenced
   (`<untrusted_supplier_content>`), invisible-character stripped, injection-scored, and every
   generated justification is number-checked against computed values only.
-* **Policy engine** (`app/agents/policy_engine.py`): pure functions over a `PolicySpec` +
+* **Policy engine** (`app/services/policy_engine.py`): pure functions over a `PolicySpec` +
   `PolicyContext`, returning `Decision(allowed, action, codes, reasons, warnings)`. Rules: walk-away
   price, round cap, concession allow-list, opt-in per channel, sanctions/blacklist, competitor
   confidentiality, working hours, auto-mode value ceiling, tenant mode ceiling.
-* **LLM abstraction** (`app/agents/llm/`): one `LLMClient` protocol with Anthropic (default),
+* **LLM abstraction** (`app/services/llm/`): one `LLMClient` protocol with Anthropic (default),
   OpenAI-compatible and a deterministic `FakeLLM`. Tokens and cost are metered per tenant.
 
 ## 5. Data model highlights

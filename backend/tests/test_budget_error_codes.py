@@ -88,3 +88,31 @@ def test_each_code_reaches_the_client_unchanged(code):
     error = _service_error(budget_service.BudgetError("refused", code=code))
     assert error.extra["code"] == code
     assert error.status_code == 422
+
+
+#: Codes the routes raise that the UI cannot translate yet. The frontend map is owned by another
+#: agent; these five reach a screen as "Something went wrong. Try again." Reported, not fixed here.
+#: The set is pinned: a sixth gap fails this test, and fixing one means deleting it from the set.
+KNOWN_UI_GAPS = {
+    "budget_override_unavailable",
+    "budget_override_reason_required",
+    "budget_override_amount_invalid",
+    "budget_override_unknown_document",
+    "budget_override_refused",
+}
+
+BUDGET_ROUTE = BACKEND / "app" / "api" / "v1" / "budget.py"
+
+
+def _route_codes() -> set[str]:
+    """Every code a budget route refuses with, which is where the override refusals live."""
+    return set(re.findall(r'code="(budget[a-z_]*|requisition_[a-z_]*)"',
+                          BUDGET_ROUTE.read_text(encoding="utf-8")))
+
+
+def test_every_code_a_route_can_refuse_with_is_translated_or_a_known_gap():
+    untranslated = _route_codes() - _frontend_codes()
+    assert untranslated == KNOWN_UI_GAPS, (
+        f"route codes the UI cannot translate changed: new {sorted(untranslated - KNOWN_UI_GAPS)}, "
+        f"fixed {sorted(KNOWN_UI_GAPS - untranslated)} (remove a fixed one from KNOWN_UI_GAPS)"
+    )
