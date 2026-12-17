@@ -217,6 +217,37 @@ async def test_api_keys_are_shown_once_and_revocable(client, admin):
     assert revoked.status_code == 200
 
 
+async def test_a_new_api_key_says_it_is_not_honoured_yet(client, admin):
+    """No request path accepts a key, so the response must not imply one does.
+
+    The screen used to say "Store this key now; it cannot be shown again", which reads as a working
+    credential. Nothing reads `api_key.hashed_key`, so a user who built an integration on it would
+    get 401s with no explanation.
+    """
+    created = await client.post("/api/v1/api-keys", headers=admin["headers"], json={"name": "Reserved"})
+    body = created.json()
+    assert body["honoured"] is False
+    assert "not enabled yet" in body["note"]
+    assert "Store this key now" not in body["note"]
+
+
+async def test_an_empty_scope_list_becomes_read_rather_than_a_scopeless_key(client, admin):
+    """The form sends [] when the field is blank; that must not mint a key that can do nothing."""
+    from sqlalchemy import select
+
+    from app.db.models.entities import ApiKey
+    from app.db.session import SessionLocal
+
+    created = await client.post("/api/v1/api-keys", headers=admin["headers"],
+                                json={"name": "Blank scopes", "scopes": []})
+    assert created.status_code in {200, 201}
+    async with SessionLocal() as session:
+        row = (await session.execute(
+            select(ApiKey).where(ApiKey.id == created.json()["id"])
+        )).scalar_one()
+        assert row.scopes == ["read"]
+
+
 async def test_llm_config_requires_admin_permission_and_accepts_override(client, admin, manager):
     denied = await client.get("/api/v1/llm-config", headers=manager["headers"])
     assert denied.status_code == 403

@@ -328,7 +328,7 @@ const en: typeof ar = {
     retention: "Retention",
     billing: "Usage & invoices",
     createKey: "Create key",
-    keyOnce: "Copy this key now — it will not be shown again.",
+    keyOnce: "API key authentication is not enabled yet: keys are reserved for a future release and no request can use one today.",
     test: "Test",
     status: "Status",
     plans: "Plans",

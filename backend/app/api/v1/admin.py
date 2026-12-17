@@ -7,7 +7,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Body, Depends, File, Query, Response, UploadFile
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -296,6 +296,17 @@ class ApiKeyIn(BaseModel):
     name: str
     scopes: list[str] = Field(default_factory=lambda: ["read"])
 
+    @field_validator("scopes")
+    @classmethod
+    def _never_scopeless(cls, value: list[str]) -> list[str]:
+        """An explicit empty list is not "no scopes wanted", it is a key that can do nothing.
+
+        The form sends [] when the field is left empty, which silently overrode the ["read"]
+        default. When key authentication is wired, a scopeless key would authenticate and then
+        authorise nothing, so the empty list is normalised here rather than stored.
+        """
+        return value or ["read"]
+
 
 @router.post("/api-keys", status_code=201, summary="Create an API key (shown once)")
 async def create_api_key(payload: ApiKeyIn, ctx: Context = Depends(require("admin:api_keys"))):
@@ -308,7 +319,9 @@ async def create_api_key(payload: ApiKeyIn, ctx: Context = Depends(require("admi
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="api_key.created", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="api_key", entity_id=key.id, after={"name": key.name})
     await ctx.session.commit()
-    return {"id": key.id, "api_key": raw, "note": "Store this key now; it cannot be shown again."}
+    return {"id": key.id, "api_key": raw, "honoured": False,
+            "note": ("API key authentication is not enabled yet: this key is reserved for a future "
+                     "release and no request can use it. It cannot be shown again.")}
 
 
 @router.delete("/api-keys/{key_id}", summary="Revoke an API key")
