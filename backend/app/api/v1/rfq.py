@@ -1074,7 +1074,11 @@ async def approvals(ctx: Context = Depends(require("approval:read")), status: st
             "amount": str(row.amount), "currency": row.currency, "due_at": row.due_at,
             "created_at": row.created_at, "offer_id": row.offer_id,
             # The service refuses an administrator who does not hold the step's role (there is no admin
-            # bypass in approval.decide), so the button must not be offered to one.
+            # bypass in approval.decide), so the button must not be offered to one. A delegated approver
+            # is not offered the button either: `can_decide` reads the step's role only, and the
+            # delegation path is `POST /approvals/{id}/decide`, which the service accepts for the
+            # delegate. Making the inbox show it would mean mirroring that eligibility rule here, and two
+            # copies of an authority rule is how they drift.
             "can_decide": row.status == "pending" and row.approver_role in (ctx.user.roles or []),
             "chain": [{"step_no": a.step_no, "role": a.approver_role, "status": a.status,
                        "decided_at": a.decided_at} for a in chain],

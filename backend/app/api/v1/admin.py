@@ -85,6 +85,13 @@ async def savings_buyer(ctx: Context = Depends(require("report:read"))):
 
 @router.get("/analytics/export", summary="Export the analytics workbook (Excel)")
 async def export_analytics(ctx: Context = Depends(require("report:read"))):
+    """Deliberately `report:read`, which the requester and warehouse roles hold.
+
+    The workbook is aggregate spend and price trend by category, plant and supplier — the same figures
+    the dashboard shows those roles on screen. It carries no supplier contact data, no offer-level
+    detail and no cost-centre breakdown, so the export does not widen what the role can already see.
+    If a future column would, it belongs behind a different permission, not behind this one.
+    """
     data = await analytics.report_excel(ctx.session, ctx.tenant)
     return Response(content=data,
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
