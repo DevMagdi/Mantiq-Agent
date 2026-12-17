@@ -267,3 +267,11 @@ database container's password — keep it equal to the password inside `DATABASE
 
 Passwords come from `APP_DB_PASSWORD` and `AUTH_DB_PASSWORD` in the compose environment; they are
 compose variables, not application settings, which is why they are not in `.env.example`.
+
+**Audit appends and the pool.** An `audit()` append holds its transaction open while it waits on that
+chain's advisory lock, and a platform append (a webhook from an unknown number, a failed sign-in) reads
+the chain head on a second pooled connection while it holds the first. So one platform append can
+occupy two connections, and a burst of roughly `DB_POOL_SIZE + DB_MAX_OVERFLOW` (30 by default)
+concurrent platform appends waits on the pool rather than on the lock. That is a reason to raise the
+pool before raising concurrency, and it is why the append retries once on a lost race instead of
+raising into the caller's business transaction.

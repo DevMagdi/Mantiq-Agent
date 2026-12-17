@@ -20,10 +20,11 @@ import uuid
 
 import pytest
 from conftest import rfq_fixture
-from sqlalchemy import select
-from tenant_db import bound_session, tenant_id_for
+from sqlalchemy import select, text
+from tenant_db import bind, bound_session, tenant_id_for
 
 from app.db.models.entities import AuditLog
+from app.db.session import SessionLocal
 from app.services import portal
 from app.services.audit import audit, verify_chain
 
@@ -169,4 +170,44 @@ async def test_concurrent_platform_appends_form_one_linear_chain(operator_db):
     assert len(set(heads)) == 6, "two platform rows claimed the same predecessor"
 
     chain = await verify_chain(operator_db, None)
+    assert chain["ok"] is True, chain
+
+
+@prepared_only
+async def test_a_writer_whose_snapshot_predates_the_winner_chains_instead_of_failing():
+    """A REPEATABLE READ writer that loses the race retries, and the chain still verifies.
+
+    The advisory lock serialises the appends, but it cannot move a snapshot that was fixed before the
+    previous writer committed: that writer reads a head which is already taken, and the unique
+    constraint on (tenant_id, prev_hash) refuses its row. `audit()` runs inside the caller's business
+    transaction, so raising there turns a concurrency artifact into a 500 on a real action - the trail
+    stays intact, but the purchase order does not get issued.
+
+    The second writer here is genuinely stale: its snapshot is taken before the winner appends, and
+    REPEATABLE READ keeps it there, so the retry can only succeed if it reads the head on a snapshot
+    that starts now. `prev_hash == won.row_hash` is the assertion that proves the retry happened: the
+    head this writer held was the one before the winner, never the winner's own row.
+    """
+    tenant = await tenant_id_for(slug="nile")
+    stale = SessionLocal()
+    try:
+        await stale.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        await bind(stale, tenant)
+        # Fixes the snapshot here: whatever the winner commits from now on is invisible to `stale`.
+        await stale.execute(text("SELECT current_setting('app.tenant_id', true)"))
+
+        async with bound_session(slug="nile") as winner:
+            won = await audit(winner, tenant_id=tenant, action="test.tenant_race",
+                              actor_label="winner", after={"writer": "winner"})
+            await winner.commit()
+
+        row = await audit(stale, tenant_id=tenant, action="test.tenant_race",
+                          actor_label="stale", after={"writer": "stale"})
+        await stale.commit()
+    finally:
+        await stale.close()
+
+    assert row.prev_hash == won.row_hash, "the retry did not chain onto the writer that won"
+    async with bound_session(tenant_id=tenant) as reader:
+        chain = await verify_chain(reader, tenant)
     assert chain["ok"] is True, chain

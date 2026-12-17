@@ -15,7 +15,7 @@
     "test_api_admin_limits": 5,
     "test_api_aggressive_boundaries": 14,
     "test_api_approval_amount_authority": 4,
-    "test_api_audit_operator_read": 6,
+    "test_api_audit_operator_read": 7,
     "test_api_bootstrap_owner": 5,
     "test_api_budget": 24,
     "test_api_budget_override_scope": 2,
@@ -149,5 +149,5 @@
     "test_ws_fanout": 6,
     "test_ws_hub": 3
   },
-  "total": 1573
+  "total": 1574
 }
