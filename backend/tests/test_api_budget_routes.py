@@ -206,7 +206,10 @@ async def test_another_tenants_envelope_is_not_found(client, manager, second_ten
         foreign = await budget_service.create_budget(
             session, second_tenant, code=f"B-{uuid.uuid4().hex[:6]}", name="Foreign",
             name_ar="خارجي", period_start=datetime(2026, 1, 1, tzinfo=UTC),
-            period_end=datetime(2026, 12, 31, tzinfo=UTC), cost_center_id="cc-x",
+            period_end=datetime(2026, 12, 31, tzinfo=UTC),
+            # Unique per run: a fixed scope collides with the previous run's envelope on the same
+            # database, and the suite has to be re-runnable without a reset.
+            cost_center_id=f"cc-x-{uuid.uuid4().hex[:6]}",
             category_code=None, amount=Decimal("1000"), currency="EGP", actor_id=None,
         )
         await session.commit()
