@@ -497,7 +497,7 @@ async def create_supplier_endpoint(payload: SupplierIn, ctx: Context = Depends(r
                                      country=payload.country, city=payload.city, website=payload.website,
                                      categories=payload.categories, email=payload.email, phone=payload.phone,
                                      language=payload.language, source_url=payload.source_url,
-                                     legal_name=payload.legal_name, vat_id=payload.vat_id,
+                                     legal_name=payload.legal_name, vat_id=(payload.vat_id or None),
                                      address=payload.address, governate=payload.governate,
                                      building_number=payload.building_number,
                                      postal_code=payload.postal_code, created_by=ctx.user_id)
