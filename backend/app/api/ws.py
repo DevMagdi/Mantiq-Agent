@@ -101,9 +101,9 @@ hub = Hub()
 bus.attach_local(hub.broadcast_local)
 
 
-def publish(tenant_id: str, event: str, payload: dict[str, Any]) -> None:
-    """Fire-and-forget publish from sync services (safe if no loop is running)."""
-    bus.publish_soon(tenant_id, event, payload)
+#: Kept as a re-export: the implementation lives in `services/events.py` so that service code never
+#: imports the HTTP layer. New callers should import it from there.
+from app.services.events import publish  # noqa: E402,F401
 
 
 def _is_ping(raw: str) -> bool:

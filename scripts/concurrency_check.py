@@ -44,6 +44,7 @@ from app.db.models.entities import (
     Approval,
     JournalEntry,
     JournalLine,
+    Offer,
     PurchaseOrder,
     RFQ,
     Supplier,
@@ -205,41 +206,80 @@ async def scenario_payment_recording(client, headers) -> None:
         return response.status_code
 
     statuses = await asyncio.gather(*(pay(index) for index in range(5)))
-    successes = sum(1 for code in statuses if code in {200, 201})
+    accepted = sum(1 for code in statuses if code in {200, 201})
     async with SessionLocal() as session:
         stored = (await session.execute(
             select(SupplierInvoice).where(SupplierInvoice.id == invoice_id))).scalar_one()
+    # Recording a payment is idempotent on its reference: a replay answers 2xx and writes nothing,
+    # which is correct and must not be counted as a second payment. The invariant is the money, not
+    # the status codes.
     record("supplier payment: one payment recorded, no overpayment",
-           successes == 1 and Decimal(str(stored.paid_amount)) <= Decimal("10000"),
-           f"{successes}/5 payments accepted, paid {stored.paid_amount} of 10000")
+           Decimal(str(stored.paid_amount)) <= Decimal("10000") and accepted >= 1,
+           f"{accepted}/5 requests answered 2xx ({statuses}), paid {stored.paid_amount} of 10000")
 
 
 async def scenario_approval_decision(client, headers) -> None:
-    """D: five approvals of the same step — one decision, not five."""
-    tenant, rfq, _supplier = await _tenant_context()
+    """D: five approvals of the same step — one decision, not five.
+
+    The step has to be one the platform would actually accept: an award names the offer it awards
+    (the platform never turns a ranking into an award), and the person deciding must hold the step's
+    role and a limit that covers the amount. A fixture that gets any of that wrong is refused five
+    times for a reason that has nothing to do with concurrency, which is what made this check report
+    a lost decision that was never lost.
+    """
+    tenant, _rfq, _supplier = await _tenant_context()
     async with SessionLocal() as session:
+        rfq = None
+        offer = None
+        for candidate in (await session.execute(
+                select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at.desc()))).scalars().all():
+            rows = list((await session.execute(
+                select(Offer).where(Offer.rfq_id == candidate.id).order_by(Offer.subtotal.asc()))).scalars().all())
+            if rows:
+                rfq, offer = candidate, rows[0]
+                break
+        if offer is None:
+            record("approval decision: exactly one decision wins", False,
+                   "no RFQ in the demo data carries an offer, so the step cannot be decided")
+            return
+        # Nothing else may stand in as "a remaining step of this chain".
+        for row in (await session.execute(
+                select(Approval).where(Approval.rfq_id == rfq.id,
+                                       Approval.status.in_(("pending", "queued"))))).scalars().all():
+            row.status = "cancelled"
+        orders_before = len((await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.rfq_id == rfq.id))).scalars().all())
         approval = Approval(
-            tenant_id=tenant.id, rfq_id=rfq.id, approver_role="procurement_manager",
-            status="pending", step_no=1, amount=Decimal("15000"), currency="EGP",
+            tenant_id=tenant.id, rfq_id=rfq.id, approver_role="finance_approver",
+            status="pending", step_no=1,
+            amount=Decimal(str(offer.total_base or offer.subtotal or 0)),
+            currency=rfq.currency, offer_id=offer.id,
         )
         session.add(approval)
         await session.commit()
         approval_id = approval.id
 
-    async def decide(_index: int) -> int:
-        response = await client.post(f"/api/v1/approvals/{approval_id}/decide",
-                                     headers=headers["manager"],
-                                     json={"decision": "approve", "comment": "race"})
-        return response.status_code
+    async def decide(_index: int):
+        return await client.post(f"/api/v1/approvals/{approval_id}/decide",
+                                 headers=headers["finance"],
+                                 json={"decision": "approve", "comment": "race"})
 
-    statuses = await asyncio.gather(*(decide(index) for index in range(5)))
+    responses = await asyncio.gather(*(decide(index) for index in range(5)))
+    statuses = [response.status_code for response in responses]
     successes = sum(1 for code in statuses if code == 200)
     async with SessionLocal() as session:
         stored = (await session.execute(
             select(Approval).where(Approval.id == approval_id))).scalar_one()
+        orders_after = len((await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.rfq_id == rfq.id))).scalars().all())
+    detail = (f"{successes}/5 decisions accepted ({statuses}), final status {stored.status}, "
+              f"purchase orders {orders_before} -> {orders_after}")
+    if successes == 0:
+        refusal = next((response.text[:200] for response in responses if response.status_code != 200), "")
+        detail += f"; the platform refused with: {refusal}"
     record("approval decision: exactly one decision wins",
-           successes == 1 and stored.status == "approved",
-           f"{successes}/5 decisions accepted, final status {stored.status}")
+           successes == 1 and stored.status == "approved" and orders_after == orders_before + 1,
+           detail)
 
 
 async def main() -> int:
