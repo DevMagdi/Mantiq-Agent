@@ -29,6 +29,30 @@ async def test_login_returns_tokens_and_sets_cookies(client) -> None:
     assert "httponly" in resp.headers.get("set-cookie", "").lower()
 
 
+async def test_a_sign_in_still_finds_the_user_after_a_statement_on_the_same_session() -> None:
+    """`find_user` must bind the tenant, not lean on the after_begin hook.
+
+    On a session whose transaction is already open that hook has fired: writing `session.info`
+    alone leaves `app.tenant_id` unset, the user row is invisible under the policies, and the sign-in
+    answers "invalid email or password" with nothing in the log to say why. Reproduced by running any
+    statement first, which is what a reused or pre-warmed session looks like.
+    """
+    from sqlalchemy import text
+
+    from app.db.session import SessionLocal
+    from app.services.auth import find_user
+
+    async with SessionLocal() as session:
+        await session.execute(text("SELECT 1"))  # opens the transaction; the hook has already fired
+
+        found = await find_user(session, "manager@nile.example.com")
+
+    assert found is not None, "a sign-in after one statement on the session must still resolve"
+    user, tenant = found
+    assert user.email == "manager@nile.example.com"
+    assert tenant.slug == "nile"
+
+
 async def test_login_with_wrong_password_is_rejected(client) -> None:
     resp = await client.post("/api/v1/auth/login", json={"email": "buyer@nile.example.com",
                                                          "password": "WrongPassword!1"})
