@@ -279,6 +279,13 @@ the prose above and below states the rule and nothing about who enforces it.
 | segregation of duties on an award, a release and an amendment | service | one test per subject kind, each asserting a self-approval is refused |
 | a capped key is never treated as exact, on either side | service | two tests: a capped candidate, and a capped incoming description |
 | a line marked off contract routes to the RFQ, not to a call-off | service | routing test on a mixed requisition |
+| a release is written only when the order is issued | service | create and approve a call-off, assert no ledger row; issue, assert one |
+| the ceiling check runs under the contract row lock | service | concurrency test on PostgreSQL; SQLite cannot prove the lock, so the `postgres-suite` job owns it |
+| a failed match is never turned into off-contract by the system | service | resolver returns `none`, assert the line is unresolved and no off-contract flag written; only a named buyer action sets it |
+| an active contract is not edited | service | PATCH on an active contract refused; the amendment path writes a row instead |
+| the alert job never renews a contract | service | sweep an `auto_renew` contract and assert `end_date` unchanged and a decision notification raised |
+| a renewal never re-dates the contract it replaced | service | renew, then assert the old row's `end_date` unchanged and `renewed_from_id` set on the successor |
+| every state change writes an audit row | service | one test per action name asserting an `audit_log` row inside the chain |
 
 ## 5. Buying against a contract
 
@@ -790,15 +797,16 @@ the hardcoded 12.5 percent savings column: a plausible number with nothing behin
 ### The key has to be the same key on both sides
 
 The first draft assumed a normalised contract key would meet `price_history.item_key` in the middle.
-It would not, and the reason is narrower than "never". `price_history` is written from the first RFQ
-line's description truncated to 120 characters (`services/extraction.py:646`) and compared by exact
-equality. A normalised key equals a raw one only when normalisation changes nothing, so the two meet
-for a short plain description and part company as soon as there is punctuation, a doubled space or a
-unit written against the number. What was measured: a 125-character description and its 120-character
-prefix already agreed under the old order, a 107-character specification agreed, and a
-178-character comma-separated specification did not. That last one is the shape of a real industrial
-line item, and it is the case the new order fixes: truncating first makes both sides compute from the
-same prefix, so they agree in every case, not only the short ones.
+The exact reason it did not, and the only version of it that survives a probe: `price_history` is
+written from the first RFQ line's description truncated to 120 characters
+(`services/extraction.py:646`) and compared by exact equality, so for a description of 120 characters
+or fewer both orders compute from the identical string and always agree, punctuation or not. They
+disagree only when the raw description is longer than 120 and normalising its first 120 characters
+collapses it below 120, which pulls characters from beyond the cut under one order and not the other.
+A doubled space shortens the text, so it can only matter past the cap; a unit written against the
+number lengthens it, so it makes agreement more likely. Measured: a 178-character comma-separated
+specification did not match before this change and does now, while a 125-character description and its
+120-character prefix already agreed. Truncating first removes the disagreeing case.
 
 The comparison returning empty reads as "no samples" rather than as an error, which is why the
 failure would have been invisible.
@@ -827,10 +835,13 @@ So the key is normalised on both sides, and stored:
 * `benchmark_price` keeps the raw key and is compared by exact equality. It is not part of this
   comparison: it is a market series, not a contract price. The design says so rather than implying
   one key shape covers all three tables;
-* the build must add three tests: the migration's normaliser and the service's agree, an
-  Arabic-numeral pair (`حديد ١٢ مم` against `حديد 12 مم`) so the digits rule cannot silently regress,
+* the build must add three tests: the migration's normaliser and the service's agree, a digits test,
   and a capped key never reported as `item_exact`. None exists yet: these are requirements on the
-  build, not facts about the current head.
+  build, not facts about the current head. **The digits test must not be a single Arabic pair.** One
+  pair passes while the Persian range diverges, so the test compares the migration's translation
+  table against `numbers.ARABIC_DIGITS` followed by `numbers.PERSIAN_DIGITS` over all twenty code
+  points of both ranges, or feeds every character of both scripts through both normalisers. A test
+  that checks one numeral checks one numeral.
 
 `item_key` itself is kept everywhere as the string that was actually written. The normalised form is
 a matching key, not a correction of what someone typed.
@@ -850,8 +861,9 @@ risk table.
 
 Two mechanisms, both structural:
 
-* `item_key_capped` (on `price_history`, `contract_line` and `price_agreement_line`) records that the
-  raw key was longer than the cap, so its normalised form is a truncation. **A capped key never
+* `item_key_capped` (on `contract_line` and `price_agreement_line`; not on `price_history`, for the
+  reason in the last bullet) records that the raw key was longer than the cap, so its normalised form
+  is a truncation. **A capped key never
   produces `item_exact`.** It always goes to the picker as a candidate, whatever the similarity
   score, because a key that is a truncation is not an identifier.
 * `raw_key_digest` (a digest of the **raw** string, on `price_agreement_line`, named so nobody

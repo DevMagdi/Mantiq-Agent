@@ -358,9 +358,11 @@ asked for the feature. `benchmark_price` keeps the raw key and is compared by ex
 a market series, not a contract price, and this design does not claim otherwise.
 
 **What the build must prove, and does not yet.** A test that the migration's normaliser and the
-service's agree, an Arabic-numeral pair so the digits rule cannot regress, and a test that a capped
-key is never reported as `item_exact`. None exists in this branch: they are requirements on the
-build, not facts about the head.
+service's agree, a digits test, and a test that a capped key is never reported as `item_exact`. None
+exists in this branch: they are requirements on the build, not facts about the head. The digits test
+is specified narrowly on purpose: a single Arabic pair passes while the Persian range diverges, so it
+compares the two translation tables over all twenty code points of both ranges, or pushes every
+character of both scripts through both normalisers.
 
 **Rejected: normalising only on read.** It leaves the history raw and makes every query carry the
 function, and the truncation rule has to be re-derived at each site.
@@ -387,8 +389,8 @@ of record for any pair the hardcoded table cannot tell apart.
 survives the RFQ that produced it. The approval chain stops being the only control on price, and the
 place where a buyer could raise an order above the agreed price now has a name against the decision.
 
-**What gets harder.** Orders are no longer uniformly RFQ-derived, and at least fourteen call sites have
-to handle both shapes, three of which are crashes today. `purchase_order` and `approval` lose a NOT NULL
+**What gets harder.** Orders are no longer uniformly RFQ-derived, and fifteen call sites have to
+handle both shapes, three of which are crashes today. The list is section 1 of the design. `purchase_order` and `approval` lose a NOT NULL
 that other code quietly relied on. Two date conventions coexist. Every contract read is an aggregate
 over a ledger. The price key needs a normalised column, and the unit factor needs a plausibility rule,
 because the two tables that looked authoritative are not.
