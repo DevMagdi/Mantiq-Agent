@@ -1,7 +1,16 @@
+import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { expect, test, type Page } from "@playwright/test";
 
 import { DEMO, PASSWORD, login, openLanguage } from "./support/auth";
 import { createReadyRequisition } from "./support/requisition";
+
+// The settled state of the payment, captured on every run rather than only when something fails.
+// A green run that leaves nothing to look at is a run nobody can review.
+const SHOTS = new URL("../test-results/screens/", import.meta.url);
+mkdirSync(SHOTS, { recursive: true });
+const shot = (name: string): string => fileURLToPath(new URL(name, SHOTS));
 
 /**
  * The chain after the RFQ: comparison -> approval chain -> purchase order.
@@ -229,6 +238,7 @@ test.describe("post-RFQ chain", () => {
     //    has to show the new figure where it stands: no reload, no trip to another screen and back.
     //    A balance that needs a manual refresh is stale data after a mutation, and the person
     //    reading it is reading yesterday's debt.
+    await page.screenshot({ path: shot("payment-recorded.png"), fullPage: true });
     const outstandingAfter = await balanceFigure(page, "Outstanding");
     expect(outstandingAfter, `outstanding ${outstandingApproved} -> ${outstandingAfter}`)
       .toBeLessThan(outstandingApproved);
