@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
-import { DEMO, login, trackConsoleErrors, useLanguage } from "./support/auth";
+import { DEMO, login, trackConsoleErrors, openLanguage } from "./support/auth";
 
 /**
  * The verification drawer must let a buyer finish a reply the pipeline refused to turn into an offer.
@@ -44,7 +44,7 @@ async function expectNoHorizontalOverflow(page: import("@playwright/test").Page)
 test("the drawer renders right-to-left in Arabic with the currency undecided", async ({ page }) => {
   const errors = trackConsoleErrors(page);
   await login(page, DEMO.buyer);
-  await useLanguage(page, "ar");
+  await openLanguage(page, "ar");
   await openDrawer(page, arabicFixture.rfq_id);
 
   await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
@@ -73,7 +73,7 @@ test("the drawer renders right-to-left in Arabic with the currency undecided", a
 test("the drawer sets price and currency in one action", async ({ page }) => {
   const errors = trackConsoleErrors(page);
   await login(page, DEMO.buyer);
-  await useLanguage(page, "en");
+  await openLanguage(page, "en");
   await openDrawer(page, englishFixture.rfq_id);
 
   const drawer = page.getByRole("dialog");
@@ -133,7 +133,7 @@ test("the drawer sets price and currency in one action", async ({ page }) => {
 test("the settled drawer reads correctly in Arabic too", async ({ page }) => {
   const errors = trackConsoleErrors(page);
   await login(page, DEMO.buyer);
-  await useLanguage(page, "ar");
+  await openLanguage(page, "ar");
   // Same extraction the previous test just confirmed: price 430 USD, currency decided by a human.
   await openDrawer(page, englishFixture.rfq_id);
 

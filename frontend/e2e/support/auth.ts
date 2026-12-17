@@ -25,7 +25,7 @@ export async function login(page: Page, email: string, password: string = PASSWO
 }
 
 /** Switch the interface language the way the shell does, then reload. */
-export async function useLanguage(page: Page, lang: "ar" | "en"): Promise<void> {
+export async function openLanguage(page: Page, lang: "ar" | "en"): Promise<void> {
   await page.addInitScript((value) => {
     window.localStorage.setItem("procureai.lang", value as string);
   }, lang);

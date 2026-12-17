@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
-import { DEMO, login, useLanguage } from "./support/auth";
-import { REQUEST_TEXT, createReadyRequisition } from "./support/requisition";
+import { DEMO, login, openLanguage } from "./support/auth";
+import { REQUEST_TEXT } from "./support/requisition";
 
 /**
  * One continuous journey through the interface, the way a person would do it.
@@ -29,7 +29,7 @@ test.describe("procurement journey", () => {
     });
 
     await login(page, DEMO.requester);
-    await useLanguage(page, "en");
+    await openLanguage(page, "en");
 
     // 1. The requester types what they need; the platform reads it into lines.
     await page.goto("/requests");

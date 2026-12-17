@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
-import { DEMO, login, useLanguage } from "./auth";
+import { DEMO, login, openLanguage } from "./auth";
 
 /**
  * A requisition created the way a requester creates one: typed in plain language, coded against a
@@ -17,7 +17,7 @@ export const REQUEST_TEXT =
 
 export async function createReadyRequisition(page: Page): Promise<string> {
   await login(page, DEMO.requester);
-  await useLanguage(page, "en");
+  await openLanguage(page, "en");
   await page.goto("/requests");
   await page.getByRole("button", { name: "New request" }).first().click();
   await page.locator("#intake-text").fill(REQUEST_TEXT);

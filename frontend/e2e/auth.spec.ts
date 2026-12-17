@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { DEMO, login, trackConsoleErrors, useLanguage } from "./support/auth";
+import { DEMO, login, trackConsoleErrors, openLanguage } from "./support/auth";
 
 /**
  * Sign-in, sign-out and the Arabic-first interface.
@@ -49,9 +49,9 @@ test.describe("authentication", () => {
 
   test("the interface switches to English and back to Arabic", async ({ page }) => {
     await login(page, DEMO.buyer);
-    await useLanguage(page, "en");
+    await openLanguage(page, "en");
     await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
-    await useLanguage(page, "ar");
+    await openLanguage(page, "ar");
     await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
   });
 });
