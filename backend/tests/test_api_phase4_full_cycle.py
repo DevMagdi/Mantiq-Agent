@@ -25,15 +25,15 @@ from decimal import Decimal
 
 from conftest import unique
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import CountryCallPolicy
-from app.db.session import SessionLocal
 
 
 # --------------------------------------------------------------------------- scene helpers
 async def _open_call_window() -> None:
     """A test-only destination country whose call policy is open all day (no clock dependency)."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         row = (await session.execute(
             select(CountryCallPolicy).where(CountryCallPolicy.country == "ZY")
         )).scalar_one_or_none()
@@ -620,7 +620,7 @@ async def test_another_tenant_sees_none_of_these_conversations(client, buyer, se
 
     mine = (await client.get("/api/v1/inbox", headers=buyer["headers"])).json()
     assert mine["total"] >= 1, "the demo tenant has conversations to leak"
-    async with SessionLocal() as session:
+    async with bound_session(second_tenant.id) as session:
         theirs = await inbox_service.conversations(session, second_tenant)
     assert theirs["total"] == 0
     assert not ({row["thread_id"] for row in theirs["items"]}

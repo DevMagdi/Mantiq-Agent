@@ -158,12 +158,12 @@ async def test_a_portal_link_is_only_minted_for_your_own_supplier(client, buyer,
     import uuid
 
     from sqlalchemy import select
+    from tenant_db import bound_session
 
     from app.db.models.entities import Tenant
-    from app.db.session import SessionLocal
     from app.services.suppliers import create_supplier
 
-    async with SessionLocal() as session:
+    async with bound_session(second_tenant.id) as session:
         other = (await session.execute(select(Tenant).where(Tenant.id == second_tenant.id))).scalar_one()
         foreign = await create_supplier(session, other, name=f"Foreign Supplier {uuid.uuid4().hex[:6]}", name_ar="", country="EG",
                                         city="", website="", categories=[], email="a@foreign.example", phone="",

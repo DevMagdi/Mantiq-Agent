@@ -161,12 +161,22 @@ async def login(session: AsyncSession, *, email: str, password: str, tenant_slug
 
 async def verify_mfa(session: AsyncSession, *, challenge_token: str, code: str, user_agent: str = "",
                      ip: str = "") -> dict:
+    from app.db.session import bind_tenant
+
     try:
         payload = decode_token(challenge_token, "access")
     except ValueError as exc:
         raise Unauthorized("MFA challenge expired. Please sign in again.") from exc
+    # The challenge is completed before any tenant is bound, and `app_user` is invisible without one:
+    # under row-level security the read below matched nothing, so every verification answered 401 and
+    # a user who turned MFA on could never sign in again. The challenge token carries the tenant it
+    # was issued for, so bind that first and refuse a token whose user is not in it.
+    tenant_id = payload.get("tenant_id") or ""
+    if not tenant_id:
+        raise Unauthorized("MFA challenge is not valid.")
+    await bind_tenant(session, tenant_id)
     user = (await session.execute(select(User).where(User.id == payload["sub"]))).scalar_one_or_none()
-    if not user or not user.mfa_enabled:
+    if not user or not user.mfa_enabled or user.tenant_id != tenant_id:
         raise Unauthorized("MFA challenge is not valid.")
     tenant = (await session.execute(select(Tenant).where(Tenant.id == user.tenant_id))).scalar_one()
     secret = decrypt_secret_raw(user.totp_secret) if user.totp_secret else ""
@@ -192,14 +202,25 @@ async def verify_mfa(session: AsyncSession, *, challenge_token: str, code: str, 
 
 
 async def refresh(session: AsyncSession, refresh_token: str, *, user_agent: str = "", ip: str = "") -> dict:
+    from app.db.session import bind_tenant
+
     try:
         payload = decode_token(refresh_token, "refresh")
     except ValueError as exc:
         raise Unauthorized("Session expired. Please sign in again.") from exc
+    # `refresh_session` is tenant-scoped and this route runs before anything has bound a tenant. With
+    # row-level security in force the read below matches nothing, so every refresh answered "Session
+    # revoked" and a session could never outlive its access token. The token carries the tenant it was
+    # issued for, so bind that first and then hold the row to it: a token cannot reach another
+    # tenant's session, and one that names a different user than its own row is refused outright.
+    tenant_id = payload.get("tenant_id") or ""
+    if not tenant_id:
+        raise Unauthorized("Session expired. Please sign in again.")
+    await bind_tenant(session, tenant_id)
     row = (await session.execute(
         select(RefreshSession).where(RefreshSession.jti == payload.get("jti"))
     )).scalar_one_or_none()
-    if not row or row.revoked_at:
+    if not row or row.revoked_at or row.tenant_id != tenant_id or row.user_id != payload.get("sub"):
         raise Unauthorized("Session revoked. Please sign in again.")
     if row.expires_at < datetime.now(UTC).replace(tzinfo=row.expires_at.tzinfo):
         raise Unauthorized("Session expired. Please sign in again.")
@@ -212,14 +233,23 @@ async def refresh(session: AsyncSession, refresh_token: str, *, user_agent: str 
 
 
 async def logout(session: AsyncSession, refresh_token: str) -> None:
+    from app.db.session import bind_tenant
+
     try:
         payload = decode_token(refresh_token, "refresh")
     except ValueError:
         return
+    # Same shape as `refresh`: the row is tenant-scoped and nothing has bound a tenant yet, so the
+    # read matched nothing and sign-out revoked nothing at all while still answering ok. The token
+    # names its tenant, so bind it and hold the row to it.
+    tenant_id = payload.get("tenant_id") or ""
+    if not tenant_id:
+        return
+    await bind_tenant(session, tenant_id)
     row = (await session.execute(
         select(RefreshSession).where(RefreshSession.jti == payload.get("jti"))
     )).scalar_one_or_none()
-    if row:
+    if row and row.tenant_id == tenant_id and row.user_id == payload.get("sub"):
         row.revoked_at = datetime.now(UTC)
         await session.flush()
 

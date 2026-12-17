@@ -6,6 +6,9 @@ import json
 
 from app.core import rate_limit
 
+CSRF_COOKIE = "procureai_csrf"
+REFRESH_COOKIE = "procureai_refresh"
+
 
 async def test_health_and_ready(client) -> None:
     health = await client.get("/health")
@@ -119,8 +122,24 @@ async def test_rate_limiter_blocks_repeated_logins(client, monkeypatch) -> None:
 
 
 async def test_logout_revokes_session(client, buyer) -> None:
+    """Signing out must revoke the refresh session, not only answer 200.
+
+    The status code was all this test ever checked, which is why it stayed green while logout found
+    no row to revoke on the connection a deployment uses: the refresh token kept working afterwards.
+    """
+    csrf = client.cookies.get(CSRF_COOKIE)
+    spent = client.cookies.get(REFRESH_COOKIE)
+    assert spent, "the sign-in must set the refresh cookie"
+
     resp = await client.post("/api/v1/auth/logout", headers=buyer["headers"])
     assert resp.status_code in (200, 204)
+
+    # Logout clears both cookies, so put a matching pair back: the question here is whether the
+    # refresh token itself is dead, not whether a cleared cookie is missing.
+    client.cookies.set(CSRF_COOKIE, csrf, path="/")
+    client.cookies.set(REFRESH_COOKIE, spent, path="/api/v1/auth")
+    replay = await client.post("/api/v1/auth/refresh", headers={"x-csrf-token": csrf})
+    assert replay.status_code == 401, replay.text
 
 
 async def test_revoking_an_unknown_or_foreign_session_is_not_found(client, admin, buyer):

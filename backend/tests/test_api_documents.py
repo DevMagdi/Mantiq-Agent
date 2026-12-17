@@ -21,20 +21,20 @@ from pathlib import Path
 import pytest
 from conftest import unique
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, AuditLog, PurchaseOrder, Supplier, Tenant
-from app.db.session import SessionLocal
 
 ARABIC_RANGE = range(0x0600, 0x0700)
 
 
 async def _tenant() -> Tenant:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
 
 
 async def _seed_po() -> str:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         rfq = (await session.execute(
             select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at))).scalars().first()
@@ -76,7 +76,7 @@ async def _receipt_and_invoice(client, manager, warehouse, finance) -> dict:
 
 
 async def _set_locale(locale: str) -> None:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         tenant.locale = locale
         await session.commit()
@@ -115,7 +115,7 @@ async def test_the_document_downloads_as_a_pdf_named_after_the_record(client, ma
     assert response.content.startswith(b"%PDF"), "the bytes must be a real PDF, not an HTML page"
     assert len(response.content) > 1500, "a one-page document is more than a header"
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         action = f"{kind}.document_downloaded" if kind == "invoice" else "receipt.document_downloaded"
         entry = (await session.execute(

@@ -20,6 +20,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import (
     AuditLog,
@@ -29,7 +30,6 @@ from app.db.models.entities import (
     PurchaseRequisition,
     Tenant,
 )
-from app.db.session import SessionLocal
 from app.services import budget as budget_service
 
 PERIOD = {"period_start": "2026-01-01T00:00:00Z", "period_end": "2026-12-31T00:00:00Z"}
@@ -72,7 +72,7 @@ async def _requisition(client, requester, *, title: str = "Budget coding fixture
 
 async def _set_estimate(pr_id: str, amount: str) -> None:
     """The intake fixture leaves the estimate at zero; a commitment needs something to commit."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         pr = (await session.execute(
             select(PurchaseRequisition).where(PurchaseRequisition.id == pr_id))).scalar_one()
         pr.total_estimate = Decimal(amount)
@@ -80,7 +80,7 @@ async def _set_estimate(pr_id: str, amount: str) -> None:
 
 
 async def _cost_center(tenant_id: str) -> CostCenter:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         centre = CostCenter(tenant_id=tenant_id, code=f"CC{uuid.uuid4().hex[:6]}".upper(),
                             name="Fabrication", name_ar="التصنيع", is_active=True)
         session.add(centre)
@@ -89,7 +89,7 @@ async def _cost_center(tenant_id: str) -> CostCenter:
 
 
 async def _category(tenant_id: str) -> Category:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         category = Category(tenant_id=tenant_id, code=f"CAT-{uuid.uuid4().hex[:6]}",
                             name="Rebar", name_ar="حديد التسليح")
         session.add(category)
@@ -129,7 +129,7 @@ async def test_a_new_envelope_reports_its_cap_and_an_empty_ledger(client, manage
 
 async def test_the_list_state_equals_the_service_derivation(client, manager):
     created = await _create(client, manager, amount="10000")
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = (await session.execute(
             select(Budget).where(Budget.id == created["id"]))).scalar_one()
@@ -202,7 +202,7 @@ async def test_an_unknown_currency_is_refused(client, manager):
 
 
 async def test_another_tenants_envelope_is_not_found(client, manager, second_tenant):
-    async with SessionLocal() as session:
+    async with bound_session(second_tenant.id) as session:
         foreign = await budget_service.create_budget(
             session, second_tenant, code=f"B-{uuid.uuid4().hex[:6]}", name="Foreign",
             name_ar="خارجي", period_start=datetime(2026, 1, 1, tzinfo=UTC),
@@ -227,7 +227,7 @@ async def test_update_recaps_closes_and_audits(client, manager):
     assert body["notes"] == "Q4 top-up"
     assert body["state"]["available"] == "55000.0000"
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         entry = (await session.execute(
             select(AuditLog).where(AuditLog.tenant_id == tenant.id,
@@ -242,7 +242,7 @@ async def test_update_recaps_closes_and_audits(client, manager):
 # ------------------------------------------------------------------ ledger drill-down
 async def test_the_ledger_filters_paginates_and_totals(client, manager):
     created = await _create(client, manager, amount="90000")
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = (await session.execute(
             select(Budget).where(Budget.id == created["id"]))).scalar_one()
@@ -281,7 +281,7 @@ async def test_the_ledger_filters_paginates_and_totals(client, manager):
 
 # ------------------------------------------------------------------ coding
 async def test_coding_a_requisition_resolves_the_envelope_it_charges(client, requester, manager):
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
     centre = await _cost_center(tenant.id)
     category = await _category(tenant.id)
@@ -303,7 +303,7 @@ async def test_coding_a_requisition_resolves_the_envelope_it_charges(client, req
     assert body["budget"]["id"] == budget["id"]
     assert body["budget"]["state"]["available"] == "75000.0000"
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         pr = (await session.execute(
             select(PurchaseRequisition).where(PurchaseRequisition.id == pr_id))).scalar_one()
         assert pr.cost_center_id == centre.id
@@ -316,7 +316,7 @@ async def test_coding_a_requisition_resolves_the_envelope_it_charges(client, req
 
 
 async def test_coding_accepts_a_cost_centre_by_code_and_refuses_an_unknown_one(client, requester):
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
     centre = await _cost_center(tenant.id)
     pr_id = await _requisition(client, requester)
@@ -340,7 +340,7 @@ async def test_coding_accepts_a_cost_centre_by_code_and_refuses_an_unknown_one(c
 
 async def test_a_committed_requisition_cannot_be_recoded(client, requester, manager):
     """Once submit has committed money against the coding, re-coding would orphan that commitment."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
     centre = await _cost_center(tenant.id)
     category = await _category(tenant.id)
@@ -367,7 +367,7 @@ async def test_a_committed_requisition_cannot_be_recoded(client, requester, mana
 
 
 async def test_scope_options_list_active_cost_centres_and_categories(client, requester):
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
     centre = await _cost_center(tenant.id)
     category = await _category(tenant.id)
@@ -413,7 +413,7 @@ async def test_a_grant_lets_one_document_through_and_is_listed_back(client, mana
     document = f"pr-{uuid.uuid4().hex[:8]}"
 
     # Without a grant the commitment is refused with the three numbers a buyer needs.
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = (await session.execute(select(Budget).where(Budget.id == created["id"]))).scalar_one()
         decision = await budget_service.check_and_commit(
@@ -433,7 +433,7 @@ async def test_a_grant_lets_one_document_through_and_is_listed_back(client, mana
     assert body["amount"] == "2000.0000"
 
     # The refusal path now reads the grant and lets the same document through.
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = (await session.execute(select(Budget).where(Budget.id == created["id"]))).scalar_one()
         decision = await budget_service.check_and_commit(
@@ -496,7 +496,7 @@ async def test_revoking_keeps_the_record_and_stops_honouring_it(client, manager,
                                 headers=manager["headers"])).json()
     assert [row["status"] for row in history["items"]] == ["revoked"], "the record is kept"
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = (await session.execute(select(Budget).where(Budget.id == created["id"]))).scalar_one()
         decision = await budget_service.check_and_commit(

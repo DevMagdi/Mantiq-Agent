@@ -14,9 +14,10 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
+from tenant_db import bound_session
+
 from app.api.v1.budget import _sums
 from app.db.models.entities import Tenant
-from app.db.session import SessionLocal
 
 PERIOD = {"period_start": "2026-01-01T00:00:00Z", "period_end": "2026-12-31T00:00:00Z"}
 
@@ -57,7 +58,7 @@ async def test_an_override_cannot_be_revoked_through_another_budget(client, admi
 
 async def test_the_ledger_derivation_is_scoped_to_the_tenant(client, admin):
     budget = await _budget(client, admin)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select_tenant())).scalar_one()
         mine = await _sums(session, tenant.id, [budget["id"]])
         somebody_else = await _sums(session, "00000000-0000-0000-0000-000000000000", [budget["id"]])

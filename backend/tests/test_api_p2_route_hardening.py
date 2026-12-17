@@ -13,13 +13,13 @@ from __future__ import annotations
 
 from conftest import rfq_fixture
 from sqlalchemy import func, select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, P2PStageEvent, Tenant
-from app.db.session import SessionLocal
 
 
 async def _rfq() -> RFQ:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         return (await session.execute(
             select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at))).scalars().first()
@@ -47,7 +47,7 @@ async def test_an_administrator_can_still_export(client, admin):
 
 async def test_a_closed_rfq_cannot_be_reopened_by_a_patch(client, manager):
     rfq = await _rfq()
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         row = (await session.execute(select(RFQ).where(RFQ.id == rfq.id))).scalar_one()
         row.status = "closed"
         await session.commit()
@@ -74,7 +74,7 @@ async def test_a_legal_stage_move_is_still_accepted(client, manager):
 
 async def test_reading_a_lifecycle_does_not_write_one(client, manager):
     rfq = await _rfq()
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         from app.db.models.entities import PurchaseOrder
 
         po = (await session.execute(
@@ -89,7 +89,7 @@ async def test_reading_a_lifecycle_does_not_write_one(client, manager):
         response = await client.get(f"/api/v1/purchase-orders/{po_id}/lifecycle",
                                     headers=manager["headers"])
         assert response.status_code == 200, response.text
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         after = int((await session.execute(
             select(func.count()).select_from(P2PStageEvent)
             .where(P2PStageEvent.po_id == po_id))).scalar_one())

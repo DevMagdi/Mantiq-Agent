@@ -11,14 +11,14 @@ from decimal import Decimal
 
 from conftest import unique
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, PurchaseOrder, Supplier, Tenant
-from app.db.session import SessionLocal
 
 
 async def _seed_po() -> str:
     """A brand-new purchase order so every test owns its delivery history."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         rfq = (await session.execute(
             select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at)

@@ -106,7 +106,8 @@ async def test_mfa_setup_enable_disable_cycle(client, mfa_user):
     assert "access_token" not in challenge.json()
 
     verified = await client.post("/api/v1/auth/mfa/verify", json={
-        "challenge_token": challenge.json()["challenge_token"], "code": totp_now(setup.json()["secret"]),
+        "challenge_token": challenge.json()["challenge_token"],
+        "code": totp_now(setup.json()["secret"]),
     })
     assert verified.status_code == 200 and verified.json().get("access_token")
 
@@ -238,14 +239,14 @@ async def test_a_new_api_key_says_it_is_not_honoured_yet(client, admin):
 async def test_an_empty_scope_list_becomes_read_rather_than_a_scopeless_key(client, admin):
     """The form sends [] when the field is blank; that must not mint a key that can do nothing."""
     from sqlalchemy import select
+    from tenant_db import bound_session
 
     from app.db.models.entities import ApiKey
-    from app.db.session import SessionLocal
 
     created = await client.post("/api/v1/api-keys", headers=admin["headers"],
                                 json={"name": "Blank scopes", "scopes": []})
     assert created.status_code in {200, 201}
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         row = (await session.execute(
             select(ApiKey).where(ApiKey.id == created.json()["id"])
         )).scalar_one()
@@ -266,11 +267,11 @@ async def test_llm_config_requires_admin_permission_and_accepts_override(client,
     finally:
         # The tenant override would otherwise decide the LLM for every later test in this suite.
         from sqlalchemy import delete
+        from tenant_db import bound_session
 
         from app.db.models.entities import LlmProviderConfig, Tenant
-        from app.db.session import SessionLocal
 
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant = (await session.execute(
                 select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
             await session.execute(delete(LlmProviderConfig).where(

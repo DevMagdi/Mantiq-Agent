@@ -13,13 +13,13 @@ from datetime import timedelta
 import pytest
 from conftest import rfq_fixture
 from sqlalchemy import func, select
+from tenant_db import bound_session
 
 from app.db.models.entities import Approval, User
-from app.db.session import SessionLocal
 
 
 async def _approval_count(rfq_id: str) -> int:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return int((await session.execute(
             select(func.count()).select_from(Approval).where(Approval.rfq_id == rfq_id))).scalar_one())
 
@@ -75,7 +75,7 @@ async def test_a_session_that_expires_mid_flow_is_refused(client, manager):
     """A correctly signed token whose life has run out must not open anything."""
     from app.core.security import _encode
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         user = (await session.execute(
             select(User).where(User.id == manager["user"]["id"]))).scalar_one()
         payload = {"sub": user.id, "tenant_id": user.tenant_id, "roles": list(user.roles or []),
@@ -86,7 +86,7 @@ async def test_a_session_that_expires_mid_flow_is_refused(client, manager):
 
 
 async def test_a_user_deactivated_mid_flow_loses_access_at_once(client, manager):
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         user = (await session.execute(
             select(User).where(User.id == manager["user"]["id"]))).scalar_one()
         user.is_active = False
@@ -95,7 +95,7 @@ async def test_a_user_deactivated_mid_flow_loses_access_at_once(client, manager)
         response = await client.get("/api/v1/rfqs", headers=manager["headers"])
         assert response.status_code == 401, response.text
     finally:
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             user = (await session.execute(
                 select(User).where(User.id == manager["user"]["id"]))).scalar_one()
             user.is_active = True
