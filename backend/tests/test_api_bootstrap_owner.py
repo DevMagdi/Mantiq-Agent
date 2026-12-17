@@ -101,7 +101,12 @@ def test_the_generated_credentials_land_where_the_deployment_can_write(tmp_path,
     bootstrap_module._write_dev_credentials([("owner@example.com", "pw", "superadmin")])  # must not raise
     assert any("DEV_CREDENTIALS_PATH" in record.getMessage() for record in caplog.records)
 
-
+#: This test runs the documented command in a process of its own, as the owner, so it needs a real
+#: PostgreSQL owner DSN. The SQLite fallback job has none - it is the dialect job, with no database
+#: service at all - and giving it one would mean running PostgreSQL there for a single test. It carries
+#: the production-shape marker so that job deselects it and `postgres-suite` owns it, where the DSN is
+#: set and the command has to work.
+@pytest.mark.rls_shape
 async def test_the_documented_command_bootstraps_as_the_owner():
     owner_url = os.environ.get("OWNER_DATABASE_URL", "")
     assert owner_url, "OWNER_DATABASE_URL is required: the documented command runs as the owner"
