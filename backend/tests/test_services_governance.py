@@ -175,16 +175,34 @@ async def test_delegate_and_escalate_endpoints(client, manager):
 
 
 async def test_service_level_escalation_marks_overdue():
+    """An overdue step is escalated, rescheduled, and a fresh one is left alone.
+
+    `assert escalated >= 0` could not fail: the count is never negative, so the test proved nothing about
+    whether escalation happened at all. It now pins the exact count for one overdue step and the zero for
+    a step that is not overdue.
+    """
     async with SessionLocal() as session:
         tenant = await _tenant(session)
-        rows = list((await session.execute(
-            select(Approval).where(Approval.tenant_id == tenant.id, Approval.status == "pending").limit(1)
-        )).scalars().all())
-        for row in rows:
-            row.due_at = datetime.now(UTC) - timedelta(days=1)
+        rfq = (await session.execute(
+            select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at))).scalars().first()
+        overdue = Approval(tenant_id=tenant.id, rfq_id=rfq.id, chain_id=None, step_no=1,
+                           approver_role="finance_approver", status="pending",
+                           amount=Decimal("1000"), currency=rfq.currency,
+                           due_at=datetime.now(UTC) - timedelta(days=1))
+        fresh = Approval(tenant_id=tenant.id, rfq_id=rfq.id, chain_id=None, step_no=2,
+                         approver_role="finance_approver", status="pending",
+                         amount=Decimal("1000"), currency=rfq.currency,
+                         due_at=datetime.now(UTC) + timedelta(days=1))
+        session.add_all([overdue, fresh])
+        await session.flush()
+        before_fresh = fresh.due_at
+
         escalated = await approval_service.escalate_overdue(session, tenant)
-        await session.commit()
-        assert escalated >= 0
+
+        assert escalated == 1, "exactly the overdue step is escalated"
+        assert overdue.due_at > datetime.now(UTC), "the escalated step is rescheduled"
+        assert fresh.due_at == before_fresh, "a step that is not overdue is left alone"
+        await session.rollback()
 
 
 async def test_finalize_award_issues_a_po_and_closes_the_rfq():
