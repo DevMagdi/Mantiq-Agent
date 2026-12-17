@@ -154,6 +154,15 @@ async def index_supplier(session: AsyncSession, supplier: Supplier) -> bool:
         return False
     if not vectors:
         return False
+    expected = int(settings.embedding_dimensions)
+    if len(vectors[0]) != expected:
+        # `embed_texts` refuses this at the provider boundary, so a vector reaching here came from
+        # somewhere else (a stub, a replayed response). Refuse it the same way, and refuse it before the
+        # JSON copy is assigned: keeping a vector this deployment cannot store is what made semantic
+        # search answer "nothing" while the supplier row looked fine.
+        log.error("refusing a %s-dimensional vector for supplier=%s: this deployment stores %s",
+                  len(vectors[0]), supplier.id, expected)
+        return False
     supplier.embedding = vectors[0]
     await _write_pgvector(session, supplier.id, vectors[0])
     await session.flush()
@@ -187,7 +196,8 @@ async def rerank(query: str, rows: list[Supplier]) -> list[Supplier]:
     return sorted(rows, key=sort_key, reverse=True)
 
 
-async def _lexical(session: AsyncSession, tenant_id: str, query: str, limit: int) -> list[Supplier]:
+async def _lexical(session: AsyncSession, tenant_id: str, query: str, limit: int,
+                   filters: tuple = ()) -> list[Supplier]:
     """The lexical answer for a query: the same predicate the supplier list filters on.
 
     Used when the vector path cannot answer - provider off, provider failing, no stored vectors, or
@@ -201,12 +211,13 @@ async def _lexical(session: AsyncSession, tenant_id: str, query: str, limit: int
             Supplier.deleted_at.is_(None),
             or_(Supplier.name.ilike(like), Supplier.name_ar.ilike(like),
                 Supplier.city.ilike(like), cast(Supplier.categories, String).ilike(like)),
+            *filters,
         ).order_by(Supplier.overall_score.desc(), Supplier.name.asc()).limit(limit)
     )).scalars().all())
 
 
 async def nearest(session: AsyncSession, tenant_id: str, query: str, *, limit: int = 20,
-                  floor: float = 0.2) -> list[Supplier]:
+                  floor: float = 0.2, filters: tuple = ()) -> list[Supplier]:
     """Suppliers closest to ``query`` when the lexical filter matched nothing.
 
     PostgreSQL uses ``embedding_vec <=>`` (the HNSW index). Everywhere else the
@@ -215,6 +226,11 @@ async def nearest(session: AsyncSession, tenant_id: str, query: str, *, limit: i
     When no vector can be used - the provider is off or failing, the tenant has no stored vectors, or
     the only vectors are of a width this deployment cannot store - the answer comes from the lexical
     index instead of an empty list. A dead vector path must not look like "no supplier matches".
+
+    ``filters`` carries the caller's own conditions (country, status, category) and is applied on both
+    paths. A search that says "in Saudi Arabia" must not answer with a supplier in Egypt because the
+    keyword index happened to miss: the vector query used to select by tenant and deleted_at only, so
+    a semantic result could sit outside the filter the caller asked for.
     """
     if not query.strip() or not provider_configured():
         return []
@@ -222,9 +238,9 @@ async def nearest(session: AsyncSession, tenant_id: str, query: str, *, limit: i
         vectors = await embed_texts([query])
     except Exception as exc:
         log.warning("embedding nearest skipped, answering from the lexical index: %s", exc)
-        return await _lexical(session, tenant_id, query, limit)
+        return await _lexical(session, tenant_id, query, limit, filters)
     if not vectors:
-        return await _lexical(session, tenant_id, query, limit)
+        return await _lexical(session, tenant_id, query, limit, filters)
     query_vec = vectors[0]
     bind = session.get_bind()
     if bind.dialect.name == "postgresql":
@@ -237,7 +253,9 @@ async def nearest(session: AsyncSession, tenant_id: str, query: str, *, limit: i
                     "ORDER BY embedding_vec <=> CAST(:vector AS vector) "
                     "LIMIT :limit"
                 ),
-                {"tenant": tenant_id, "vector": literal, "limit": limit},
+                # A wider candidate window, because the caller's filters are applied when the rows are
+                # loaded: filtering a page that was already cut to `limit` would silently shrink it.
+                {"tenant": tenant_id, "vector": literal, "limit": max(limit * 5, limit)},
             )
         except Exception as exc:  # noqa: BLE001 - a search must degrade, not fail the request
             # pgvector refuses a comparison between different widths ("different vector dimensions"),
@@ -246,24 +264,25 @@ async def nearest(session: AsyncSession, tenant_id: str, query: str, *, limit: i
             # turning a misconfigured provider into a 500.
             log.error("nearest could not compare vectors for tenant=%s, answering from the lexical "
                       "index: %s", tenant_id, exc)
-            return await _lexical(session, tenant_id, query, limit)
+            return await _lexical(session, tenant_id, query, limit, filters)
         ids = [row[0] for row in found]
         if not ids:
             log.warning("nearest found no stored vector for tenant=%s; answering from the lexical index",
                         tenant_id)
-            return await _lexical(session, tenant_id, query, limit)
+            return await _lexical(session, tenant_id, query, limit, filters)
         rows = list((await session.execute(
-            select(Supplier).where(Supplier.id.in_(ids))
+            select(Supplier).where(Supplier.id.in_(ids), *filters)
         )).scalars().all())
         order = {supplier_id: index for index, supplier_id in enumerate(ids)}
         rows.sort(key=lambda supplier: order.get(supplier.id, len(ids)))
-        return rows
+        return rows[:limit]
 
     rows = list((await session.execute(
         select(Supplier).where(
             Supplier.tenant_id == tenant_id,
             Supplier.deleted_at.is_(None),
             Supplier.embedding.is_not(None),
+            *filters,
         )
     )).scalars().all())
     scored: list[tuple[float, Supplier]] = []
@@ -276,5 +295,5 @@ async def nearest(session: AsyncSession, tenant_id: str, query: str, *, limit: i
             scored.append((similarity, supplier))
     scored.sort(key=lambda item: item[0], reverse=True)
     if not scored:
-        return await _lexical(session, tenant_id, query, limit)
+        return await _lexical(session, tenant_id, query, limit, filters)
     return [supplier for _similarity, supplier in scored[:limit]]

@@ -212,16 +212,21 @@ async def search_suppliers(session: AsyncSession, tenant_id: str, query: str = "
     from sqlalchemy import String, cast
 
     filters = [Supplier.tenant_id == tenant_id, Supplier.deleted_at.is_(None)]
+    # The caller's own conditions, kept apart from the query's lexical predicate: the semantic path
+    # must honour country/status/category while *not* being restricted to keyword matches, which is
+    # the whole reason it exists.
+    scope: list = []
     if query:
         like = f"%{query.strip()}%"
         filters.append(or_(Supplier.name.ilike(like), Supplier.name_ar.ilike(like),
                            Supplier.city.ilike(like), cast(Supplier.categories, String).ilike(like)))
     if country:
-        filters.append(Supplier.country == country)
+        scope.append(Supplier.country == country)
     if status:
-        filters.append(Supplier.status == status)
+        scope.append(Supplier.status == status)
     if category:
-        filters.append(cast(Supplier.categories, String).ilike(f"%{category}%"))
+        scope.append(cast(Supplier.categories, String).ilike(f"%{category}%"))
+    filters.extend(scope)
     total = (await session.execute(select(func.count()).select_from(Supplier).where(*filters))).scalar_one()
     # Embeddings, when configured, re-rank the lexical hits. With the provider off this is the
     # original score-ordered page, unchanged.
@@ -234,7 +239,7 @@ async def search_suppliers(session: AsyncSession, tenant_id: str, query: str = "
             .limit(window)
         )).scalars().all())
         if not rows:
-            found = await nearest(session, tenant_id, query, limit=window)
+            found = await nearest(session, tenant_id, query, limit=window, filters=tuple(scope))
             return found[offset:offset + limit], len(found)
         ranked = await rerank(query, rows)
         return ranked[offset:offset + limit], int(total)

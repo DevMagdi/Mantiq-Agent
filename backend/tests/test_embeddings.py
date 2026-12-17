@@ -186,6 +186,11 @@ async def test_nearest_survives_a_vector_the_database_refuses(monkeypatch):
     provider that changes width after rows already hold 1536-dimensional vectors is a database error
     on the query side, not an empty result. Guarding the provider boundary is not enough: the search
     itself has to answer from the lexical index.
+
+    Read the coverage honestly: only the prepared PostgreSQL shape reaches the pgvector refusal. On the
+    SQLite fallback `nearest()` never enters the postgres branch, so what this test proves there is the
+    cosine path - `cosine()` scores a width mismatch 0.0, no row clears the floor, and the answer comes
+    from the lexical index. The pgvector branch is covered in the prepared shape only.
     """
     import app.services.embeddings as embeddings
     from app.services.embeddings import nearest
@@ -206,4 +211,52 @@ async def test_nearest_survives_a_vector_the_database_refuses(monkeypatch):
         monkeypatch.setattr(embeddings, "embed_texts", _four_wide)
         found = await nearest(session, tenant_id, "Nile Steel")
         assert [row.id for row in found] == [steel.id]
+        await session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_a_filtered_search_does_not_return_a_supplier_outside_the_filter_on_the_vector_path(
+        monkeypatch):
+    """The semantic path honours the caller's filters, not only the tenant.
+
+    The vector query selected by tenant and `deleted_at` alone, so a search that asked for one country
+    could answer with a supplier in another as soon as the keyword index missed - which is exactly when
+    the semantic path runs.
+    """
+    vendor = Embeddings()
+    tenant_id = await tenant_id_for("nile")
+    async with embed_server(vendor):
+        _enable(monkeypatch, vendor)
+        async with bound_session(tenant_id) as session:
+            tenant = await session.get(Tenant, tenant_id)
+            await create_supplier(session, tenant, name="Nile Steel Works", categories=["rebar"],
+                                  country="EG", status="approved")
+            await session.flush()
+            rows, total = await search_suppliers(session, tenant_id, "semantic-query-token",
+                                                 country="SA")
+            assert (rows, total) == ([], 0)
+            await session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_a_filtered_search_does_not_return_a_supplier_outside_the_filter_on_the_fallback_path(
+        monkeypatch):
+    """The lexical fallback keeps the same filters: degrading must not widen the result set."""
+    import app.services.embeddings as embeddings
+
+    monkeypatch.setattr(settings, "embedding_provider", "openai_compatible")
+    monkeypatch.setattr(settings, "embedding_api_key", "sk-test")
+
+    async def _four_wide(_texts):  # noqa: ANN001, ANN202 - a provider this deployment cannot store
+        return [[1.0, 0.0, 0.0, 0.0]]
+
+    tenant_id = await tenant_id_for("nile")
+    async with bound_session(tenant_id) as session:
+        tenant = await session.get(Tenant, tenant_id)
+        monkeypatch.setattr(embeddings, "embed_texts", _four_wide)
+        await create_supplier(session, tenant, name="Nile Steel Works", categories=["rebar"],
+                              country="EG", status="approved")
+        await session.flush()
+        rows, total = await search_suppliers(session, tenant_id, "Nile Steel", country="SA")
+        assert (rows, total) == ([], 0)
         await session.rollback()
