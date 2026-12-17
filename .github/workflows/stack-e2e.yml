@@ -333,7 +333,7 @@ jobs:
 
           from sqlalchemy import text
 
-          from app.adapters import registry
+          from app.adapters.base import registry
           from app.core.config import settings
           from app.db.session import SessionLocal
 
