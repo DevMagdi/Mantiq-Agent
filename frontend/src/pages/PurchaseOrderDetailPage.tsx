@@ -284,12 +284,14 @@ export default function PurchaseOrderDetailPage() {
       <ConfirmDialog
         open={cancelOpen}
         onClose={() => setCancelOpen(false)}
-        onConfirm={() => cancel.mutate()}
+        onConfirm={() => {
+          setCancelOpen(false);
+          cancel.mutate();
+        }}
         title={t("purchaseOrders.cancelTitle")}
         body={t("purchaseOrders.cancelBody")}
         confirmLabel={t("purchaseOrders.cancelConfirm")}
         cancelLabel={t("common.cancel")}
-        busy={cancel.isPending}
         confirmDisabled={!cancelReason.trim() || !obligations}
       >
         <div className="space-y-3">
