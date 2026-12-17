@@ -1,0 +1,329 @@
+name: Stack E2E
+
+# The question this workflow answers is not "does the code pass its tests" but "does the thing we
+# ship come up and work". It deploys `deploy/docker-compose.yml` exactly as a single-node install
+# would - Postgres with the least-privilege roles, Redis, MinIO, the migration job, the API, the
+# Celery worker and beat, the OTel collector, and the nginx container that serves the built bundle -
+# waits for the API to report itself ready, and then drives the whole browser suite against
+# `http://localhost:8080`, i.e. through nginx, the way a client's browser reaches the product.
+#
+# No dev server, no `vite preview`, no test harness: the bundle under test is the one the `web`
+# image built, and the API under test is the container connecting as `procureai_login` with row-level
+# security in force. Two steps prove those two claims instead of assuming them, and both fail the
+# job: `Prove the API runs as the least-privilege role with RLS enforced` and
+# `Prove the web container serves the built bundle`.
+#
+# Dispatch-only on purpose. A push trigger would rebuild a stack on every commit, and the runs worth
+# pointing at are the ones somebody asked for; three dispatches of this workflow are three runs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: Why this run exists (shown in the run title)
+        required: false
+        default: ""
+
+run-name: "stack e2e: ${{ inputs.note || 'dispatch' }}"
+
+permissions:
+  contents: read
+
+env:
+  COMPOSE_FILE: deploy/docker-compose.yml
+  # The stack's own credentials. They are per-run and disposable: `docker compose down -v` at the
+  # end of the job destroys the database they protect.
+  POSTGRES_PASSWORD: ci-postgres-password
+  SECRET_KEY: ci-secret-key-0123456789abcdef0123456789
+  ENCRYPTION_MASTER_KEY: ci-only-master-key-0123456789abcdef0123456789
+  # Migrations, bootstrap and the demo seed run as the database owner (the role the postgres image
+  # creates). The API never uses this URL: it connects as `procureai_login`, which inherits
+  # `procureai_app` and is therefore subject to every tenant policy.
+  OWNER_DATABASE_URL: postgresql+asyncpg://procureai:ci-postgres-password@db:5432/procureai
+  # The suite points at the `web` container's published port, so every request the browser makes
+  # crosses nginx (`/api/` -> api:8000, `/ws` -> api:8000) instead of talking to the API directly.
+  E2E_BASE_URL: http://localhost:8080
+
+jobs:
+  stack:
+    name: Shipped stack + full browser suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # Compose reads `deploy/.env` (the project directory of the compose file). Only the values the
+      # stack genuinely needs are set here; APP_DB_PASSWORD/AUTH_DB_PASSWORD are deliberately left
+      # out because `deploy/initdb/10-app-role.sh` runs inside the db container, which is not given
+      # them, so changing them here would give the API a password the role does not have.
+      - name: Write the stack's environment file
+        run: |
+          cat > deploy/.env <<EOF
+          APP_ENV=dev
+          POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+          SECRET_KEY=${SECRET_KEY}
+          ENCRYPTION_MASTER_KEY=${ENCRYPTION_MASTER_KEY}
+          # The accounting module is a deployment switch: with it off the module does not exist at
+          # all (no routes, no permissions, no journal side effects), and the browser suite visits
+          # /accounting, /accounting/reports and /accounting/setup. This is the stack's own switch,
+          # forwarded by deploy/docker-compose.yml - not a test-only override.
+          ACCOUNTING_ENABLED=true
+          EOF
+          cat deploy/.env | sed 's/^\(SECRET_KEY\|ENCRYPTION_MASTER_KEY\)=.*/\1=***/'
+
+      - name: Build and start the shipped stack
+        run: |
+          docker compose up -d --build
+          docker compose ps -a
+
+      # `/ready` (not `/api/v1/ready`): the readiness probe is mounted on the app itself
+      # (`app/main.py::_install_system_routes`), and `deploy/nginx.conf` proxies only `/api/` and
+      # `/ws`, so the probe is polled on the API's published port. It is a real check - it runs
+      # `SELECT 1` on the least-privilege connection - so a 200 here means the database is reachable
+      # as `procureai_login`, not just that the process is listening.
+      #
+      # The wait is bounded and it fails on the first dead container instead of sleeping through it:
+      # a one-shot service that exited non-zero (the `migrate` job, say) can never be waited out.
+      - name: Wait for the API to be ready
+        run: |
+          set -u
+          deadline=$((SECONDS + 300))
+          while [ $SECONDS -lt $deadline ]; do
+            if body=$(curl -fsS --max-time 5 http://localhost:8000/ready 2>/dev/null); then
+              echo "ready: $body"
+              exit 0
+            fi
+            bad=$(docker compose ps -a --format '{{.Service}} {{.State}} {{.ExitCode}}' \
+                  | awk '$2 ~ /exited/ && $3 != 0 {print $1" (exit "$3")"}')
+            if [ -n "$bad" ]; then
+              echo "::error::a container exited non-zero before the API was ready: $bad"
+              docker compose ps -a
+              for service in $(echo "$bad" | awk '{print $1}'); do
+                echo "----- logs: $service"
+                docker compose logs --no-color "$service" || true
+              done
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "::error::the API never answered /ready within 300s"
+          docker compose ps -a
+          docker compose logs --no-color --tail 200 db migrate api || true
+          exit 1
+
+      # The demo tenant and its users, the second tenant the cross-tenant spec needs, and the seeded
+      # requisition/RFQ history the screens read. All of it as the owner role: the API role has no
+      # DDL and no cross-tenant write, which is the point of it.
+      - name: Bootstrap and seed the demo tenants as the owning role
+        run: |
+          set -eu
+          owner() {
+            docker compose exec -T -e DATABASE_URL="$OWNER_DATABASE_URL" api "$@"
+          }
+          # `bootstrap` prints a generated SuperAdmin password; it goes to a file rather than the log.
+          if ! owner procureai bootstrap --demo > /tmp/bootstrap.json 2>/tmp/bootstrap.err; then
+            echo "::error::bootstrap failed"; cat /tmp/bootstrap.err /tmp/bootstrap.json; exit 1
+          fi
+          head -c 300 /tmp/bootstrap.json; echo
+          owner procureai seed-demo
+          owner procureai create-tenant "E2E Two" e2e-two
+          owner procureai seed-demo --slug e2e-two
+
+      # verification-drawer.spec.ts reads `frontend/e2e/.seeded-rfq.json` at module scope and aborts
+      # the whole suite's collection without it. The fixture is written by a script that lives in
+      # backend/scripts and is not in the image, so it is copied in and run inside the API container,
+      # against the same database the stack uses, then copied back out.
+      - name: Seed the drawer fixture from inside the API container
+        run: |
+          set -eu
+          docker compose cp backend/scripts/seed_drawer_fixture.py api:/tmp/seed_drawer_fixture.py
+          docker compose exec -T \
+            -e DATABASE_URL="$OWNER_DATABASE_URL" \
+            -e SEED_OUT=/tmp/seeded-rfq.json \
+            api python /tmp/seed_drawer_fixture.py
+          docker compose cp api:/tmp/seeded-rfq.json frontend/e2e/.seeded-rfq.json
+          python3 -c "import json,sys; d=json.load(open('frontend/e2e/.seeded-rfq.json')); print('fixtures:', len(d['fixtures'])); assert len(d['fixtures']) >= 2"
+
+      # Not a test of the app: a test of the claim that this environment is the one we say it is.
+      # If the API were connected as the database owner, every policy would be bypassed and the suite
+      # would prove nothing about tenant isolation while staying green.
+      - name: Prove the API runs as the least-privilege role with RLS enforced
+        run: |
+          docker compose exec -T api python - <<'PY'
+          import asyncio
+
+          from sqlalchemy import text
+
+          from app.db.session import SessionLocal
+
+
+          async def main() -> None:
+              async with SessionLocal() as session:
+                  user = (await session.execute(text("SELECT current_user"))).scalar_one()
+                  bypass, superuser = (await session.execute(text(
+                      "SELECT rolbypassrls, rolsuper FROM pg_roles WHERE rolname = current_user"
+                  ))).one()
+                  rows = (await session.execute(text(
+                      "SELECT c.relname, c.relrowsecurity AND c.relforcerowsecurity AS forced "
+                      "FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' "
+                      "WHERE c.relkind = 'r'"
+                  ))).all()
+                  # The API's own view of the refresh/session tables is tenant-scoped too, so this is
+                  # the same query a request makes, on the same pool.
+                  rls_setting = (await session.execute(text("SHOW row_security"))).scalar_one()
+
+              protected = {name for name, forced in rows if forced}
+              uncovered = {name for name, forced in rows if not forced}
+              print(f"current_user={user} rolbypassrls={bypass} rolsuper={superuser} row_security={rls_setting}")
+              print(f"tenant-scoped tables: {len(rows)}, forced policies: {len(protected)}")
+              if uncovered:
+                  print(f"warning: tenant-scoped tables without a forced policy: {sorted(uncovered)}")
+              assert user == "procureai_login", f"the API must connect as procureai_login, not {user}"
+              assert not bypass and not superuser, f"{user} bypasses row level security"
+              assert rls_setting == "on", f"row_security is {rls_setting}"
+              assert len(protected) >= 79, (
+                  f"only {len(protected)} of {len(rows)} tenant-scoped tables enforce their policy")
+
+
+          asyncio.run(main())
+          PY
+
+      # The `web` image is nginx serving `frontend/dist` from the multi-stage build. A `vite preview`
+      # server, a dev server or a stale image all answer 200 on `/`, so the assertions are about what
+      # is actually served: a hashed module bundle under /assets/, the shipped cache policy on it, a
+      # 404 for a fingerprint that does not exist, and no dev-only entry in the HTML.
+      - name: Prove the web container serves the built bundle
+        run: |
+          set -uo pipefail
+          BASE=http://localhost:8080
+          fail() { echo "::error::$1"; exit 1; }
+
+          html=$(curl -fsS "$BASE/") || fail "GET $BASE/ failed"
+          echo "--- served index.html (first 400 bytes)"
+          printf '%s' "$html" | head -c 400; echo
+
+          asset=$(printf '%s' "$html" | grep -oE '/assets/[A-Za-z0-9._-]+\.js' | head -1)
+          [ -n "$asset" ] || fail "the served index.html references no /assets/*.js bundle"
+          printf '%s' "$asset" | grep -qE '^/assets/index-[A-Za-z0-9_-]{6,}\.js$' \
+            || fail "the entry bundle is not a content-hashed asset: $asset"
+          echo "entry bundle: $asset"
+
+          for marker in '/@vite/client' 'src/main.tsx' '@react-refresh' '/@fs/'; do
+            if printf '%s' "$html" | grep -qF "$marker"; then
+              fail "the served index.html carries the dev entry '$marker'"
+            fi
+          done
+
+          headers=$(curl -fsSI "$BASE$asset") || fail "HEAD $asset failed"
+          status=$(curl -s -o /tmp/bundle.js -w '%{http_code}' "$BASE$asset")
+          [ "$status" = "200" ] || fail "$asset answered $status"
+          printf '%s' "$headers" | grep -qi '^content-type:.*javascript' \
+            || fail "$asset is not served as javascript"
+          printf '%s' "$headers" | grep -qi '^cache-control:.*immutable' \
+            || fail "$asset is missing the shipped immutable cache policy (deploy/nginx.conf)"
+          size=$(wc -c < /tmp/bundle.js)
+          [ "$size" -gt 50000 ] || fail "$asset is only $size bytes: not a production bundle"
+          echo "bundle: $size bytes, javascript, immutable"
+
+          css=$(printf '%s' "$html" | grep -oE '/assets/[A-Za-z0-9._-]+\.css' | head -1)
+          [ -n "$css" ] || fail "the served index.html references no /assets/*.css bundle"
+          curl -fsS -o /dev/null "$BASE$css" || fail "$css did not load"
+          echo "stylesheet: $css"
+
+          miss=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/assets/does-not-exist-000000.js")
+          [ "$miss" = "404" ] || fail "a missing fingerprint answered $miss instead of 404 (SPA fallback is masking asset misses)"
+
+          # The SPA itself still resolves deep links through the shell, which is the other half of
+          # the same config.
+          deep=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/rfqs")
+          [ "$deep" = "200" ] || fail "a deep link answered $deep instead of the SPA shell"
+          echo "bundle proof: OK"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install the frontend toolchain
+        working-directory: frontend
+        run: npm ci
+
+      # The whole suite, no spec filter: every file in frontend/e2e. `e2e:local` is the CDN-less
+      # Chromium path the repository already uses (the browser ships through the npm registry), so
+      # the job needs no Playwright CDN and no apt step. With E2E_BASE_URL set, playwright.config.ts
+      # starts no server of its own - it drives the deployed stack.
+      - name: Run the full browser suite against the deployed stack
+        working-directory: frontend
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: e2e-results.json
+        run: npm run e2e:local -- --reporter=line,json
+
+      # A skipped spec is a leg that did not run, and a pass on retry is not a pass: the retry hides
+      # an intermittent failure that a client would eventually see. The counts are printed either
+      # way, so a green job still says how much ran.
+      - name: Fail on skipped, flaky or failed specs
+        if: always()
+        working-directory: frontend
+        run: |
+          node -e '
+            const fs = require("fs");
+            if (!fs.existsSync("e2e-results.json")) {
+              console.error("::error::the suite produced no JSON report");
+              process.exit(1);
+            }
+            const r = require("./e2e-results.json");
+            const s = r.stats || {};
+            console.log(`expected ${s.expected}, skipped ${s.skipped}, unexpected ${s.unexpected}, flaky ${s.flaky}`);
+            const byFile = {};
+            for (const suite of r.suites || []) {
+              const walk = (node) => {
+                for (const spec of node.specs || []) {
+                  const file = node.file || spec.file || "?";
+                  byFile[file] = (byFile[file] || 0) + 1;
+                }
+                for (const child of node.suites || []) walk(child);
+              };
+              walk(suite);
+            }
+            for (const [file, count] of Object.entries(byFile).sort()) console.log(`  ${count}  ${file}`);
+            const total = Object.values(byFile).reduce((a, b) => a + b, 0);
+            console.log(`collected ${total} tests from ${Object.keys(byFile).length} spec files`);
+            if ((s.expected || 0) < 30) { console.error("::error::the suite ran fewer tests than the repository holds"); process.exit(1); }
+            if ((s.skipped || 0) > 0) { console.error("::error::a spec was skipped instead of run"); process.exit(1); }
+            if ((s.unexpected || 0) > 0) { console.error("::error::a spec failed"); process.exit(1); }
+            if ((s.flaky || 0) > 0) { console.error("::error::a spec only passed on retry"); process.exit(1); }
+          '
+
+      # Everything a person needs to explain a red run, kept while the stack is still up.
+      - name: Capture the stack's logs and state
+        if: failure()
+        run: |
+          mkdir -p stack-artifacts
+          docker compose ps -a > stack-artifacts/compose-ps.txt 2>&1 || true
+          docker compose logs --no-color --timestamps > stack-artifacts/stack.log 2>&1 || true
+          for service in db redis minio migrate api worker beat web otel-collector; do
+            docker compose logs --no-color --timestamps "$service" > "stack-artifacts/$service.log" 2>&1 || true
+          done
+          ls -l stack-artifacts
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: stack-e2e-failure
+          path: |
+            stack-artifacts
+            frontend/playwright-report
+            frontend/test-results
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stack-e2e-report
+          path: frontend/e2e-results.json
+          retention-days: 14
+
+      - name: Tear the stack down
+        if: always()
+        run: docker compose down -v --remove-orphans || true
