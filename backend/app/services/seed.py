@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import hash_password
 from app.db.models.entities import (
+    RFQ,
     Approval,
     ApprovalChain,
     BenchmarkPrice,
@@ -29,46 +30,16 @@ from app.db.models.entities import (
     User,
 )
 from app.services import invoicing, receiving
-from app.services.catalog_data import CATEGORIES, DEMO_PLANTS, DEMO_SUPPLIERS
+from app.services.catalog_data import CATEGORIES, DEMO_DATA_NOTE, DEMO_PLANTS, DEMO_SUPPLIERS
 from app.services.intake import answer_clarification, ask_clarifications, create_pr
 from app.services.negotiation import upsert_policy
+from app.services.offers import write_offer
 from app.services.po import create_po_for_offer
 from app.services.rfq import create_rfq_from_pr, dispatch_rfq
 from app.services.suppliers import create_supplier
 
 log = logging.getLogger("procureai.seed")
 random.seed(11)
-
-EXTRA_SUPPLIER_NAMES = [
-    ("El-Mahmoudia Metals", "المحمودية للمعادن", "EG", "Cairo", "STEEL"),
-    ("Helwan Steel Works", "حديد حلوان", "EG", "Helwan", "STEEL"),
-    ("Sinai Packaging", "سيناء للتغليف", "EG", "Ismailia", "PACKAGING"),
-    ("Modern Carton Co.", "الحديثة للكرتون", "EG", "10th of Ramadan", "PACKAGING"),
-    ("Misr Lubricants", "مصر للزيوت", "EG", "Cairo", "LUBRICANTS"),
-    ("Gulf Oil Egypt", "جلف أويل مصر", "EG", "Alexandria", "LUBRICANTS"),
-    ("Cairo Bearing House", "دار القاهرة للرولمان", "EG", "Cairo", "SPARE_PARTS"),
-    ("Delta Pumps", "دلتا للمضخات", "EG", "Tanta", "SPARE_PARTS"),
-    ("Nile Electrical", "النيل للكهرباء", "EG", "Giza", "ELECTRICAL"),
-    ("Emirates Cable Co.", "الإمارات للكابلات", "AE", "Dubai", "ELECTRICAL"),
-    ("Jeddah Industrial", "جدة الصناعية", "SA", "Jeddah", "MRO"),
-    ("Kuwait Supplies House", "بيت التوريدات الكويتي", "KW", "Kuwait City", "MRO"),
-    ("Ramadan Industrial Co.", "رمضان للتوريدات الصناعية", "EG", "10th of Ramadan", "MRO"),
-    ("El-Sewedy Cables", "السويدي للكابلات", "EG", "Cairo", "ELECTRICAL"),
-    ("Alexandria Bearings", "الإسكندرية للرولمان", "EG", "Alexandria", "SPARE_PARTS"),
-    ("Port Said Trading", "بورسعيد للتجارة", "EG", "Port Said", "MRO"),
-    ("Giza Plastics", "الجيزة للبلاستيك", "EG", "Giza", "PACKAGING"),
-    ("Suez Steel Traders", "تجار حديد السويس", "EG", "Suez", "STEEL"),
-    ("Abu Dhabi Industrial", "أبوظبي الصناعية", "AE", "Abu Dhabi", "MRO"),
-    ("Riyadh Metals", "الرياض للمعادن", "SA", "Riyadh", "STEEL"),
-    ("Nile Cement Traders", "تجار أسمنت النيل", "EG", "Cairo", "MRO"),
-    ("Obour Industrial Supplies", "العبور للتوريدات", "EG", "Obour", "MRO"),
-    ("Egypt Safety Equipment", "مصر لمعدات السلامة", "EG", "Cairo", "MRO"),
-    ("Damanhour Packaging", "دمنهور للتغليف", "EG", "Damanhour", "PACKAGING"),
-    ("Tanta Metals", "طنطا للمعادن", "EG", "Tanta", "STEEL"),
-    ("Saudi Lubricants", "الزيوت السعودية", "SA", "Dammam", "LUBRICANTS"),
-    ("Gulf Bearings", "الخليج للرولمان", "AE", "Sharjah", "SPARE_PARTS"),
-]
-
 
 def _make_price_history(session: AsyncSession, tenant: Tenant, item_key: str, base_price: float,
                         supplier_id: str | None, months: int = 8) -> None:
@@ -100,6 +71,64 @@ def _warehouse_name(tenant: Tenant, english: str, arabic: str) -> str:
     from app.services import documents
 
     return arabic if documents.is_rtl(tenant) else english
+
+
+def _ago(days: int = 0, hours: int = 0) -> datetime:
+    """A moment before the seed ran, for a story whose dates have to be in the past."""
+    return datetime.now(UTC) - timedelta(days=days, hours=hours)
+
+
+async def _backdate_rfq(session: AsyncSession, rfq: RFQ, *, created: datetime, sent: datetime,
+                        replied: datetime, closed: datetime | None = None,
+                        actor_id: str | None = None) -> None:
+    """Write one RFQ's timeline as one story, in order.
+
+    `dispatch_rfq` stamps the send at the moment the seed runs, while the events around it are
+    backdated, so the seeded rows used to say an RFQ was sent now, answered before it was sent, and
+    closed eleven days ago. A reviewer reading the rows - and a client reading the stage history -
+    sees the inversion. Everything that carries a time on this RFQ is therefore set here, together,
+    from the same three or four moments:
+
+        created  <=  sent  <=  replied  <=  closed
+
+    The offers are stamped just after the reply they came from, and the invitations carry the send
+    they were actually sent at and the reply they actually got.
+    """
+    if not (created <= sent <= replied and (closed is None or replied <= closed)):
+        raise ValueError("seed timeline out of order")
+    actor = actor_id or "system"
+    rfq.created_at = created
+    rfq.sent_at = sent
+    rfq.closed_at = closed
+    rfq.updated_at = closed or replied
+    stages = [
+        {"stage": "draft", "at": created.isoformat(), "actor": actor},
+        {"stage": "sent", "at": sent.isoformat(), "actor": actor},
+        {"stage": "replied", "at": replied.isoformat(), "actor": "system"},
+    ]
+    if closed is not None:
+        stages.append({"stage": "closed", "at": closed.isoformat(), "actor": actor})
+    rfq.stage_history = stages
+    rfq.status = "closed" if closed is not None else "replied"
+
+    answered = replied + timedelta(minutes=7)
+    for invitation in (await session.execute(
+        select(RFQSupplier).where(RFQSupplier.rfq_id == rfq.id)
+    )).scalars().all():
+        invitation.sent_at = sent
+        if invitation.status == "responded":
+            invitation.responded_at = replied
+    offers = list((await session.execute(
+        select(Offer).where(Offer.rfq_id == rfq.id)
+    )).scalars().all())
+    for offer in offers:
+        offer.created_at = answered
+        offer.updated_at = answered
+        for line in (await session.execute(
+            select(OfferLine).where(OfferLine.offer_id == offer.id)
+        )).scalars().all():
+            line.created_at = answered
+    await session.flush()
 
 
 async def _seed_delivery(session: AsyncSession, tenant: Tenant, po, users: dict[str, User]) -> None:
@@ -221,21 +250,27 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
         users[role] = user
     await session.flush()
 
-    supplier_defs = list(DEMO_SUPPLIERS) + [
-        {"name": name, "name_ar": name_ar, "country": country, "city": city, "category": category,
-         "score": random.randint(65, 92), "website": f"https://{name.lower().replace(' ', '-').replace('.', '')}.example.com",
-         "email": f"sales@{name.lower().replace(' ', '')[:18]}.example.com",
-         "phone": f"+20 1{random.randint(0, 2)} {random.randint(100, 999)} {random.randint(1000, 9999)}",
-         "language": "ar"}
-        for name, name_ar, country, city, category in EXTRA_SUPPLIER_NAMES
-    ]
+    # The master data a client recognises: firms named the way this market names them, a governorate
+    # and an industrial zone, the phone prefix that zone uses, and the two registration numbers a
+    # buyer checks on a quote's letterhead. Every one of them is invented and says so (`DEMO_DATA_NOTE`).
     suppliers: list[Supplier] = []
-    for _index, definition in enumerate(supplier_defs):
+    for _index, definition in enumerate(DEMO_SUPPLIERS):
         supplier = await create_supplier(
             session, tenant, name=definition["name"], name_ar=definition["name_ar"],
-            country=definition["country"], city=definition["city"], website=definition["website"],
-            email=definition["email"], phone=definition["phone"], language=definition.get("language", "ar"),
-            categories=[definition["category"]], confidence=0.95, created_by=users["buyer"].id,
+            legal_name=definition.get("legal_name", ""),
+            country=definition["country"], city=definition["city"],
+            city_ar=definition.get("city_ar", ""), address=definition.get("address", ""),
+            website=definition["website"], email=definition["email"], phone=definition["phone"],
+            language=definition.get("language", "ar"), categories=[definition["category"]],
+            vat_id=definition.get("vat_id"),
+            commercial_registry_no=definition.get("commercial_registry_no"),
+            commercial_registry_office=definition.get("governorate"),
+            commercial_registry_office_ar=definition.get("governorate_ar"),
+            notes=DEMO_DATA_NOTE,
+            flags=[{"type": "demo_data",
+                    "reason": "seeded demo dataset: invented firm, tax registration and commercial register",
+                    "at": datetime.now(UTC).isoformat()}],
+            confidence=0.95, created_by=users["buyer"].id,
         )
         # Demo channel preferences: the market default is WhatsApp, recorded *without* consent so
         # resolution falls back to email until someone records an opt-in. That is the honest state.
@@ -253,45 +288,53 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
         suppliers.append(supplier)
     await session.flush()
 
-    for item_key, base_price in [("Rebar 12mm B420D", 21500), ("Stretch film 500mm", 480),
-                                 ("Gear oil EP 80W-90", 1650), ("Bearing SKF 6205", 420),
-                                 ("MCB 32A Schneider", 640)]:
+    # Eight months of observed prices per item, in the market's own numbers: rebar around 40,000 EGP a
+    # tonne and stretch film around 650 a roll in this quarter, not a round 21,000 from an older sheet.
+    for item_key, base_price in [
+        ("حديد تسليح 12 مم B420D أطوال — درفلة محلية", 40100),
+        ("استرتش فيلم 500 مم 23 ميكرون — رول 15 كجم", 655),
+        ("زيت تروس EP 80W-90 — تعبئة 20 لتر", 245),
+        ("رولمان بلي SKF 6205-2RS — أصلي", 455),
+        ("قاطع كهربائي MCB 32A — شنايدر", 780),
+    ]:
         _make_price_history(session, tenant, item_key, base_price,
-                                  suppliers[random.randrange(len(suppliers))].id)
+                            suppliers[random.randrange(len(suppliers))].id)
 
     # ------------------------------------------------ historical RFQ 1 (closed + PO)
     pr1 = await create_pr(session, tenant, lines=[
-        {"description": "Rebar 12mm B420D", "quantity": "500", "uom": "t", "target_price": "21000",
-         "taxonomy_code": "30102400", "category_code": "STEEL"},
-        {"description": "Stretch film 500mm 23 micron", "quantity": "200", "uom": "roll",
-         "target_price": "450", "taxonomy_code": "24112000", "category_code": "PACKAGING"},
-    ], title="Q3 raw material replenishment", source="excel", plant_code=plants[0].code,
+        {"description": "حديد تسليح 12 مم B420D أطوال — درفلة محلية", "quantity": "500", "uom": "t",
+         "target_price": "41000", "taxonomy_code": "30102400", "category_code": "STEEL"},
+        {"description": "استرتش فيلم 500 مم 23 ميكرون — رول 15 كجم", "quantity": "200", "uom": "roll",
+         "target_price": "650", "taxonomy_code": "24112000", "category_code": "PACKAGING"},
+    ], title="احتياج الربع الثالث — حديد تسليح واسترتش", source="excel", plant_code=plants[1].code,
         requested_by=users["requester"].id, currency="EGP")
     steel_suppliers = [s for s in suppliers if "STEEL" in (s.categories or [])][:3]
     rfq1 = await create_rfq_from_pr(session, tenant, pr1, supplier_ids=[s.id for s in steel_suppliers],
                                     buyer_id=users["buyer"].id, deadline_days=7, mode="semi_auto")
     await dispatch_rfq(session, tenant, rfq1, actor_id=users["buyer"].id)
     rfq_lines1 = list((await session.execute(select(RFQLine).where(RFQLine.rfq_id == rfq1.id))).scalars().all())
+    quotes1 = [
+        {"30102400": Decimal("40180"), "24112000": Decimal("655"), "lead_time_days": 14,
+         "payment_terms": "Net 30"},
+        {"30102400": Decimal("39850"), "24112000": Decimal("668"), "lead_time_days": 21,
+         "payment_terms": "Net 45"},
+        {"30102400": Decimal("40420"), "24112000": Decimal("640"), "lead_time_days": 12,
+         "payment_terms": "Net 30"},
+    ]
     offers1 = []
     for index, supplier in enumerate(steel_suppliers):
-        price = Decimal(str(21000 - index * 450))
-        offer = Offer(tenant_id=tenant.id, rfq_id=rfq1.id, supplier_id=supplier.id, currency="EGP",
-                      incoterm="DAP", payment_terms="Net 30", lead_time_days=14 + index * 3,
-                      validity_date=datetime.now(UTC) + timedelta(days=14), status="verified",
-                      confidence=Decimal("0.96"), fx_rate=Decimal("1"))
-        session.add(offer)
-        await session.flush()
-        subtotal = Decimal("0")
-        for line in rfq_lines1:
-            unit = price if line.taxonomy_code == "30102400" else Decimal("455")
-            total = unit * line.quantity
-            session.add(OfferLine(tenant_id=tenant.id, offer_id=offer.id, rfq_line_id=line.id,
-                                  description=line.description, quantity=line.quantity, uom=line.uom,
-                                  unit_price=unit, currency="EGP", line_total=total, confidence=Decimal("0.95")))
-            subtotal += total
-        offer.subtotal = subtotal
-        offer.total_base = subtotal
-        offer.tco_total = subtotal
+        quote = quotes1[index]
+        offer = await write_offer(
+            session, tenant, rfq=rfq1, supplier=supplier,
+            lines=[{"rfq_line_id": line.id, "description": line.description, "quantity": line.quantity,
+                    "uom": line.uom, "unit_price": quote[line.taxonomy_code]}
+                   for line in rfq_lines1],
+            currency="EGP", incoterm="DAP", payment_terms=quote["payment_terms"],
+            lead_time_days=quote["lead_time_days"],
+            validity_date=datetime.now(UTC) + timedelta(days=21), moq=None,
+            status="verified", confidence=Decimal("0.96"), is_low_confidence=False,
+            created_by=users["buyer"].id,
+        )
         offers1.append(offer)
     await session.flush()
     best = min(offers1, key=lambda o: o.subtotal)
@@ -299,38 +342,45 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
     chain = (await session.execute(
         select(ApprovalChain).where(ApprovalChain.tenant_id == tenant.id)
     )).scalars().first()
+    first_decision = _ago(days=12, hours=3)
+    second_decision = _ago(days=11, hours=2)
     session.add(Approval(tenant_id=tenant.id, rfq_id=rfq1.id, offer_id=best.id,
                          chain_id=chain.id if chain else None, step_no=1,
                          approver_role="procurement_manager", approver_id=users["procurement_manager"].id,
                          status="approved", amount=best.subtotal, currency="EGP", decision="approve",
-                         comment="Approved per budget", decided_at=datetime.now(UTC) - timedelta(days=12)))
+                         comment="Approved per budget", decided_at=first_decision,
+                         created_at=first_decision - timedelta(hours=5)))
     finance_approval = Approval(tenant_id=tenant.id, rfq_id=rfq1.id, offer_id=best.id,
                          chain_id=chain.id if chain else None, step_no=2,
                          approver_role="finance_approver", approver_id=users["finance_approver"].id,
                          status="approved", amount=best.subtotal, currency="EGP", decision="approve",
-                         comment="Cash flow confirmed", decided_at=datetime.now(UTC) - timedelta(days=11))
+                         comment="Cash flow confirmed", decided_at=second_decision,
+                         created_at=second_decision - timedelta(hours=4))
     session.add(finance_approval)
     await session.flush()
-    rfq1.status = "closed"
-    rfq1.closed_at = datetime.now(UTC) - timedelta(days=11)
-    rfq1.stage_history = [
-        {"stage": "draft", "at": (datetime.now(UTC) - timedelta(days=20)).isoformat(), "actor": "buyer"},
-        {"stage": "sent", "at": (datetime.now(UTC) - timedelta(days=19)).isoformat(), "actor": "buyer"},
-        {"stage": "replied", "at": (datetime.now(UTC) - timedelta(days=17)).isoformat(), "actor": "system"},
-        {"stage": "closed", "at": (datetime.now(UTC) - timedelta(days=11)).isoformat(), "actor": "buyer"},
-    ]
     po1 = await create_po_for_offer(session, tenant, rfq1, best, created_by=users["buyer"].id,
                                     award_approval=finance_approval)
-    session.add(Comment(tenant_id=tenant.id, rfq_id=rfq1.id, author_id=users["buyer"].id,
-                        author_name="Omar Khaled", body="Approved and PO issued to the lowest TCO offer.",
-                        mentions=[]))
+    # The order is issued because the approval was given, so it is stamped after that decision and
+    # not at the moment the seed happened to run.
+    po1.created_at = second_decision + timedelta(hours=1)
+    po1.issued_at = po1.created_at
+    po1.promised_at = (po1.created_at + timedelta(days=int(best.lead_time_days))
+                       if best.lead_time_days else None)
+    comment1 = Comment(tenant_id=tenant.id, rfq_id=rfq1.id, author_id=users["buyer"].id,
+                       author_name="Omar Khaled",
+                       body="Approved and PO issued to the lowest TCO offer.", mentions=[])
+    session.add(comment1)
     await _seed_delivery(session, tenant, po1, users)
+    await _backdate_rfq(session, rfq1, created=_ago(days=22), sent=_ago(days=21),
+                        replied=_ago(days=18), closed=_ago(days=11),
+                        actor_id=users["buyer"].id)
+    comment1.created_at = _ago(days=11)
 
     # ------------------------------------------------ historical RFQ 2 (closed, lubricants)
     pr2 = await create_pr(session, tenant, lines=[
-        {"description": "Gear oil EP 80W-90", "quantity": "800", "uom": "l", "target_price": "1600",
-         "taxonomy_code": "12180000", "category_code": "LUBRICANTS"},
-    ], title="Hydraulic & gear oil - Alexandria plant", source="text", plant_code=plants[2].code,
+        {"description": "زيت تروس EP 80W-90 — تعبئة 20 لتر", "quantity": "800", "uom": "l",
+         "target_price": "250", "taxonomy_code": "12180000", "category_code": "LUBRICANTS"},
+    ], title="زيوت تروس لمصنع الإسكندرية", source="text", plant_code=plants[2].code,
         requested_by=users["requester"].id, currency="EGP")
     lube_suppliers = [s for s in suppliers if "LUBRICANTS" in (s.categories or [])][:2]
     rfq2 = await create_rfq_from_pr(session, tenant, pr2, supplier_ids=[s.id for s in lube_suppliers],
@@ -338,47 +388,45 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
     await dispatch_rfq(session, tenant, rfq2, actor_id=users["procurement_manager"].id)
     line2 = (await session.execute(select(RFQLine).where(RFQLine.rfq_id == rfq2.id))).scalars().first()
     for index, supplier in enumerate(lube_suppliers):
-        unit = Decimal(str(1580 - index * 40))
-        offer = Offer(tenant_id=tenant.id, rfq_id=rfq2.id, supplier_id=supplier.id, currency="EGP",
-                      incoterm="DAP", payment_terms="Net 45", lead_time_days=10,
-                      status="verified", confidence=Decimal("0.94"), fx_rate=Decimal("1"))
-        session.add(offer)
-        await session.flush()
-        session.add(OfferLine(tenant_id=tenant.id, offer_id=offer.id, rfq_line_id=line2.id,
-                              description=line2.description, quantity=line2.quantity, uom=line2.uom,
-                              unit_price=unit, currency="EGP", line_total=unit * line2.quantity,
-                              confidence=Decimal("0.93")))
-        offer.subtotal = unit * line2.quantity
-        offer.total_base = offer.subtotal
-        offer.tco_total = offer.subtotal
-        if index == 1:
-            offer.status = "selected"
-    rfq2.status = "closed"
-    rfq2.closed_at = datetime.now(UTC) - timedelta(days=3)
-    rfq2.stage_history = [
-        {"stage": "draft", "at": (datetime.now(UTC) - timedelta(days=9)).isoformat(), "actor": "manager"},
-        {"stage": "sent", "at": (datetime.now(UTC) - timedelta(days=8)).isoformat(), "actor": "manager"},
-        {"stage": "closed", "at": (datetime.now(UTC) - timedelta(days=3)).isoformat(), "actor": "manager"},
-    ]
+        unit = Decimal("236") if index == 0 else Decimal("248")
+        await write_offer(
+            session, tenant, rfq=rfq2, supplier=supplier,
+            lines=[{"rfq_line_id": line2.id, "description": line2.description,
+                    "quantity": line2.quantity, "uom": line2.uom, "unit_price": unit}],
+            currency="EGP", incoterm="DAP", payment_terms="Net 45", lead_time_days=10,
+            validity_date=datetime.now(UTC) + timedelta(days=14), moq=None,
+            status="verified", confidence=Decimal("0.94"), is_low_confidence=False,
+            created_by=users["procurement_manager"].id,
+        )
+    # Closed without an award: both quotes came in above the Q4 budget for lubricants and nobody
+    # bought. That is a real end to a competition, and it is the only honest reading of this RFQ - it
+    # used to carry an offer marked "selected" with no approval and no purchase order behind it, and
+    # `services/analytics.py:_award_offer` reads "selected" as an award, so the dashboard was
+    # reporting savings on an order that was never placed. `selected` is written by
+    # `services/approval.py:finalize_award` and nowhere else, and that function always issues a PO.
+    rfq2.notes = "مغلق بدون ترسية: العروض أعلى من موازنة الربع الرابع للزيوت. | Closed without award: both quotes above the Q4 lubricants budget."
+    await _backdate_rfq(session, rfq2, created=_ago(days=10), sent=_ago(days=9),
+                        replied=_ago(days=8), closed=_ago(days=3),
+                        actor_id=users["procurement_manager"].id)
 
     # ------------------------------------------------ open RFQ mid-negotiation
     pr3 = await create_pr(session, tenant, lines=[
-        {"description": "Rebar 16mm B420D", "quantity": "300", "uom": "t", "target_price": "21200",
-         "taxonomy_code": "30102400", "category_code": "STEEL"},
-        {"description": "Bearing SKF 6205-2RS", "quantity": "120", "uom": "pcs", "target_price": "400",
-         "taxonomy_code": "31171500", "category_code": "SPARE_PARTS"},
-    ], title="Q4 steel + bearings - Sadat plant", source="excel", plant_code=plants[0].code,
+        {"description": "حديد تسليح 16 مم B420D أطوال — درفلة محلية", "quantity": "300", "uom": "t",
+         "target_price": "41500", "taxonomy_code": "30102400", "category_code": "STEEL"},
+        {"description": "رولمان بلي SKF 6205-2RS — أصلي", "quantity": "120", "uom": "pcs",
+         "target_price": "480", "taxonomy_code": "31171500", "category_code": "SPARE_PARTS"},
+    ], title="تسليح 16 مم ورولمان — مصنع السادات (الربع الرابع)", source="excel", plant_code=plants[0].code,
         requested_by=users["requester"].id, currency="EGP")
     chosen = [s for s in suppliers if "STEEL" in (s.categories or [])][:2] + \
              [s for s in suppliers if "SPARE_PARTS" in (s.categories or [])][:1]
     rfq3 = await create_rfq_from_pr(session, tenant, pr3, supplier_ids=[s.id for s in chosen],
                                     buyer_id=users["buyer"].id, deadline_days=9, mode="semi_auto")
     await dispatch_rfq(session, tenant, rfq3, actor_id=users["buyer"].id)
-    await upsert_policy(session, tenant, rfq=rfq3, supplier_id=None, target_price=Decimal("20500"),
-                        walkaway_price=Decimal("22500"), max_rounds=3,
+    await upsert_policy(session, tenant, rfq=rfq3, supplier_id=None, target_price=Decimal("40500"),
+                        walkaway_price=Decimal("42000"), max_rounds=3,
                         allowed_concessions=["volume", "payment_terms", "lead_time"],
                         tone="professional", mode="semi_auto", value_threshold=Decimal("500000"),
-                        currency="EGP", notes="Steel market softening; hold at or below 20,500 if possible.",
+                        currency="EGP", notes="سوق الحديد نازل؛ خلّينا عند 40,500 أو أقل إن أمكن.",
                         created_by=users["procurement_manager"].id)
     # Offers behind the invitations. This RFQ used to be seeded with three invitations marked
     # "responded" and no offer behind any of them, so the comparison screen - the main flow of the
@@ -390,54 +438,33 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
         select(RFQLine).where(RFQLine.rfq_id == rfq3.id).order_by(RFQLine.line_no)
     )).scalars().all())
     open_quotes: dict[str, dict] = {
-        chosen[0].id: {"30102400": Decimal("20850"), "31171500": Decimal("392"),
+        chosen[0].id: {"30102400": Decimal("40880"), "31171500": Decimal("470"),
                        "lead_time_days": 12, "payment_terms": "Net 30", "incoterm": "DAP",
                        "confidence": Decimal("0.96")},
-        chosen[1].id: {"30102400": Decimal("20400"), "31171500": Decimal("410"),
+        chosen[1].id: {"30102400": Decimal("40150"), "31171500": Decimal("492"),
                        "lead_time_days": 18, "payment_terms": "Net 45", "incoterm": "DAP",
                        "confidence": Decimal("0.94")},
-        chosen[2].id: {"31171500": Decimal("385"),
+        chosen[2].id: {"31171500": Decimal("431"),
                        "lead_time_days": 9, "payment_terms": "Net 30", "incoterm": "EXW",
                        "confidence": Decimal("0.91")},
     }
     for supplier in chosen:
-        invitation = (await session.execute(
-            select(RFQSupplier).where(RFQSupplier.rfq_id == rfq3.id, RFQSupplier.supplier_id == supplier.id)
-        )).scalar_one()
         quote = open_quotes[supplier.id]
-        offer = Offer(tenant_id=tenant.id, rfq_id=rfq3.id, supplier_id=supplier.id, currency="EGP",
-                      incoterm=quote["incoterm"], payment_terms=quote["payment_terms"],
-                      lead_time_days=quote["lead_time_days"],
-                      validity_date=datetime.now(UTC) + timedelta(days=14), status="verified",
-                      confidence=quote["confidence"], fx_rate=Decimal("1"))
-        session.add(offer)
-        await session.flush()
-        subtotal = Decimal("0")
-        for line in rfq_lines3:
-            unit = quote.get(line.taxonomy_code or "")
-            if unit is None:
-                continue
-            line_total = unit * line.quantity
-            session.add(OfferLine(tenant_id=tenant.id, offer_id=offer.id, rfq_line_id=line.id,
-                                  description=line.description, quantity=line.quantity, uom=line.uom,
-                                  unit_price=unit, currency="EGP", line_total=line_total,
-                                  confidence=quote["confidence"]))
-            subtotal += line_total
-        offer.subtotal = subtotal
-        offer.total_base = subtotal
-        offer.tco_total = subtotal
-        invitation.status = "responded"
-        invitation.responded_at = datetime.now(UTC) - timedelta(days=1)
-    # Offers are in, so the RFQ itself says "replied". Leaving it at "sent" put a board card reading
-    # "sent" beside three received offers - the same falsehood as an invitation that claims a reply
-    # with nothing behind it, one level up.
-    rfq3.status = "replied"
-    rfq3.stage_history = [
-        *(rfq3.stage_history or []),
-        {"stage": "replied", "at": (datetime.now(UTC) - timedelta(hours=20)).isoformat(),
-         "actor": "system"},
-    ]
-    await session.flush()
+        await write_offer(
+            session, tenant, rfq=rfq3, supplier=supplier,
+            lines=[{"rfq_line_id": line.id, "description": line.description,
+                    "quantity": line.quantity, "uom": line.uom, "unit_price": quote[line.taxonomy_code]}
+                   for line in rfq_lines3 if line.taxonomy_code in quote],
+            currency="EGP", incoterm=quote["incoterm"], payment_terms=quote["payment_terms"],
+            lead_time_days=quote["lead_time_days"],
+            validity_date=datetime.now(UTC) + timedelta(days=14), moq=None,
+            status="verified", confidence=quote["confidence"], is_low_confidence=False,
+            created_by=users["buyer"].id,
+        )
+    # The suppliers answered twenty hours ago; the RFQ went out three days ago. Both of those are
+    # facts the screen shows, so they are written as facts rather than as "whenever the seed ran".
+    await _backdate_rfq(session, rfq3, created=_ago(days=3, hours=2), sent=_ago(days=3),
+                        replied=_ago(hours=20), actor_id=users["buyer"].id)
 
     # A requisition in the ready state. The New RFQ drawer's requisition picker offers only ready
     # ones, and the browser spec compares the picker's rendered options against that subset of the
@@ -445,9 +472,9 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
     # proves nothing. It goes through the same two steps a person does: raise the clarifications,
     # then waive them, which is what makes a requisition ready.
     pr_ready = await create_pr(session, tenant, lines=[
-        {"description": "Bearing SKF 6205", "quantity": "40", "uom": "pcs", "target_price": "420",
+        {"description": "رولمان بلي SKF 6205 — أصلي", "quantity": "40", "uom": "pcs", "target_price": "470",
          "taxonomy_code": "31171504", "category_code": "BEARINGS"},
-    ], title="Bearing restock, ready to source", source="text", plant_code=plants[0].code,
+    ], title="إعادة تخزين رولمان — جاهز للطرح", source="text", plant_code=plants[0].code,
         requested_by=users["requester"].id, currency="EGP")
     for question in await ask_clarifications(session, tenant, pr_ready):
         await answer_clarification(session, tenant, question, answer=None, waived=True,

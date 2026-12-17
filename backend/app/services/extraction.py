@@ -33,11 +33,12 @@ from app.db.models.entities import (
     WebFormToken,
 )
 from app.services import extraction_guard, numbers
-from app.services.common import get_fx_rate, meter, notify, notify_role
+from app.services.common import meter, notify, notify_role
 from app.services.guardrails import scan_untrusted, wrap_untrusted
 from app.services.llm import llm_for
 from app.services.llm.base import LLMMessage, LLMRequest
 from app.services.messaging import ensure_thread
+from app.services.offers import write_offer
 from app.services.suppliers import contact_pii, rate_from_outcomes
 
 log = logging.getLogger("procureai.extraction")
@@ -576,90 +577,64 @@ async def _build_offer(session: AsyncSession, tenant: Tenant, *, rfq: RFQ, suppl
     currency = (fields.get("currency", {}).get("value") or rfq.currency)[:3].upper()
     lead_days = numbers.parse_decimal(fields.get("lead_time_days", {}).get("value"))
     validity_days = numbers.parse_decimal(fields.get("validity_days", {}).get("value"))
-    offer = Offer(
-        tenant_id=tenant.id, rfq_id=rfq.id, supplier_id=supplier.id, currency=currency,
-        incoterm=(fields.get("incoterm", {}).get("value") or rfq.incoterm)[:12],
-        payment_terms=str(fields.get("payment_terms", {}).get("value") or rfq.payment_terms)[:120],
-        lead_time_days=int(lead_days) if lead_days is not None else None,
-        validity_date=(datetime.now(UTC) + timedelta(days=int(validity_days))) if validity_days else None,
-        moq=numbers.parse_decimal(fields.get("moq", {}).get("value")),
-        confidence=Decimal(str(extraction.confidence or 0)),
-        is_low_confidence=extraction.needs_review,
-        status="received",
-        notes=str(fields.get("notes", {}).get("value") or "")[:2000],
-        extraction_id=extraction.id,
-    )
-    session.add(offer)
-    await session.flush()
+    moq = numbers.parse_decimal(fields.get("moq", {}).get("value"))
 
+    # Which lines this reply priced, resolved to RFQ lines. The arithmetic that follows - line
+    # totals, subtotal, FX, the price-history row, the invitation and RFQ transitions - lives in
+    # `services/offers.py:write_offer`, shared with the buyer who records a quote by hand.
     parsed_lines = table_lines(payload.tables) or [
         line for line in llm_lines
         if isinstance(line, dict) and numbers.parse_decimal(line.get("unit_price"))
     ]
-    subtotal = Decimal("0")
+    lines: list[dict] = []
     if len(rfq_lines) <= 1:
         line = rfq_lines[0] if rfq_lines else None
         quantity = numbers.parse_decimal(fields.get("quantity", {}).get("value")) or (line.quantity if line else Decimal(1))
-        total = numbers.money(unit_price * quantity)
-        session.add(OfferLine(
-            tenant_id=tenant.id, offer_id=offer.id, rfq_line_id=line.id if line else None,
-            description=line.description if line else "Quoted item", quantity=quantity,
-            uom=numbers.normalize_uom(fields.get("uom", {}).get("value") or (line.uom if line else "pcs")),
-            unit_price=numbers.money(unit_price), currency=currency, line_total=total,
-            lead_time_days=offer.lead_time_days, moq=offer.moq,
-            confidence=Decimal(str(extraction.confidence or 0)),
-        ))
-        subtotal += total
+        lines.append({
+            "rfq_line_id": line.id if line else None,
+            "description": line.description if line else "Quoted item",
+            "quantity": quantity,
+            "uom": numbers.normalize_uom(fields.get("uom", {}).get("value") or (line.uom if line else "pcs")),
+            "unit_price": numbers.money(unit_price),
+            "lead_time_days": int(lead_days) if lead_days is not None else None,
+            "moq": moq,
+        })
     elif parsed_lines:
         for index, raw in enumerate(parsed_lines):
             price = numbers.parse_decimal(raw.get("unit_price")) or unit_price
             quantity = numbers.parse_decimal(raw.get("quantity")) or (
                 rfq_lines[index].quantity if index < len(rfq_lines) else Decimal(1)
             )
-            uom = numbers.normalize_uom(raw.get("uom") or (rfq_lines[index].uom if index < len(rfq_lines) else "pcs"))
-            total = numbers.money(price * quantity)
-            session.add(OfferLine(
-                tenant_id=tenant.id, offer_id=offer.id,
-                rfq_line_id=rfq_lines[index].id if index < len(rfq_lines) else None,
-                description=str(raw.get("description") or (rfq_lines[index].description if index < len(rfq_lines) else ""))[:400],
-                quantity=quantity, uom=uom, unit_price=numbers.money(price), currency=currency,
-                line_total=total, confidence=Decimal(str(extraction.confidence or 0)),
-            ))
-            subtotal += total
+            lines.append({
+                "rfq_line_id": rfq_lines[index].id if index < len(rfq_lines) else None,
+                "description": str(raw.get("description") or (rfq_lines[index].description if index < len(rfq_lines) else ""))[:400],
+                "quantity": quantity,
+                "uom": numbers.normalize_uom(raw.get("uom") or (rfq_lines[index].uom if index < len(rfq_lines) else "pcs")),
+                "unit_price": numbers.money(price),
+            })
     else:
-        for _index, line in enumerate(rfq_lines):
-            total = numbers.money(unit_price * (line.quantity or Decimal(0)))
-            session.add(OfferLine(
-                tenant_id=tenant.id, offer_id=offer.id, rfq_line_id=line.id, description=line.description,
-                quantity=line.quantity or Decimal("0"), uom=line.uom, unit_price=numbers.money(unit_price),
-                currency=currency, line_total=total, confidence=Decimal(str(extraction.confidence or 0)) * Decimal("0.8"),
-            ))
-            subtotal += total
+        for line in rfq_lines:
+            lines.append({
+                "rfq_line_id": line.id,
+                "description": line.description,
+                "quantity": line.quantity or Decimal("0"),
+                "uom": line.uom,
+                "unit_price": numbers.money(unit_price),
+                "confidence": Decimal(str(extraction.confidence or 0)) * Decimal("0.8"),
+            })
 
-    offer.subtotal = numbers.money(subtotal)
-    fx = await get_fx_rate(session, currency, rfq.currency, tenant_id=tenant.id)
-    offer.fx_rate = fx
-    offer.total_base = numbers.money(subtotal * fx)
-    offer.tco_total = offer.total_base
-    await session.flush()
-
-    item_key = (rfq_lines[0].description if rfq_lines else offer.id)[:120]
-    session.add(PriceHistory(
-        tenant_id=tenant.id, item_key=item_key, supplier_id=supplier.id, rfq_id=rfq.id,
-        unit_price=numbers.money(unit_price), currency=currency,
-        unit_price_base=numbers.money(unit_price * fx), observed_at=datetime.now(UTC),
-    ))
-    invitation = (await session.execute(
-        select(RFQSupplier).where(RFQSupplier.rfq_id == rfq.id, RFQSupplier.supplier_id == supplier.id)
-    )).scalar_one_or_none()
-    if invitation:
-        invitation.status = "responded"
-        invitation.responded_at = datetime.now(UTC)
-    if rfq.status in {"sent", "draft"}:
-        from app.services.rfq import append_stage
-
-        append_stage(rfq, "replied", "system")
-    await session.flush()
+    offer = await write_offer(
+        session, tenant, rfq=rfq, supplier=supplier, lines=lines, currency=currency,
+        incoterm=(fields.get("incoterm", {}).get("value") or rfq.incoterm)[:12],
+        payment_terms=str(fields.get("payment_terms", {}).get("value") or rfq.payment_terms)[:120],
+        lead_time_days=int(lead_days) if lead_days is not None else None,
+        validity_date=(datetime.now(UTC) + timedelta(days=int(validity_days))) if validity_days else None,
+        moq=moq,
+        status="received", confidence=Decimal(str(extraction.confidence or 0)),
+        is_low_confidence=extraction.needs_review,
+        notes=str(fields.get("notes", {}).get("value") or ""),
+        extraction_id=extraction.id,
+    )
     return offer
 
 

@@ -9,6 +9,15 @@ export type Supplier = {
   name_ar: string;
   country: string;
   city: string;
+  city_ar?: string | null;
+  address?: string;
+  //: The numbers that identify the firm on a quote's letterhead. Null on a foreign supplier.
+  tax_registration_no?: string | null;
+  commercial_registry_no?: string | null;
+  commercial_registry_office?: string | null;
+  commercial_registry_office_ar?: string | null;
+  //: True for a seeded demo firm: invented name, registration numbers and address.
+  demo_data?: boolean;
   website?: string;
   status: string;
   categories: string[];

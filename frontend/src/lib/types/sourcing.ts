@@ -44,6 +44,9 @@ export type RFQSupplierLink = {
   status: string;
   sent_at: string | null;
   reminder_count: number;
+  //: The numbers that identify the firm on a quote's letterhead. Null on a foreign supplier.
+  tax_registration_no?: string | null;
+  commercial_registry_no?: string | null;
 };
 
 export type RFQMessage = {

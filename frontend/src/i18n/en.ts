@@ -275,6 +275,19 @@ const en: typeof ar = {
     weights: "Scoring weights",
     ledger: { incoterm: "Incoterm" },
     rank: "Rank",
+    // Recording a quote a buyer already has: the supplier rang, or the e-mail went to a mailbox the
+    // platform does not read. The offer it writes is compared beside the parsed ones.
+    recordOffer: "Record an offer",
+    recordOfferHint: "A quote that came by phone or e-mail, entered the way a parsed reply would be",
+    recordOfferSupplier: "Supplier who quoted",
+    recordOfferNoSupplier: "Every invited supplier has an offer on this RFQ already.",
+    recordOfferPrices: "Prices quoted, per line",
+    recordOfferPrice: "Unit price",
+    recordOfferNotQuoted: "not quoted",
+    recordOfferValidityDays: "Validity (days)",
+    recordOfferSource: "Where it came from — who you spoke to, or the e-mail it arrived in",
+    recordOfferTaxNo: "Tax registration number",
+    recordOfferRegistryNo: "Commercial register no.",
   },
   summary: {
     verifyHint: "Review every low-confidence field; a buyer must confirm before the offer is used.",
@@ -297,6 +310,13 @@ const en: typeof ar = {
     rejectConfirmBody: "The requester and everyone in the chain see the rejection at once. Write the reason they will read: a rejection with no reason leaves them nothing to act on.",
   },
   suppliers: {
+    demoData: "Demo data",
+    registration: "Registration",
+    taxNo: "Tax registration no.",
+    registryNo: "Commercial register no.",
+    registryOffice: "Register office",
+    address: "Address",
+    demoNote: "Invented firm: the name, registration numbers and address are made up for this demo and belong to no real company.",
     title: "Suppliers",
     subtitle: "A verified supplier base with ratings and evidence",
     add: "Add supplier",

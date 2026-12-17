@@ -361,10 +361,24 @@ reason, `403` for a missing permission. Assistant verdicts: `ASSISTANT_PERMISSIO
 `ASSISTANT_FORBIDDEN_ACTION`, `ASSISTANT_NOT_FOUND`. Voice policy codes: `COMPETITOR_DISCLOSURE`,
 `ACCEPT_INTENT`, `SPEC_CHANGE`, `SIGN_INTENT`, `PAYMENT_EXECUTION`.
 
+### Recording an offer that never arrived as a message
+
+`POST /rfqs/{rfq_id}/offers` writes the offer a buyer took over the phone, or read out of a mailbox
+the platform does not read. It is the same offer a parsed reply produces: one price per RFQ line the
+supplier quoted, the currency, the lead time and the validity, and the totals, FX conversion and
+price-history row come from the same writer (`services/offers.py:write_offer`) the parser uses. It
+needs `offer:verify` - the same authority as confirming a parsed field - and it refuses an RFQ that is
+not still buying, a supplier who was not invited, a second offer for a supplier who already has one,
+a line that belongs to another RFQ, and a price that is not positive. The two numbers on the quote's
+letterhead are optional but checked: a tax registration number or commercial register number that
+contradicts the supplier's record is a `409` (the quote is somebody else's), and one the record was
+missing is captured with the offer. The invitation moves to `responded` and the RFQ to `replied`,
+exactly as they do when a reply is parsed.
+
 ## Endpoint inventory
 
 The table below is generated from the live OpenAPI schema of the running application
-(207 operations).
+(208 operations).
 
 | Method | Path | Summary | Tag |
 | --- | --- | --- | --- |
@@ -545,6 +559,7 @@ The table below is generated from the live OpenAPI schema of the running applica
 | POST | `/api/v1/rfqs/{rfq_id}/close` | Close an RFQ | rfq |
 | GET | `/api/v1/rfqs/{rfq_id}/comparison` | Offer comparison matrix with TCO and weighted scores | rfq |
 | POST | `/api/v1/rfqs/{rfq_id}/dispatch` | Send the RFQ to invited suppliers (email/WhatsApp/web link) | rfq |
+| POST | `/api/v1/rfqs/{rfq_id}/offers` | Record an offer received by phone or e-mail | rfq |
 | GET | `/api/v1/rfqs/{rfq_id}/manual-script` | Prepared script for switching a call to manual | rfq |
 | GET | `/api/v1/rfqs/{rfq_id}/messages` | Thread timeline for an RFQ (all suppliers) | rfq |
 | POST | `/api/v1/rfqs/{rfq_id}/messages` | Send a manual message to a supplier | rfq |

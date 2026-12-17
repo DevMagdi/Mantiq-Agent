@@ -150,14 +150,24 @@ async def primary_contact(session: AsyncSession, tenant: Tenant, supplier_id: st
 
 
 async def create_supplier(session: AsyncSession, tenant: Tenant, *, name: str, name_ar: str = "",
-                          country: str = "EG", city: str = "", website: str = "", source_url: str = "",
+                          country: str = "EG", city: str = "", city_ar: str = "", website: str = "",
+                          source_url: str = "", address: str = "", legal_name: str = "",
                           categories: list[str] | None = None, email: str = "", phone: str = "",
                           language: str = "ar", status: str = "approved", confidence: float = 1.0,
+                          vat_id: str | None = None, commercial_registry_no: str | None = None,
+                          commercial_registry_office: str | None = None,
+                          commercial_registry_office_ar: str | None = None,
+                          notes: str = "", flags: list | None = None,
                           created_by: str | None = None) -> Supplier:
     supplier = Supplier(
-        tenant_id=tenant.id, name=name, name_ar=name_ar, country=country, city=city, website=website,
+        tenant_id=tenant.id, name=name, name_ar=name_ar, legal_name=legal_name, country=country,
+        city=city, city_ar=city_ar or None, website=website, address=address,
         domain=normalize_domain(website), categories=categories or [], source_url=source_url,
-        status=status, confidence=Decimal(str(confidence)), languages=[language], created_by=created_by,
+        status=status, confidence=Decimal(str(confidence)), languages=[language],
+        vat_id=vat_id, commercial_registry_no=commercial_registry_no,
+        commercial_registry_office=commercial_registry_office,
+        commercial_registry_office_ar=commercial_registry_office_ar,
+        notes=notes, flags=flags or [], created_by=created_by,
     )
     sanctions_status, hits = screen_sanctions(name, country)
     supplier.sanctions_status = sanctions_status
@@ -344,6 +354,17 @@ async def supplier_briefs(session: AsyncSession, tenant: Tenant,
             "name_ar": supplier.name_ar,
             "country": supplier.country,
             "city": supplier.city,
+            "city_ar": supplier.city_ar,
+            "address": supplier.address,
+            # What an Egyptian buyer checks before treating a quote as a quote: the tax registration
+            # number and the commercial register number with its issuing office.
+            "tax_registration_no": supplier.vat_id,
+            "commercial_registry_no": supplier.commercial_registry_no,
+            "commercial_registry_office": supplier.commercial_registry_office,
+            "commercial_registry_office_ar": supplier.commercial_registry_office_ar,
+            # Seeded suppliers carry a `demo_data` flag: invented firms with invented registration
+            # numbers, and the screen has to say so somewhere a client can see it.
+            "demo_data": any((flag or {}).get("type") == "demo_data" for flag in (supplier.flags or [])),
             "website": supplier.website,
             "status": supplier.status,
             "overall_score": float(supplier.overall_score or 0),

@@ -19,18 +19,20 @@ from app.adapters.base import InboundMessage
 from app.api.deps import Context, require
 from app.api.v1.pagination import Page, paged
 from app.api.v1.rfq_common import _tenant_rfq
+from app.api.validation import CleanText
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
     RFQ,
     ChannelMessage,
     MessageTemplate,
     Offer,
+    OfferLine,
     PurchaseRequisition,
     RFQLine,
     RFQSupplier,
     Supplier,
 )
-from app.services import negotiation, numbers
+from app.services import negotiation, numbers, offers
 from app.services.audit import audit
 from app.services.extraction import (
     ingest_inbound,
@@ -216,6 +218,11 @@ async def get_rfq(rfq_id: str, ctx: Context = Depends(require("rfq:read"))):
             "name_ar": suppliers[i.supplier_id].name_ar if i.supplier_id in suppliers else "",
             "channel": i.channel, "status": i.status, "sent_at": i.sent_at,
             "reminder_count": i.reminder_count,
+            # What identifies the firm on the quote: the buyer matching a phone call to a supplier
+            # reads these, not just the name (three traders in one zone can share one).
+            "tax_registration_no": suppliers[i.supplier_id].vat_id if i.supplier_id in suppliers else None,
+            "commercial_registry_no": (suppliers[i.supplier_id].commercial_registry_no
+                                       if i.supplier_id in suppliers else None),
         } for i in invitations],
         "offers": [{"id": o.id, "supplier_id": o.supplier_id, "total_base": str(o.total_base),
                     "tco_total": str(o.tco_total), "currency": o.currency, "status": o.status,
@@ -231,6 +238,95 @@ async def get_rfq(rfq_id: str, ctx: Context = Depends(require("rfq:read"))):
             "mode": policy.mode, "value_threshold": str(policy.value_threshold), "tone": policy.tone,
             "version": policy.version,
         } if policy else None,
+    }
+
+
+class RecordedOfferLine(BaseModel):
+    """One RFQ line the supplier priced. A line they did not quote is simply absent."""
+
+    rfq_line_id: str = Field(min_length=1, max_length=36)
+    unit_price: str = Field(min_length=1, max_length=40)
+    quantity: str | None = Field(None, max_length=40)
+    uom: CleanText | None = Field(None, max_length=16)
+    description: CleanText | None = Field(None, max_length=400)
+
+
+class RecordedOfferIn(BaseModel):
+    """What a buyer has in hand after a phone call or a forwarded e-mail.
+
+    The bounds are the columns': a payment term longer than 120 characters and an incoterm that is
+    not three letters are refused here as a 422 instead of being truncated on the way to the row.
+    """
+
+    supplier_id: str = Field(min_length=1, max_length=36)
+    lines: list[RecordedOfferLine] = Field(min_length=1, max_length=200)
+    currency: str | None = Field(None, pattern=r"^[A-Za-z]{3}$")
+    incoterm: str | None = Field(None, pattern=r"^[A-Za-z]{3}$")
+    payment_terms: CleanText | None = Field(None, max_length=120)
+    lead_time_days: int | None = Field(None, ge=0, le=offers.MAX_LEAD_TIME_DAYS)
+    validity_days: int | None = Field(None, ge=1, le=offers.MAX_VALIDITY_DAYS)
+    moq: str | None = Field(None, max_length=40)
+    notes: CleanText = Field("", max_length=2000)
+    # The two numbers an Egyptian buyer reads off the quote's letterhead. Optional: a supplier already
+    # on record carries them, and a number that contradicts that record is refused rather than
+    # overwritten (see `services/offers.py:record_offer`).
+    tax_registration_no: str | None = Field(None, pattern=offers.TAX_REGISTRATION_PATTERN)
+    commercial_registry_no: str | None = Field(None, pattern=offers.COMMERCIAL_REGISTRY_PATTERN)
+
+
+@router.post("/rfqs/{rfq_id}/offers", status_code=201,
+             summary="Record an offer received by phone or e-mail")
+async def record_offer(rfq_id: str, payload: RecordedOfferIn,
+                       ctx: Context = Depends(require("offer:verify"))):
+    """Write the offer a supplier gave verbally, through the same rules a parsed reply passes.
+
+    `offer:verify` is the authority: this is the same act as confirming the numbers in the
+    verification drawer, only the source is a person who read them out instead of a message the
+    parser read. Nothing is sent to the supplier and no award follows from it.
+    """
+    rfq = await _tenant_rfq(ctx, rfq_id)
+    supplier = (await ctx.session.execute(
+        select(Supplier).where(Supplier.id == payload.supplier_id, Supplier.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if supplier is None:
+        raise NotFound("Supplier not found.")
+    offer = await offers.record_offer(
+        ctx.session, ctx.tenant, rfq, supplier=supplier,
+        quoted_lines=[line.model_dump() for line in payload.lines],
+        currency=payload.currency, incoterm=payload.incoterm, payment_terms=payload.payment_terms,
+        lead_time_days=payload.lead_time_days, validity_days=payload.validity_days,
+        moq=payload.moq, notes=payload.notes,
+        tax_registration_no=payload.tax_registration_no,
+        commercial_registry_no=payload.commercial_registry_no,
+        actor_id=ctx.user_id,
+    )
+    invitation = (await ctx.session.execute(
+        select(RFQSupplier).where(RFQSupplier.rfq_id == rfq.id, RFQSupplier.supplier_id == supplier.id)
+    )).scalar_one()
+    await audit(ctx.session, tenant_id=ctx.tenant_id, action="offer.recorded", actor_id=ctx.user_id,
+                actor_label=ctx.user.email, entity_type="offer", entity_id=offer.id,
+                after={"rfq_id": rfq.id, "supplier_id": supplier.id, "currency": offer.currency,
+                       "subtotal": str(offer.subtotal), "lines": len(payload.lines),
+                       "rfq_status": rfq.status, "invitation_status": invitation.status,
+                       "tax_registration_no": supplier.vat_id,
+                       "commercial_registry_no": supplier.commercial_registry_no},
+                ip=ctx.ip, request_id=ctx.request_id)
+    await ctx.session.commit()
+    lines = list((await ctx.session.execute(
+        select(OfferLine).where(OfferLine.offer_id == offer.id).order_by(OfferLine.created_at)
+    )).scalars().all())
+    return {
+        "id": offer.id, "rfq_id": rfq.id, "supplier_id": supplier.id, "supplier_name": supplier.name,
+        "status": offer.status, "currency": offer.currency, "subtotal": str(offer.subtotal),
+        "total_base": str(offer.total_base), "incoterm": offer.incoterm,
+        "payment_terms": offer.payment_terms, "lead_time_days": offer.lead_time_days,
+        "validity_date": offer.validity_date, "rfq_status": rfq.status,
+        "invitation_status": invitation.status,
+        "tax_registration_no": supplier.vat_id,
+        "commercial_registry_no": supplier.commercial_registry_no,
+        "lines": [{"rfq_line_id": line.rfq_line_id, "unit_price": str(line.unit_price),
+                   "quantity": str(line.quantity), "uom": line.uom,
+                   "line_total": str(line.line_total)} for line in lines],
     }
 
 

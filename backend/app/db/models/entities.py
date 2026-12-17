@@ -210,7 +210,15 @@ class Supplier(Base, UUIDMixin, AuditMixin, TenantMixin):
     address: Mapped[str] = mapped_column(String(255), default="")
     website: Mapped[str] = mapped_column(String(255), default="")
     domain: Mapped[str | None] = mapped_column(String(160), index=True)
+    #: The tax registration number. In Egypt this is nine digits and is the same number as the VAT
+    #: registration, so it lives here rather than in a second column.
     vat_id: Mapped[str | None] = mapped_column(String(60))
+    #: The commercial register number as printed on the register extract, and the governorate office
+    #: that issued it. The number is unique only within its office, so the pair is the identifier -
+    #: migration 0042 added these three columns for exactly that.
+    commercial_registry_no: Mapped[str | None] = mapped_column(String(20))
+    commercial_registry_office: Mapped[str | None] = mapped_column(String(80))
+    commercial_registry_office_ar: Mapped[str | None] = mapped_column(String(80))
     status: Mapped[str] = mapped_column(String(24), default="approved")  # discovered|approved|preferred|blacklisted
     source_url: Mapped[str] = mapped_column(String(500), default="")
     confidence: Mapped[float] = mapped_column(Numeric(5, 4), default=1)

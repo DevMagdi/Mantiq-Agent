@@ -197,6 +197,32 @@ describe("rfq detail", () => {
     expect(apiMock.post.mock.calls[0]?.[0]).toBe("/api/v1/rfqs/r1/dispatch");
   });
 
+  it("records an offer a buyer took by phone, with the price on the line it belongs to", async () => {
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    fireEvent.click(await screen.findByRole("button", { name: /تسجيل عرض/ }));
+
+    const supplier = await screen.findByLabelText("المورد صاحب العرض");
+    fireEvent.change(supplier, { target: { value: "s1" } });
+    fireEvent.change(screen.getByLabelText("سعر الوحدة 1"), { target: { value: "20500" } });
+    fireEvent.click(screen.getByRole("button", { name: /^حفظ$/ }));
+
+    await waitFor(() => expect(apiMock.post).toHaveBeenCalledTimes(1));
+    const [path, body] = apiMock.post.mock.calls[0] ?? [];
+    expect(path).toBe("/api/v1/rfqs/r1/offers");
+    expect(body.supplier_id).toBe("s1");
+    expect(body.lines).toEqual([{ rfq_line_id: "l1", unit_price: "20500" }]);
+    // The tax and register numbers are optional and left out when the buyer does not have them.
+    expect(body.tax_registration_no).toBeUndefined();
+  });
+
+  it("does not offer to record an offer on an RFQ that is closed", async () => {
+    mockApiVariant({ rfq: { status: "closed" } });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /تسجيل عرض/ })).toBeNull();
+  });
+
   it("renders the comparison tab with the offers that came back", async () => {
     renderPage();
     await screen.findByText(/RFQ-2026-00007/);

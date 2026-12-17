@@ -462,6 +462,13 @@
     "app.api.v1.rfq.get_rfq"
   ],
   [
+    "/rfqs/{rfq_id}/offers",
+    [
+      "POST"
+    ],
+    "app.api.v1.rfq.record_offer"
+  ],
+  [
     "/rfqs/{rfq_id}/dispatch",
     [
       "POST"

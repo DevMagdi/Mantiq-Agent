@@ -9,7 +9,7 @@ order.
 > No autonomous acceptance, signing or payment. Human approval is mandatory before any award.
 
 ```
-backend/   FastAPI + SQLAlchemy 2 (async) + Alembic + Celery  — 207 API operations
+backend/   FastAPI + SQLAlchemy 2 (async) + Alembic + Celery  — 208 API operations
 frontend/  React 18 + Vite + TypeScript (strict) + Tailwind  — bilingual AR (RTL) / EN
 deploy/    Dockerfiles, compose stack (Postgres 16, Redis, VersityGW object store, OTel), Helm chart
 docs/      Architecture, decisions, traceability, security, runbook, API, design system, agent design

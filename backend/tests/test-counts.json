@@ -34,6 +34,7 @@
     "test_api_integrations": 15,
     "test_api_invoice_payload_money": 6,
     "test_api_llm_config_key": 2,
+    "test_api_manual_offer": 16,
     "test_api_notification_scope": 3,
     "test_api_p2_route_hardening": 7,
     "test_api_p2p_accounting_e2e": 3,
@@ -77,7 +78,7 @@
     "test_extraction_harness": 5,
     "test_extraction_llm_safety": 12,
     "test_frontend_permissions": 3,
-    "test_fuzz_endpoints": 162,
+    "test_fuzz_endpoints": 163,
     "test_idempotency_and_codes": 5,
     "test_injection_corpus": 86,
     "test_intake_column_mapping": 65,
@@ -116,6 +117,7 @@
     "test_rfq_one_open_per_requisition": 2,
     "test_rls_policies": 6,
     "test_seed_language": 2,
+    "test_seed_open_rfq_offers": 13,
     "test_seed_tenant_addresses": 2,
     "test_services_accounting": 24,
     "test_services_analytics": 13,
@@ -152,5 +154,5 @@
     "test_ws_fanout": 6,
     "test_ws_hub": 3
   },
-  "total": 1585
+  "total": 1615
 }

@@ -35,8 +35,8 @@ CDN-less (`npm run e2e:local`): every spec passes.
 | --- | --- | --- |
 | Intake | text / Excel / email / WhatsApp / voice-note ingestion, clarification loop, submission | `tests/test_api_intake.py`, `tests/test_api_rfq_lifecycle.py` |
 | Taxonomy | UNSPSC classifier with confidence, human-confirmed normalisation | `tests/test_taxonomy.py` (14) |
-| Suppliers | master data, contacts (encrypted), certifications, ratings, discovery + approval gate | `tests/test_adapters.py`, `tests/test_services_award_discovery.py` |
-| RFQ | create, dispatch (email/WhatsApp/web form/voice), reminders, auto-expiry, kanban stages, close | `tests/test_api_rfq_surface.py`, `tests/test_workers.py` |
+| Suppliers | master data with Egyptian tax registration and commercial register (with its office), contacts (encrypted), certifications, ratings, discovery + approval gate; seeded firms invented and labelled `demo_data` | `tests/test_adapters.py`, `tests/test_services_award_discovery.py`, `tests/test_seed_open_rfq_offers.py` |
+| RFQ | create, dispatch (email/WhatsApp/web form/voice), reminders, auto-expiry, kanban stages, close; offers parsed from replies or recorded by hand from a phone call or e-mail | `tests/test_api_rfq_surface.py`, `tests/test_api_manual_offer.py`, `tests/test_workers.py` |
 | Public portal | tokenised quote form and supplier self-service page, no login, masked contacts | `tests/test_services_privacy_portal.py`, `tests/test_public_portal.py` |
 | Extraction | per-field provenance, confidence, disagreement detection, injection flagging, verification | `tests/test_services_extraction.py`, `tests/test_extraction_harness.py` |
 | Comparison | landed cost, duty, FX, TCO, weighted ranking, matrix, recommendation with number guard | `tests/test_services_award_discovery.py` |

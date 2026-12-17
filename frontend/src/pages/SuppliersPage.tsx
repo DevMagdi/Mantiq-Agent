@@ -65,6 +65,11 @@ export default function SuppliersPage() {
         <div className="max-w-xs">
           <p className="truncate text-sm text-ink">{lang === "ar" && row.original.name_ar ? row.original.name_ar : row.original.name}</p>
           <p className="text-2xs text-ink-subtle">{row.original.categories.join(" · ")}</p>
+          {/* A client opening the demo has to be able to tell which firms are invented. The badge is
+              small and quiet; it is not a disclaimer banner over the whole screen. */}
+          {row.original.demo_data ? (
+            <Badge tone="neutral">{t("suppliers.demoData")}</Badge>
+          ) : null}
         </div>
       ),
     },
@@ -226,6 +231,30 @@ export default function SuppliersPage() {
                 </a>
               ) : null}
             </div>
+            <section>
+              <p className="label">{t("suppliers.registration")}</p>
+              <dl className="space-y-1 text-xs">
+                <div className="flex justify-between gap-3">
+                  <dt className="text-ink-muted">{t("suppliers.taxNo")}</dt>
+                  <dd className="tabular" dir="ltr">{selected.tax_registration_no ?? "—"}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-ink-muted">{t("suppliers.registryNo")}</dt>
+                  <dd className="tabular" dir="ltr">{selected.commercial_registry_no ?? "—"}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-ink-muted">{t("suppliers.registryOffice")}</dt>
+                  <dd>{lang === "ar" && selected.commercial_registry_office_ar ? selected.commercial_registry_office_ar : (selected.commercial_registry_office ?? "—")}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-ink-muted">{t("suppliers.address")}</dt>
+                  <dd className="text-end" dir="auto">{selected.address || "—"}</dd>
+                </div>
+              </dl>
+              {selected.demo_data ? (
+                <p className="mt-2 rounded border border-line px-2 py-1 text-2xs text-ink-subtle">{t("suppliers.demoNote")}</p>
+              ) : null}
+            </section>
             <section>
               <p className="label">{t("suppliers.categories")}</p>
               <div className="flex flex-wrap gap-1">

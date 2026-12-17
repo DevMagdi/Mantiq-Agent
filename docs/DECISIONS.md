@@ -858,4 +858,37 @@ mode rather than a preference.
     Consequence: `supplier.rating_quality` is now derived, a typed quality figure needs a reason, and
     `POST /suppliers/{id}/ratings` refuses a quality value without one.
 
+159. **A quote that arrives by phone is an offer, and it goes through the same writer as a parsed
+    reply.** The comparison screen was only reachable from a supplier's message: a buyer who took a
+    price over the phone had no way to record it, so a demo (or a real Tuesday) needed a hand-built
+    row before anything downstream could be shown. `POST /rfqs/{rfq_id}/offers` writes that offer
+    under `offer:verify` - the same authority as confirming a parsed field, because it is the same
+    act - and it refuses an RFQ that is not still buying, a supplier who was not invited, a second
+    offer for a supplier who already has one (a revision is a negotiation round, not a second
+    column), a line from another RFQ, a duplicate line, and a price that is not positive. The offer
+    lands `verified` rather than `received`: a person read the numbers, which is what the
+    verification drawer does to a parsed one. Lines, subtotal, FX, the base total, the price-history
+    row, the invitation's `responded` state and the RFQ's move to `replied` all come from one
+    function (`services/offers.py:write_offer`) shared with `services/extraction.py:_build_offer`,
+    because two copies of that arithmetic drift the first time one of them is fixed. The quote's
+    letterhead numbers - tax registration and commercial register - are optional and checked against
+    the supplier's record: a number that contradicts it is a refusal (the quote is another firm's),
+    a number the record was missing is captured with the offer, and a malformed one is a 422.
+160. **The demo dataset is invented, labelled, and consistent in every direction.** It is shown to
+    clients as a real Egyptian procurement department, so the master data reads like one: firms
+    named in the market's idiom, a governorate and industrial zone in the address, a phone in the
+    prefixes that zone uses, rebar near 40,000 EGP a tonne rather than a 21,000 from an older sheet,
+    and the tax registration number (nine digits, also the VAT number) and commercial register
+    number with its issuing office - the pair, because a register number is unique only within its
+    office. Every firm is invented and says so: no name, number, address or phone is taken from a
+    real company, because publishing a real firm's tax record in a demo is a worse defect than an
+    unconvincing one, and each row carries a `demo_data` flag and a note the suppliers screen shows.
+    The same review that found the seeded reply-without-an-offer found three more shapes of the same
+    falsehood - invitations that said nobody answered beside offers, a stage history that skipped the
+    reply, a `selected` offer with no approval and no purchase order (which analytics reads as
+    realised savings) - and a timeline in which an RFQ was sent after it was answered. The seed now
+    writes each RFQ's timeline once, in order (`services/seed.py:_backdate_rfq`), and
+    `tests/test_seed_open_rfq_offers.py` asserts every direction, including that the tests fail on the
+    seed they were written against.
+
 ## Frontend theme

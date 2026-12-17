@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Award, Download, Send } from "lucide-react";
+import { ArrowLeft, Award, Download, Plus, Send } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams } from "react-router-dom";
@@ -16,6 +16,7 @@ import { ExtractionsTab } from "./rfq/ExtractionsTab";
 import { MessagesTab } from "./rfq/MessagesTab";
 import { NegotiationPanel } from "./rfq/NegotiationPanel";
 import { OverviewTab } from "./rfq/OverviewTab";
+import { RecordOfferDrawer } from "./rfq/RecordOfferDrawer";
 import { VerificationDrawer } from "./rfq/VerificationDrawer";
 import { downloadComparison } from "./rfq/downloadComparison";
 
@@ -29,6 +30,7 @@ export default function RfqDetailPage() {
   const toast = useToast();
   const [tab, setTab] = useState("overview");
   const [verifying, setVerifying] = useState<Extraction | null>(null);
+  const [recordingOffer, setRecordingOffer] = useState(false);
 
   const rfq = useQuery({ queryKey: ["rfq", id], queryFn: () => api.get<RFQDetail>(`/api/v1/rfqs/${id}`) });
   const comparison = useQuery({ queryKey: ["comparison", id], queryFn: () => api.get<Comparison>(`/api/v1/rfqs/${id}/comparison`) });
@@ -95,6 +97,14 @@ export default function RfqDetailPage() {
                 {dispatch.isPending ? <Spinner /> : <Send className="size-4" aria-hidden />} {t("rfqs.dispatch")}
               </button>
             ) : null}
+            {/* A quote that arrived by phone or in a mailbox the platform does not read has no reply
+                to parse, and without this the buyer has to hand-build data before a demo can show a
+                comparison. It is offered only while the RFQ is still buying. */}
+            {["sent", "replied", "negotiating"].includes(data.status) && can(PERM.offerVerify) ? (
+              <button type="button" className="btn-secondary" onClick={() => setRecordingOffer(true)}>
+                <Plus className="size-4" aria-hidden /> {t("rfqs.recordOffer")}
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn-secondary"
@@ -141,6 +151,13 @@ export default function RfqDetailPage() {
           <MessagesTab data={data} />
         </TabPanel>
       </Tabs>
+
+      <RecordOfferDrawer
+        rfq={data}
+        open={recordingOffer}
+        onClose={() => setRecordingOffer(false)}
+        onRecorded={refresh}
+      />
 
       <VerificationDrawer
         extraction={verifying}

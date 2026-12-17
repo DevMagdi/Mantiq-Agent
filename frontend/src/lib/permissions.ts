@@ -17,6 +17,9 @@ export const PERM = {
   supplierRead: "supplier:read",
   supplierUpdate: "supplier:update",
   comparisonRead: "comparison:read",
+  //: Recording an offer a buyer took by phone is the same act as confirming the numbers a parser
+  //: read, so it is the same authority: the API route requires `offer:verify`.
+  offerVerify: "offer:verify",
   negotiationDraft: "negotiation:draft",
   // governance
   approvalRead: "approval:read",

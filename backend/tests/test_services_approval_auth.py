@@ -52,13 +52,29 @@ def _approver_email(role_code: str) -> str:
 
 
 async def _fresh_rfq(session, tenant) -> tuple[RFQ, Offer]:
-    """An RFQ whose offers are still open, so awarding it is observable."""
-    rfq = (await session.execute(
+    """An RFQ whose offers are still open, so awarding it is observable.
+
+    "Still open" is a fact about the rows, not about the order the seed happened to write them in.
+    The demo tenant's earliest RFQ is a closed, awarded one with a purchase order and an approved
+    chain behind it; forcing *its* status back to `replied` left those rows in place and the chain
+    behaved accordingly. The fixture therefore picks an RFQ that has offers and no order at all.
+    """
+    awarded = set((await session.execute(
+        select(PurchaseOrder.rfq_id).where(PurchaseOrder.tenant_id == tenant.id)
+    )).scalars().all())
+    offers_by_rfq: dict[str, list[Offer]] = {}
+    for row in (await session.execute(select(Offer).where(Offer.tenant_id == tenant.id))).scalars().all():
+        offers_by_rfq.setdefault(row.rfq_id, []).append(row)
+    # And it has to be awardable by the people these tests decide as: segregation of duties refuses
+    # an approval from the buyer who raised the request, so an RFQ bought by the manager cannot be
+    # approved by the manager (the seeded lubricants RFQ is exactly that case).
+    manager = await _user(session, "manager@nile.example.com")
+    rfq = next(row for row in (await session.execute(
         select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at)
-    )).scalars().first()
-    offer = (await session.execute(
-        select(Offer).where(Offer.rfq_id == rfq.id).order_by(Offer.total_base.asc())
-    )).scalars().first()
+    )).scalars().all()
+        if row.id not in awarded and len(offers_by_rfq.get(row.id, [])) >= 2
+        and row.buyer_id != manager.id)
+    offer = min(offers_by_rfq[rfq.id], key=lambda row: Decimal(str(row.total_base or 0)))
     # `replied` is the status the product writes once suppliers have answered, and one of the four
     # the database's own open-RFQ predicate names. "open" is not a status anything writes; the
     # approval endpoint refuses a chain on a status it cannot award in, so the fixture says replied.
