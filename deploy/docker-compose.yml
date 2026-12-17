@@ -37,7 +37,7 @@ x-api-env: &api-env
 
 services:
   db:
-    image: pgvector/pgvector:1.0.0-pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: procureai
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
@@ -53,7 +53,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7.4.9-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
@@ -64,24 +64,12 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # The object store the API writes documents to. The service keeps the name `minio` because that is
-  # the host the API resolves (AWS_ENDPOINT=http://minio:9000), but the implementation is VersityGW:
-  # an S3 gateway over a POSIX directory.
-  #
-  # Why it is not MinIO any more: `minio/minio:latest` no longer resolves. The community images were
-  # withdrawn from Docker Hub, and the remaining registry path answers 401 to an anonymous pull, so
-  # `docker compose up` from the README could not bring this stack up at all - which is how the
-  # deployed-stack CI job found it on its first run. VersityGW pulls anonymously and speaks the same
-  # S3 API, path-style addressing, which is what the API client already uses.
-  #
-  # Pinned to a release and a digest: a client who installs today and a client who installs in six
-  # months get the same bytes, and a registry cannot silently change what `latest` means.
   minio:
-    image: versity/versitygw:v1.9.0@sha256:eb7f786fcd91e72194e48fcf1ac16302d686bf8e3a71434bdbc067a6efd3fdc7
-    command: ["--port", ":9000", "--iam-dir", "/data/.iam", "posix", "--versioning-dir", "/data/.versions", "/data"]
+    image: minio/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
     environment:
-      ROOT_ACCESS_KEY: ${MINIO_ROOT_USER:-procureai}
-      ROOT_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-procureai-secret}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-procureai}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-procureai-secret}
     volumes:
       - minio-data:/data
     restart: unless-stopped
