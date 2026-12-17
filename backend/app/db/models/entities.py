@@ -221,6 +221,18 @@ class Supplier(Base, UUIDMixin, AuditMixin, TenantMixin):
     rating_quality: Mapped[float] = mapped_column(Numeric(5, 2), default=0)
     rating_responsiveness: Mapped[float] = mapped_column(Numeric(5, 2), default=0)
     overall_score: Mapped[float] = mapped_column(Numeric(5, 2), default=0)
+    # Quality is measured from what actually arrived (services/supplier_performance.py). The derived
+    # value and an explicit, attributed manual override are kept side by side rather than sharing one
+    # column: a screen can then say which number is in force and who put it there, instead of showing
+    # a field nobody can explain.
+    rating_quality_derived: Mapped[float | None] = mapped_column(Numeric(5, 2))
+    rating_quality_override: Mapped[float | None] = mapped_column(Numeric(5, 2))
+    rating_quality_override_by: Mapped[str | None] = mapped_column(String(36))
+    rating_quality_override_reason: Mapped[str] = mapped_column(Text, default="")
+    rating_quality_override_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    rating_quality_before_override: Mapped[float | None] = mapped_column(Numeric(5, 2))
+    performance_updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # 0039_sanctions_not_configured: an install that never screened a supplier must not claim it did.
     sanctions_status: Mapped[str] = mapped_column(String(24), default="not_configured")
     sanctions_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     notes: Mapped[str] = mapped_column(Text, default="")
@@ -268,6 +280,29 @@ class SupplierFlag(Base, UUIDMixin, TimestampMixin):
     flag: Mapped[str] = mapped_column(String(24))  # blacklisted|preferred|approved
     reason: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[str | None] = mapped_column(String(36))
+
+
+class SupplierPerformanceReview(Base, UUIDMixin, AuditMixin, TenantMixin):
+    """One periodic assessment of a supplier over a stated period.
+
+    Performance has to be judged over a period, not as a lifetime average that never forgets a bad
+    year. The snapshot is stored with the review so the record still explains itself after the
+    receipts and invoices it was computed from have moved on.
+    """
+
+    __tablename__ = "supplier_performance_review"
+    __table_args__ = (UniqueConstraint("tenant_id", "supplier_id", "period_start", "period_end",
+                                       name="uq_supplier_performance_review_period"),)
+    supplier_id: Mapped[str] = mapped_column(String(36), index=True)
+    period_start: Mapped[datetime] = mapped_column(UTCDateTime)
+    period_end: Mapped[datetime] = mapped_column(UTCDateTime)
+    # approved | watch | probation | suspended | no_change
+    decision: Mapped[str] = mapped_column(String(24), default="no_change")
+    score: Mapped[float | None] = mapped_column(Numeric(5, 2))
+    metrics: Mapped[dict] = mapped_column(JSONVariant, default=dict)
+    reviewer_id: Mapped[str | None] = mapped_column(String(36))
+    reviewer_label: Mapped[str] = mapped_column(String(160), default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
 
 
 class SupplierRatingHistory(Base, UUIDMixin, TimestampMixin):
@@ -881,6 +916,11 @@ class PurchaseOrder(Base, UUIDMixin, AuditMixin, TenantMixin):
     # (or, from any of them, `cancelled`: see the cancellation columns below)
     status: Mapped[str] = mapped_column(String(20), default="issued")
     issued_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # The date the supplier promised to deliver: the offer's lead time at issue, or the ETA recorded
+    # when the buyer was told the goods shipped. On-time-in-full is measured against this date, and an
+    # order with no promise is reported as unmeasured rather than assumed on time.
+    promised_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    promised_source: Mapped[str] = mapped_column(String(24), default="")
     closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     lines: Mapped[list] = mapped_column(JSONVariant, default=list)
     document_html: Mapped[str] = mapped_column(Text, default="")

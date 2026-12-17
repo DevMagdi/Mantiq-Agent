@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import io
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -46,12 +46,18 @@ async def create_po_for_offer(session: AsyncSession, tenant: Tenant, rfq: RFQ, o
             "rfq_line_id": line.rfq_line_id,
         })
     amount = numbers.money(sum((Decimal(item["line_total"]) for item in po_lines), Decimal("0")))
+    # The lead time the supplier quoted is the delivery promise the order is placed on, so it becomes
+    # the baseline OTIF is measured against. A quote with no lead time leaves the order unmeasured
+    # rather than assumed on time.
+    promised_at = (datetime.now(UTC) + timedelta(days=int(offer.lead_time_days))
+                   if offer.lead_time_days else None)
     po = PurchaseOrder(
         tenant_id=tenant.id, code=await next_code(session, PurchaseOrder, tenant.id, "PO"),
         rfq_id=rfq.id, supplier_id=supplier.id, offer_id=offer.id, amount=amount,
         award_approval_id=(award_approval.id if award_approval is not None else None),
         currency=offer.currency, status="issued", issued_at=datetime.now(UTC), lines=po_lines,
-        erp_status="not_exported",
+        erp_status="not_exported", promised_at=promised_at,
+        promised_source="offer_lead_time" if promised_at else "",
     )
     session.add(po)
     await session.flush()
