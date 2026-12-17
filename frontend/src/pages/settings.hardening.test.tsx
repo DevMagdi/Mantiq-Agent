@@ -286,6 +286,23 @@ describe("language model panel", () => {
     expect("api_key" in payload).toBe(false);
   });
 
+  it("offers no form until it has the values to put in it", async () => {
+    let deliver: (value: unknown) => void = () => undefined;
+    apiMock.get.mockImplementation(() => new Promise((resolve) => { deliver = resolve; }));
+
+    renderPage(<SettingsPage />);
+    // Nothing to save, so nothing to save with: the panel shows a loading block, not an empty form
+    // whose Save button would overwrite the stored model with an empty one.
+    expect(screen.queryByRole("button", { name: "حفظ" })).toBeNull();
+
+    deliver(llmConfig);
+
+    // The form arrives already holding the stored values, and Save arrives disabled with it.
+    const model = (await screen.findByLabelText("النموذج")) as HTMLInputElement;
+    expect(model.value).toBe("claude-sonnet-4");
+    expect((screen.getByRole("button", { name: "حفظ" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("sends the key when the admin types a new one", async () => {
     apiMock.get.mockResolvedValue(llmConfig);
     apiMock.put.mockResolvedValue({ ok: true });
