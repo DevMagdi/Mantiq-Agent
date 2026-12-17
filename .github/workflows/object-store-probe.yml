@@ -1,0 +1,113 @@
+name: Object store probe
+
+# Throwaway. Answers one question with evidence rather than memory: with `minio/minio:latest` gone,
+# which object store could `deploy/docker-compose.yml` actually ship? For each candidate it pulls the
+# image, starts it the way the compose file would, and drives the exact contract the application
+# needs - boto3, path-style addressing, create bucket, put, get - because "the image exists" and "the
+# product can use it" are different claims.
+#
+# This is not part of the product's CI: it lives on a probe branch and is deleted with it.
+
+on:
+  push:
+    branches: ["probe/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Pull, start and exercise each candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install the client the application uses
+        run: pip install boto3
+
+      - name: Write the S3 contract check
+        run: |
+          cat > /tmp/s3check.py <<'PY'
+          import sys
+
+          import boto3
+          from botocore.client import Config
+
+          endpoint, access, secret, bucket = sys.argv[1:5]
+          client = boto3.client(
+              "s3", endpoint_url=endpoint, aws_access_key_id=access, aws_secret_access_key=secret,
+              region_name="us-east-1", config=Config(s3={"addressing_style": "path"},
+                                                       retries={"max_attempts": 3}),
+          )
+          client.create_bucket(Bucket=bucket)
+          client.put_object(Bucket=bucket, Key="probe/object.txt", Body=b"procureai round trip")
+          body = client.get_object(Bucket=bucket, Key="probe/object.txt")["Body"].read()
+          assert body == b"procureai round trip", body
+          print("s3 contract: create bucket + put + get OK")
+          PY
+
+      - name: Probe every candidate
+        run: |
+          set -u
+          summary=/tmp/summary.txt
+          : > "$summary"
+
+          probe() {
+            name=$1; image=$2; cmd=$3; endpoint=$4; access=$5; secret=$6
+            echo "================ $name  ($image)"
+            if ! docker pull "$image" > /tmp/pull.log 2>&1; then
+              echo "$name | pull=FAILED | $(tail -1 /tmp/pull.log)" | tee -a "$summary"
+              return 0
+            fi
+            digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$image" 2>/dev/null || echo unknown)
+            echo "$name | pull=ok | $digest" | tee -a "$summary"
+
+            docker rm -f probe > /dev/null 2>&1 || true
+            # shellcheck disable=SC2086
+            if ! docker run -d --name probe --net host \
+                 -e MINIO_ROOT_USER=procureai -e MINIO_ROOT_PASSWORD=procureai-secret \
+                 -e MINIO_ACCESS_KEY=procureai -e MINIO_SECRET_KEY=procureai-secret \
+                 -e S3BACKEND=mem \
+                 "$image" $cmd > /tmp/run.log 2>&1; then
+              echo "$name | start=FAILED | $(tail -1 /tmp/run.log)" | tee -a "$summary"
+              return 0
+            fi
+            for _ in $(seq 1 20); do
+              sleep 3
+              state=$(docker inspect --format '{{.State.Status}}' probe)
+              [ "$state" = "running" ] || break
+              if python3 /tmp/s3check.py "$endpoint" "$access" "$secret" "probe-$(date +%s)" > /tmp/s3.log 2>&1; then
+                echo "$name | start=running | $(cat /tmp/s3.log)" | tee -a "$summary"
+                docker rm -f probe > /dev/null 2>&1 || true
+                return 0
+              fi
+            done
+            state=$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' probe)
+            echo "$name | start=$state | s3: $(tail -2 /tmp/s3.log 2>/dev/null | tr '\n' ' ')" | tee -a "$summary"
+            docker logs --tail 15 probe 2>&1 || true
+            docker rm -f probe > /dev/null 2>&1 || true
+          }
+
+          # Mirrors of the MinIO server the compose file used to pin.
+          probe minio-openebs      openebs/minio:RELEASE.2024-12-18T13-15-44Z "server /data --console-address :9001" http://127.0.0.1:9000 procureai procureai-secret
+          probe minio-insectai     insectai/minio:latest                        "server /data --console-address :9001" http://127.0.0.1:9000 procureai procureai-secret
+          probe minio-bitnami      bitnamilegacy/minio:latest                   "server /data --console-address :9001" http://127.0.0.1:9000 procureai procureai-secret
+          # Different servers that speak the S3 API the application needs.
+          probe seaweedfs          chrislusf/seaweedfs:latest                   "server -s3 -dir=/data -ip=127.0.0.1" http://127.0.0.1:8333 any any
+          probe versitygw          versity/versitygw:latest                     "--posix /data --access ak --secret sk --port :7070" http://127.0.0.1:7070 ak sk
+
+          echo "================ summary"
+          cat "$summary"
+          {
+            echo "### Object store probe"
+            echo
+            echo '| candidate | pull | start + S3 contract |'
+            echo '| --- | --- | --- |'
+            awk -F'|' '{printf "|%s|%s|%s|\n", $1, $2, $3}' "$summary"
+          } >> "$GITHUB_STEP_SUMMARY"
