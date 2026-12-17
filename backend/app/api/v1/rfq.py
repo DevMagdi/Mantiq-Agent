@@ -653,6 +653,37 @@ async def inbound_verify(channel: str, request: Request):
     return Response(status_code=403, content="verification failed")
 
 
+def _email_webhook_refusal(body: bytes, signature: str) -> str:
+    """Why this e-mail webhook must be refused, or "" when it may proceed.
+
+    WhatsApp and Twilio sign their own payloads and the provider adapter verifies them. An e-mail relay
+    has no such signature: the request is whoever can reach the URL, and it decides which tenant the
+    message lands in with a header. Without a shared secret, anybody can inject a supplier reply — and
+    so an offer at a price of their choosing — into a tenant's pipeline.
+
+    Dev and test stay open (the relay there is a local script); staging and production refuse an
+    unsigned webhook, and refuse to serve at all if no secret is configured, because "no secret" in a
+    real deployment means "no check".
+    """
+    import hashlib
+    import hmac
+
+    from app.core.config import settings
+
+    secret = settings.inbound_email_secret
+    if not secret:
+        if settings.is_prod or settings.strict_providers:
+            return "INBOUND_EMAIL_SECRET is not configured, so this webhook cannot be authenticated"
+        return ""
+    if not signature:
+        return "missing x-inbound-signature"
+    expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    provided = signature.split("sha256=")[-1].strip().lower()
+    if not hmac.compare_digest(expected, provided):
+        return "bad_signature"
+    return ""
+
+
 @router.post("/inbound/{channel}", summary="Inbound webhook (email/WhatsApp) with signature verification")
 async def inbound(channel: str, request: Request):
     """Provider webhook. In production the signature is verified before any parsing.
@@ -694,6 +725,12 @@ async def inbound(channel: str, request: Request):
         payload = form_payload if form_payload is not None else json_payload
         number_id = whatsapp_channel.phone_number_id(payload) if channel == "whatsapp" else ""
         header_slug = request.headers.get("x-tenant-slug", "")
+
+        if channel not in {"whatsapp", "sms"}:
+            refusal = _email_webhook_refusal(body, request.headers.get("x-inbound-signature", ""))
+            if refusal:
+                log.warning("email webhook refused: %s", refusal)
+                return Response(status_code=401, content='{"error":"invalid signature"}')
 
         tenant = None
         if number_id:
@@ -937,13 +974,25 @@ async def approvals(ctx: Context = Depends(require("approval:read")), status: st
     rows = list((await ctx.session.execute(
         query.order_by(Approval.created_at.desc()).limit(100)
     )).scalars().all())
+    # One query for the RFQs and one for the chains, not two per row: the approval inbox is the screen
+    # an approver opens first, and it used to cost 201 round trips to draw a full page.
+    rfq_ids = {row.rfq_id for row in rows if row.rfq_id}
+    rfqs: dict[str, RFQ] = {}
+    chains: dict[str, list[Approval]] = {}
+    if rfq_ids:
+        rfqs = {rfq.id: rfq for rfq in (await ctx.session.execute(
+            select(RFQ).where(RFQ.id.in_(rfq_ids), RFQ.tenant_id == ctx.tenant_id)
+        )).scalars().all()}
+        for step in (await ctx.session.execute(
+            select(Approval).where(Approval.tenant_id == ctx.tenant_id,
+                                   Approval.rfq_id.in_(rfq_ids))
+            .order_by(Approval.rfq_id, Approval.step_no)
+        )).scalars().all():
+            chains.setdefault(step.rfq_id, []).append(step)
     out = []
     for row in rows:
-        rfq = (await ctx.session.execute(select(RFQ).where(RFQ.id == row.rfq_id))).scalar_one_or_none()
-        chain = list((await ctx.session.execute(
-            select(Approval).where(Approval.tenant_id == ctx.tenant_id, Approval.rfq_id == row.rfq_id)
-            .order_by(Approval.step_no)
-        )).scalars().all())
+        rfq = rfqs.get(row.rfq_id)
+        chain = chains.get(row.rfq_id, [])
         out.append({
             "id": row.id, "rfq_id": row.rfq_id, "rfq_code": rfq.code if rfq else "",
             "rfq_title": rfq.title if rfq else "", "step_no": row.step_no,
@@ -1029,14 +1078,20 @@ class RequestApprovalIn(BaseModel):
 async def start_approval(rfq_id: str, payload: RequestApprovalIn,
                          ctx: Context = Depends(require("comparison:read", "rfq:update"))):
     rfq = await _tenant_rfq(ctx, rfq_id)
-    amount = numbers.parse_decimal(payload.amount)
-    if not amount or amount <= 0:
+    declared = numbers.parse_decimal(payload.amount)
+    if not declared or declared <= 0:
         raise ValidationFailed("amount must be a positive number.")
+    # The amount a chain approves is the ceiling every award is checked against, so the service derives
+    # it from the named offers and never accepts less than they commit (services/approval.py). The route
+    # only checks the shape of the request.
     approvals_rows = await request_approval(ctx.session, ctx.tenant, rfq, offer_ids=payload.offer_ids,
-                                            amount=amount, requested_by=ctx.user_id, split=payload.split)
+                                            amount=declared, requested_by=ctx.user_id, split=payload.split)
+    effective = str(approvals_rows[0].amount) if approvals_rows else str(declared)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="approval.requested", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="rfq", entity_id=rfq.id,
-                after={"amount": str(amount), "steps": len(approvals_rows)}, ip=ctx.ip, request_id=ctx.request_id)
+                after={"amount": effective, "declared_amount": str(declared),
+                       "steps": len(approvals_rows)},
+                ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
     return {"approvals": [{"id": a.id, "step": a.step_no, "role": a.approver_role} for a in approvals_rows]}
 

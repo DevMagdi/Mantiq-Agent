@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import audit as audit_event
+from app.core.errors import ValidationFailed
 from app.core.rbac import has_permission
 from app.db.models.entities import (
     RFQ,
@@ -23,7 +24,7 @@ from app.db.models.entities import (
     User,
 )
 from app.services import numbers
-from app.services.common import lock_for_update, notify, notify_role
+from app.services.common import get_fx_rate, lock_for_update, notify, notify_role
 from app.services.po import create_po_for_offer
 
 log = logging.getLogger("procureai.approval")
@@ -36,6 +37,14 @@ LIMIT_NOT_CONFIGURED = "APPROVAL_LIMIT_NOT_CONFIGURED"
 ABOVE_LIMIT = "APPROVAL_ABOVE_LIMIT"
 OFFER_SELECTION_REQUIRED = "APPROVAL_OFFER_SELECTION_REQUIRED"
 DELEGATE_NOT_ELIGIBLE = "APPROVAL_DELEGATE_NOT_ELIGIBLE"
+SPLIT_OFFER_NOT_ON_RFQ = "APPROVAL_SPLIT_OFFER_NOT_ON_RFQ"
+SPLIT_SHARE_INVALID = "APPROVAL_SPLIT_SHARE_INVALID"
+AWARD_EXCEEDS_APPROVED = "APPROVAL_AWARD_EXCEEDS_APPROVED_AMOUNT"
+
+#: Rounding slack when an awarded total is compared with the approved amount: the approved amount is
+#: stored to four places and each line total is rounded to four places before the sum, so a cent of
+#: drift is arithmetic, not an overrun.
+AMOUNT_TOLERANCE = Decimal("0.01")
 
 
 async def effective_limit(session: AsyncSession, tenant: Tenant, user: User,
@@ -144,6 +153,99 @@ async def pending_steps(session: AsyncSession, tenant: Tenant, approval: Approva
     )).scalars().all())
 
 
+async def award_commitment(session: AsyncSession, tenant: Tenant, rfq: RFQ,
+                           offers: list[Offer], shares: dict[str, Decimal] | None = None) -> Decimal:
+    """What awarding these offers commits, in the RFQ's own currency.
+
+    The purchase order is built from the offer's lines in the *offer's* currency
+    (`services/po.py:create_po_for_offer`), so a comparison against the approved amount is only
+    meaningful after the same conversion the comparison screen uses. Shares multiply the line
+    quantities, so they multiply the commitment too.
+    """
+    shares = shares or {}
+    total = Decimal("0")
+    for offer in offers:
+        share = Decimal(str(shares.get(offer.id, Decimal("1"))))
+        rate = await get_fx_rate(session, offer.currency or rfq.currency, rfq.currency,
+                                 tenant_id=tenant.id)
+        total += Decimal(str(offer.subtotal or 0)) * Decimal(str(rate)) * share
+    return numbers.money(total)
+
+
+async def offers_for_award(session: AsyncSession, tenant: Tenant, rfq: RFQ,
+                           offer_ids: list[str]) -> tuple[list[Offer], list[str]]:
+    """The named offers that really belong to this RFQ and tenant, plus the ids that do not."""
+    wanted = [offer_id for offer_id in dict.fromkeys(offer_ids) if offer_id]
+    if not wanted:
+        return [], []
+    rows = list((await session.execute(
+        select(Offer).where(Offer.id.in_(wanted), Offer.rfq_id == rfq.id,
+                            Offer.tenant_id == tenant.id)
+    )).scalars().all())
+    found = {row.id for row in rows}
+    return rows, [offer_id for offer_id in wanted if offer_id not in found]
+
+
+async def split_problems(session: AsyncSession, tenant: Tenant, rfq: RFQ,
+                         split: list[dict]) -> list[tuple[str, str]]:
+    """Everything wrong with a split award, as (code, human reason) pairs.
+
+    A share is the fraction of each quoted line that goes to that supplier. It is used to multiply
+    quantities when the purchase orders are built, so an unchecked share is an unchecked order: a
+    share of 5 orders five times the quoted quantity, and a negative share orders a negative one.
+    """
+    problems: list[tuple[str, str]] = []
+    shares: dict[str, Decimal] = {}
+    for entry in split:
+        offer_id = str((entry or {}).get("offer_id") or "")
+        if not offer_id:
+            problems.append((SPLIT_SHARE_INVALID, "Every split line needs an offer_id."))
+            continue
+        share = numbers.parse_decimal(entry.get("share"))
+        if share is None or share <= 0 or share > 1:
+            problems.append((SPLIT_SHARE_INVALID,
+                             f"Share for offer {offer_id} must be greater than 0 and at most 1 "
+                             f"(got {entry.get('share')!r})."))
+            continue
+        if offer_id in shares:
+            problems.append((SPLIT_SHARE_INVALID, f"Offer {offer_id} appears twice in the split."))
+            continue
+        shares[offer_id] = share
+    total = sum(shares.values(), Decimal("0"))
+    if shares and total > Decimal("1") + Decimal("0.000001"):
+        problems.append((SPLIT_SHARE_INVALID,
+                         f"The shares add up to {total}, which awards more than the whole request."))
+    offers, foreign = await offers_for_award(session, tenant, rfq, list(shares))
+    if foreign:
+        problems.append((SPLIT_OFFER_NOT_ON_RFQ,
+                         "These offers are not on this RFQ: " + ", ".join(foreign)))
+    return problems
+
+
+async def award_over_approval(session: AsyncSession, tenant: Tenant, rfq: RFQ, approval: Approval,
+                             split_rows: list[dict]) -> str:
+    """The refusal message when the award commits more than the chain approved, else ""."""
+    if split_rows:
+        shares = {str(entry.get("offer_id")): Decimal(str(entry.get("share") or 1))
+                  for entry in split_rows if entry.get("offer_id")}
+        offers, _ = await offers_for_award(session, tenant, rfq, list(shares))
+    elif approval.offer_id:
+        offers, _ = await offers_for_award(session, tenant, rfq, [approval.offer_id])
+        shares = {}
+    else:
+        return ""
+    if not offers:
+        return ""
+    committed = await award_commitment(session, tenant, rfq, offers, shares)
+    approved = Decimal(str(approval.amount or 0))
+    if committed > approved + AMOUNT_TOLERANCE:
+        return (f"This award commits {numbers.fmt_amount(committed, approval.currency or rfq.currency, 'en')} "
+                f"but only {numbers.fmt_amount(approved, approval.currency or rfq.currency, 'en')} was "
+                "approved. Raise a new approval for the difference instead of awarding more than was "
+                "signed for.")
+    return ""
+
+
 async def resolve_chain(session: AsyncSession, tenant: Tenant, rfq: RFQ, amount: Decimal,
                         category_code: str | None = None) -> tuple[ApprovalChain | None, list[ApprovalStep]]:
     chains = list((await session.execute(
@@ -175,6 +277,24 @@ async def resolve_chain(session: AsyncSession, tenant: Tenant, rfq: RFQ, amount:
 async def request_approval(session: AsyncSession, tenant: Tenant, rfq: RFQ, *, offer_ids: list[str],
                            amount: Decimal, requested_by: str | None = None,
                            split: list[dict] | None = None) -> list[Approval]:
+    # The amount a chain approves is the ceiling every award is checked against, so it is derived here
+    # from the named offers and not taken on trust: a caller that asks for less than the award commits
+    # is refused rather than quietly given a bigger number, because a silent adjustment would also
+    # silently move the approval to a different band.
+    offers, foreign = await offers_for_award(session, tenant, rfq, offer_ids)
+    if foreign:
+        raise ValidationFailed("These offers are not on this RFQ: " + ", ".join(foreign),
+                               code=SPLIT_OFFER_NOT_ON_RFQ.lower())
+    commitment = await award_commitment(session, tenant, rfq, offers)
+    if Decimal(str(amount or 0)) + AMOUNT_TOLERANCE < commitment:
+        raise ValidationFailed(
+            "The amount asked for "
+            f"({numbers.fmt_amount(Decimal(str(amount or 0)), rfq.currency, 'en')}) is less than what "
+            f"these offers commit ({numbers.fmt_amount(commitment, rfq.currency, 'en')}). Ask for the "
+            "amount that will actually be ordered.",
+            code=AWARD_EXCEEDS_APPROVED.lower(),
+        )
+
     existing = list((await session.execute(
         select(Approval).where(Approval.tenant_id == tenant.id, Approval.rfq_id == rfq.id,
                                Approval.status.in_(["pending", "awaiting_next", "revision_requested"]))
@@ -229,6 +349,21 @@ async def decide(session: AsyncSession, tenant: Tenant, approval: Approval, *, d
 
     remaining = await pending_steps(session, tenant, approval)
     split_rows = split or approval.split_award or []
+
+    # A split names offers and shares from the request body. Neither is trusted: the offers must
+    # belong to this RFQ and tenant, and the shares must be real fractions that add up to at most one.
+    if split_rows:
+        problems = await split_problems(session, tenant, rfq, split_rows)
+        if problems:
+            await audit_event(session, tenant_id=tenant.id, action="approval.refused", actor_id=user.id,
+                              actor_label=user.email, entity_type="approval", entity_id=approval.id,
+                              after={"decision": decision, "codes": [code for code, _ in problems],
+                                     "reasons": [reason for _, reason in problems],
+                                     "split": split_rows})
+            await session.flush()
+            return {"ok": False, "codes": [code for code, _ in problems],
+                    "error": "; ".join(reason for _, reason in problems)}
+
     completing = decision in {"approve", "split_award"} and not remaining
 
     gate = await authority(session, tenant, approval, rfq, user, committing=completing)
@@ -253,6 +388,19 @@ async def decide(session: AsyncSession, tenant: Tenant, approval: Approval, *, d
         return {"ok": False, "codes": [OFFER_SELECTION_REQUIRED],
                 "error": "This approval has no offer attached. Attach the offer to award (or send a "
                          "split award) before approving; the platform will not choose an offer by rank."}
+
+    # The number the chain approved is the ceiling for what the award may commit. Without this the
+    # approval is a formality: the order is built from the offer's own lines, and nothing else compares
+    # the two numbers.
+    if completing:
+        over = await award_over_approval(session, tenant, rfq, approval, split_rows)
+        if over:
+            await audit_event(session, tenant_id=tenant.id, action="approval.refused", actor_id=user.id,
+                              actor_label=user.email, entity_type="approval", entity_id=approval.id,
+                              after={"decision": decision, "codes": [AWARD_EXCEEDS_APPROVED],
+                                     "reasons": [over], "amount": str(approval.amount)})
+            await session.flush()
+            return {"ok": False, "codes": [AWARD_EXCEEDS_APPROVED], "error": over}
 
     approval.status = "approved" if decision == "approve" else (
         "rejected" if decision == "reject" else ("revision_requested" if decision == "request_revision" else "approved")
@@ -312,18 +460,34 @@ async def finalize_award(session: AsyncSession, tenant: Tenant, rfq: RFQ, approv
 
     orders: list[PurchaseOrder] = []
     if split:
+        shares: dict[str, Decimal] = {}
         for entry in split:
-            offer_id = entry.get("offer_id")
-            if not offer_id:
-                continue
-            offer = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one_or_none()
-            if not offer:
-                continue
-            share = Decimal(str(entry.get("share") or 1))
+            offer_id = str((entry or {}).get("offer_id") or "")
+            if offer_id:
+                shares[offer_id] = Decimal(str(entry.get("share") or 1))
+        problems = await split_problems(session, tenant, rfq, split)
+        if problems:
+            # Nothing has been written yet: the caller's transaction rolls back and the approval stays
+            # pending. A silent `continue` here used to drop part of an award without telling anyone.
+            raise ValidationFailed("; ".join(reason for _, reason in problems),
+                                   code=problems[0][0].lower())
+        over = await award_over_approval(session, tenant, rfq, approval, split)
+        if over:
+            raise ValidationFailed(over, code=AWARD_EXCEEDS_APPROVED.lower())
+        offers, _ = await offers_for_award(session, tenant, rfq, list(shares))
+        for offer in offers:
             offer.status = "selected"
-            orders.append(await create_po_for_offer(session, tenant, rfq, offer, created_by=user.id, share=share))
+            orders.append(await create_po_for_offer(session, tenant, rfq, offer, created_by=user.id,
+                                                   share=shares[offer.id]))
     elif approval.offer_id:
-        offer = (await session.execute(select(Offer).where(Offer.id == approval.offer_id))).scalar_one()
+        over = await award_over_approval(session, tenant, rfq, approval, [])
+        if over:
+            raise ValidationFailed(over, code=AWARD_EXCEEDS_APPROVED.lower())
+        offers, _ = await offers_for_award(session, tenant, rfq, [approval.offer_id])
+        if not offers:
+            raise ValidationFailed("The approved offer is not on this RFQ.",
+                                   code=SPLIT_OFFER_NOT_ON_RFQ.lower())
+        offer = offers[0]
         offer.status = "selected"
         orders.append(await create_po_for_offer(session, tenant, rfq, offer, created_by=user.id))
     else:
