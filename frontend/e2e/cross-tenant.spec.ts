@@ -50,8 +50,12 @@ test.describe("tenant isolation in the browser", () => {
     await expect(page.getByText(/not found|no longer|لا يوجد|غير موجود/i).first())
       .toBeVisible({ timeout: 15_000 });
 
-    // And the second tenant's own RFQ list does not contain it either.
+    // And the second tenant's own RFQ list does not contain it either. The row's address is what
+    // proves that, not its code: codes are allocated per tenant (next_code counts rows for one
+    // tenant), so the second tenant has an RFQ-2026-00001 of its own and a text match on the code
+    // cannot tell the two apart. This assertion passed for months on luck - whichever code the
+    // first tenant's list happened to return first.
     await page.goto("/rfqs");
-    await expect(page.getByText(foreign.code, { exact: false })).toHaveCount(0);
+    await expect(page.locator(`a[href*="${foreign.id}"]`)).toHaveCount(0);
   });
 });
