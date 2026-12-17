@@ -901,7 +901,7 @@ mode rather than a preference.
     string and the field set still come from the v1.0 prose page. Separately: the ETA needs a
     registration number, an activity code from its published table, a branch id and a structured
     address, and the schema had none of them. They are a per-tenant row (`tenant_eta_profile`,
-    migration 0042) entered by an administrator and validated at save time — the activity code
+    migration 0043) entered by an administrator and validated at save time — the activity code
     against the 435-code published table, the registration number as digits, the eSeal certificate
     against the profile's number — because a plausible-looking tax registration number on a filed
     invoice is worse than a refusal. Secrets (Client Secret, eSeal key material) are envelope-
