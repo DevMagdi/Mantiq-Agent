@@ -52,6 +52,34 @@ def _json(output: str) -> dict:
     return json.loads(output)
 
 
+def _in_its_own_loop(coro):
+    """Read back what a command wrote, on a loop of its own, the way the command itself ran."""
+    async def _wrapped():
+        await engine.dispose(close=False)
+        try:
+            return await coro
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(_wrapped())
+
+
+async def _count_for_tenant(model, slug: str, *conditions) -> int:
+    """How many rows of `model` the tenant `slug` holds, read on a session bound to that tenant.
+
+    An unbound read would return zero here and raise nothing, which is exactly the shape of "the
+    command wrote nothing" - so the count has to come from a session the policies let see the rows.
+    """
+    from sqlalchemy import func, select
+    from tenant_db import bound_session, tenant_id_for
+
+    tenant_id = await tenant_id_for(slug)
+    async with bound_session(tenant_id) as session:
+        return int((await session.execute(
+            select(func.count()).select_from(model).where(model.tenant_id == tenant_id, *conditions)
+        )).scalar_one())
+
+
 def test_doctor_reports_configuration():
     result = _invoke("doctor")
     assert result.exit_code == 0, result.output
@@ -108,6 +136,37 @@ def test_seed_demo_and_fx_refresh_and_purge():
     purged = _invoke("purge")
     assert purged.exit_code == 0, purged.output
     assert "nile" in _json(purged.output)
+
+
+def test_create_tenant_writes_its_reference_data_inside_the_new_tenant():
+    """The categories, templates and approval chain of a new tenant land in that tenant.
+
+    `create-tenant` opens its own session, so under row-level security the tenant-scoped writes it
+    makes after the tenant row exists are refused unless the session is bound to it. Asserting the
+    rows exist is the half that a bare `exit_code == 0` cannot see.
+    """
+    from app.db.models.entities import ApprovalChain, Category
+
+    created = _invoke("create-tenant", "Bound Tenant", "bound-tenant")
+    assert created.exit_code == 0, created.output
+    assert _json(created.output)["slug"] == "bound-tenant"
+    assert _in_its_own_loop(_count_for_tenant(Category, "bound-tenant")) > 0
+    assert _in_its_own_loop(_count_for_tenant(ApprovalChain, "bound-tenant")) > 0
+
+
+def test_fx_refresh_writes_a_rate_row_per_tenant():
+    """The FX cache is per tenant, written on a session bound to that tenant - the task's rule.
+
+    An fx_rate row carries a tenant: written from an unbound session it is refused, and a row with no
+    tenant at all is not the application role's to write.
+    """
+    from app.db.models.entities import FxRate
+
+    refreshed = _invoke("fx-refresh")
+    assert refreshed.exit_code == 0, refreshed.output
+    assert "USD/EGP" in _json(refreshed.output)
+    assert _in_its_own_loop(_count_for_tenant(FxRate, "nile", FxRate.base == "USD",
+                                              FxRate.quote == "EGP")) > 0
 
 
 def test_migrate_head_is_a_noop_when_current():
