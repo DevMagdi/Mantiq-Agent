@@ -270,9 +270,11 @@ describe("language model panel", () => {
 
     expect(await screen.findByText("فيه مفتاح محفوظ لهذا المزوّد. سيبه فاضي والمفتاح المحفوظ هيفضل زي ما هو.")).toBeTruthy();
 
-    // Nothing changed yet, so there is nothing to save.
+    // Nothing changed yet, so there is nothing to save - once the form has taken its values from
+    // the payload. Before that effect runs the form is empty and reads as a change, so the
+    // assertion waits instead of sampling the frame between render and hydration.
     const save = screen.getByRole("button", { name: "حفظ" }) as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
+    await waitFor(() => expect(save.disabled).toBe(true));
 
     fireEvent.change(screen.getByLabelText("النموذج"), { target: { value: "claude-opus-4" } });
     fireEvent.click(screen.getByRole("button", { name: "حفظ" }));
