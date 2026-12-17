@@ -24,7 +24,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import and_, func, select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.db.models.entities import AuditLog
 
@@ -91,9 +92,21 @@ async def _lock_chain(session: AsyncSession, chain: str) -> asyncio.Lock | None:
     return lock
 
 
+def _fresh_engine(session: AsyncSession) -> AsyncEngine | None:
+    """The engine to open a second connection from, or None when there is none to open.
+
+    `session.bind` is an engine in the application. A session bound to a connection instead - a
+    nested caller, a test that holds one - has nothing to open a second connection from, and asking
+    it for one would raise AttributeError rather than read a head.
+    """
+    bind = session.bind
+    if isinstance(bind, AsyncEngine) and bind.dialect.name == "postgresql":
+        return bind
+    return None
+
+
 async def _last_hash(session: AsyncSession, tenant_id: str | None) -> str:
-    if tenant_id is None and session.bind is not None \
-            and session.bind.dialect.name == "postgresql":
+    if tenant_id is None and _fresh_engine(session) is not None:
         # The platform chain is invisible to the application role, so the SELECT below always came
         # back empty for it and every platform entry started from GENESIS: the second one then failed
         # `verify_chain` with prev_hash_mismatch for whoever could read the chain. This function
@@ -103,7 +116,7 @@ async def _last_hash(session: AsyncSession, tenant_id: str | None) -> str:
         # caller's transaction may have started before the previous writer committed - at REPEATABLE
         # READ its snapshot then predates that commit, the function answers from the stale snapshot,
         # and two appends both chain from GENESIS. A fresh connection always starts a fresh snapshot.
-        async with session.bind.connect() as fresh:
+        async with _fresh_engine(session).connect() as fresh:
             head = (await fresh.execute(
                 text("SELECT audit_platform_last_hash()"))).scalar_one_or_none()
         return head or GENESIS
@@ -113,6 +126,41 @@ async def _last_hash(session: AsyncSession, tenant_id: str | None) -> str:
         .order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(1)
     )).scalar_one_or_none()
     return row or GENESIS
+
+
+async def _head_after_conflict(session: AsyncSession, tenant_id: str | None) -> str:
+    """The head of a chain, read on a snapshot that starts now.
+
+    Used only after an append lost a race with another writer. Re-reading through the caller's
+    session would answer from the same snapshot that produced the losing head - at REPEATABLE READ it
+    never moves - so the retry would collide again and the caller would get a 500 for a concurrency
+    artifact. A fresh connection is not enough on its own for a tenant chain: it carries no
+    `app.tenant_id`, the policy would hide the row it is looking for, and the answer would be
+    GENESIS. The tenant is set on that connection for the length of the read.
+    """
+    engine = _fresh_engine(session)
+    if engine is None or tenant_id is None:
+        return await _last_hash(session, tenant_id)
+    async with engine.connect() as fresh:
+        async with fresh.begin():
+            await fresh.execute(text("SELECT set_config('app.tenant_id', :tid, true)"),
+                                {"tid": tenant_id})
+            head = (await fresh.execute(
+                text("SELECT row_hash FROM audit_log WHERE tenant_id = :tid "
+                     "ORDER BY created_at DESC, id DESC LIMIT 1"),
+                {"tid": tenant_id})).scalar_one_or_none()
+    return head or GENESIS
+
+
+async def _append(session: AsyncSession, entry: AuditLog) -> None:
+    """Insert one row inside a savepoint, so a lost race can be retried on the same transaction.
+
+    Without the savepoint a unique violation aborts the caller's business transaction, and `audit()`
+    is called inside it: a concurrency artifact would surface as a 500 on a real action.
+    """
+    async with session.begin_nested():
+        session.add(entry)
+        await session.flush()
 
 
 async def audit(
@@ -142,25 +190,36 @@ async def audit(
                               actor_id=actor_id, actor_label=actor_label, action=action,
                               entity_type=entity_type, entity_id=entity_id, before=clean_before,
                               after=clean_after, ip=ip, request_id=request_id)
+        def build(prev_hash: str) -> AuditLog:
+            """The same row for a different predecessor: only the chain fields change."""
+            return AuditLog(
+                tenant_id=tenant_id,
+                created_at=created_at,
+                actor_type=actor_type,
+                actor_id=actor_id,
+                actor_label=actor_label,
+                action=action,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                before=clean_before,
+                after=clean_after,
+                ip=ip,
+                request_id=request_id,
+                prev_hash=prev_hash,
+                row_hash=digest(prev_hash, payload),
+            )
+
         prev_hash = await _last_hash(session, tenant_id)
-        entry = AuditLog(
-            tenant_id=tenant_id,
-            created_at=created_at,
-            actor_type=actor_type,
-            actor_id=actor_id,
-            actor_label=actor_label,
-            action=action,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            before=clean_before,
-            after=clean_after,
-            ip=ip,
-            request_id=request_id,
-            prev_hash=prev_hash,
-            row_hash=digest(prev_hash, payload),
-        )
-        session.add(entry)
-        await session.flush()
+        entry = build(prev_hash)
+        try:
+            await _append(session, entry)
+        except IntegrityError:
+            # The head this append chained onto was already taken by a writer that committed after
+            # our snapshot was fixed. One retry against a head read on a fresh snapshot, and a second
+            # failure is a real one and belongs to the caller.
+            prev_hash = await _head_after_conflict(session, tenant_id)
+            entry = build(prev_hash)
+            await _append(session, entry)
     finally:
         if lock is not None:
             lock.release()
