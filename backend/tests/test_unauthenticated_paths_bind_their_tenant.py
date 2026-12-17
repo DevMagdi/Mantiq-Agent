@@ -37,6 +37,7 @@ async def _tenant() -> Tenant:
 
 
 # ------------------------------------------------------------------ the shape the proofs need
+@pytest.mark.rls_shape
 async def test_the_connection_really_is_the_least_privileged_role():
     """A pass on an owner connection proves nothing: row-level security does not apply to it."""
     async with SessionLocal() as session:
@@ -56,6 +57,7 @@ async def test_the_connection_really_is_the_least_privileged_role():
     assert not bound, f"a fresh session is already bound to {bound!r}"
 
 
+@pytest.mark.rls_shape
 async def test_an_unbound_session_cannot_write_a_channel_event():
     """The failure the fix removes, stated directly: no binding, no insert."""
     tenant = await _tenant()
@@ -99,6 +101,7 @@ async def test_an_inbound_whatsapp_message_writes_its_channel_event_for_the_tena
     assert row.detail.get("body", "").startswith("مرحبا")
 
 
+@pytest.mark.rls_shape
 async def test_the_tenant_directory_answers_without_letting_the_auth_role_read_the_table():
     """The number map has to be read on the pre-tenant role, and that role must stay narrow.
 
