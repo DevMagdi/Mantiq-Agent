@@ -11,12 +11,11 @@
 """
 from __future__ import annotations
 
+from conftest import rfq_fixture
 from sqlalchemy import func, select
 
-from app.db.models.entities import P2PStageEvent, RFQ, Tenant
+from app.db.models.entities import RFQ, P2PStageEvent, Tenant
 from app.db.session import SessionLocal
-
-from conftest import rfq_fixture
 
 
 async def _rfq() -> RFQ:
