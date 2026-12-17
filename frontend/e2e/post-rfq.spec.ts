@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { DEMO, PASSWORD, login, openLanguage } from "./support/auth";
+import { createReadyRequisition } from "./support/requisition";
 
 /**
  * The chain after the RFQ: comparison -> approval chain -> purchase order.
@@ -70,32 +71,56 @@ async function balanceFigure(page: Page, label: string): Promise<number> {
 
 test.describe("post-RFQ chain", () => {
   test("an RFQ becomes a paid purchase order through the screens", async ({ page, request }) => {
-    test.setTimeout(150_000);
+    // CI measured 150s as too tight for this chain on a hosted runner: the first attempt ran out of
+    // budget inside the receipt drawer. 260s covers the requisition and RFQ legs this spec now
+    // builds for itself as well.
+    test.setTimeout(260_000);
 
-    // A supplier answers. This is the one step the interface cannot do, so it is done where it can be.
+    // 0. This spec builds its own requisition and its own RFQ. It used to answer whichever seeded
+    //    RFQ was still open, which made a retry unsafe: the first attempt consumed the only open
+    //    RFQ, so the retry found no approval to decide and failed on a button that was not there.
+    //    On a fresh database the first attempt is the only attempt, so the spec has to own its data.
+    const requisition = await createReadyRequisition(page);
+    await signOut(page);
+
+    // A supplier answers. This is the one step the interface cannot do, so it is done where it can
+    // be: replies arrive from outside, and there is no control that invents one.
     const auth = await request.post("/api/v1/auth/login", {
       data: { email: DEMO.buyer, password: PASSWORD },
     });
     const token = (await auth.json()).access_token as string;
     const headers = { authorization: `Bearer ${token}` };
-    const items = (await (await request.get("/api/v1/rfqs?page_size=20", { headers })).json()).items as
-      Array<{ id: string; status: string }>;
-    const target = items.find((row) => ["replied", "negotiating"].includes(row.status)) ?? items[0];
-    if (!target) throw new Error("the seed left no RFQ for the supplier to answer");
-    const detail = await request.get(`/api/v1/rfqs/${target.id}`, { headers });
+
+    // 1. The buyer turns that requisition into an RFQ.
+    await login(page, DEMO.buyer);
+    await openLanguage(page, "en");
+    const spendBefore = await dashboardTotal(page);
+    await page.goto("/requests");
+    await page.getByRole("cell", { name: requisition }).first().click();
+    // The toast from the last clarification sits over the footer and swallows the click.
+    await expect(page.getByRole("status")).toBeHidden({ timeout: 15_000 }).catch(() => undefined);
+    await page.getByRole("button", { name: "New RFQ" }).click({ timeout: 15_000 });
+    const drawer = page.locator("[role='dialog']").filter({ hasText: "New RFQ" }).first();
+    await expect(drawer).toBeVisible({ timeout: 15_000 });
+    await drawer.getByRole("checkbox").first().check();
+    await drawer.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText(/RFQ-\d{4}-\d+/).first()).toBeVisible({ timeout: 20_000 });
+    await page.getByText(/RFQ-\d{4}-\d+/).first().click();
+    await expect(page).toHaveURL(/\/rfqs\/[^/]+/);
+    const rfqId = (page.url().split("/rfqs/")[1] ?? "").split(/[?#]/)[0];
+    expect(rfqId, "the new RFQ has no id in its address").toBeTruthy();
+
+    const detail = await request.get(`/api/v1/rfqs/${rfqId}`, { headers });
     const suppliers = ((await detail.json()).suppliers ?? []) as Array<{ supplier_id: string }>;
     const supplierId = suppliers[0]?.supplier_id;
-    if (!supplierId) throw new Error(`RFQ ${target.id} has no invited supplier to answer`);
-    await request.post(`/api/v1/rfqs/${target.id}/simulate-reply`, {
+    if (!supplierId) throw new Error(`RFQ ${rfqId} has no invited supplier to answer`);
+    await request.post(`/api/v1/rfqs/${rfqId}/simulate-reply`, {
       headers,
       data: { supplier_id: supplierId, unit_price: "20500", lead_time_days: 14 },
     });
 
-    // 1. The buyer reads the comparison and asks for approval. The platform never awards by itself.
-    await login(page, DEMO.buyer);
-    await openLanguage(page, "en");
-    const spendBefore = await dashboardTotal(page);
-    await page.goto(`/rfqs/${target.id}`);
+    // 2. The buyer reads the comparison and asks for approval. The platform never awards by itself.
+    await page.goto(`/rfqs/${rfqId}`);
     await page.getByRole("tab", { name: /Comparison matrix/i }).click();
     await page.getByRole("button", { name: "Request approval" }).click();
     await expect(page).toHaveURL(/\/approvals/);
