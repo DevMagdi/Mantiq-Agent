@@ -14,7 +14,6 @@ from sqlalchemy import select
 from app.adapters.base import InboundMessage
 from app.api.deps import Context, require, tenant_row
 from app.api.v1.pagination import Page, paged
-from app.services.audit import audit
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
     RFQ,
@@ -36,6 +35,7 @@ from app.services import comparison, negotiation, numbers, voice
 from app.services.approval import award_commitment, escalate_overdue, offers_for_award, request_approval
 from app.services.approval import decide as approval_decide
 from app.services.approval import delegate as approval_delegate
+from app.services.audit import audit
 from app.services.common import notify
 from app.services.extraction import (
     ingest_inbound,
@@ -750,11 +750,11 @@ async def inbound(channel: str, request: Request):
 
     from app.adapters.twilio import TwilioSmsProvider, TwilioWhatsAppProvider
     from app.adapters.whatsapp import CloudWhatsAppProvider
-    from app.services.audit import audit as audit_event
     from app.core.config import settings
     from app.db.session import SessionLocal
     from app.services import integrations as integration_adapters
     from app.services import whatsapp_channel
+    from app.services.audit import audit as audit_event
 
     body = await request.body()
     async with SessionLocal() as session:

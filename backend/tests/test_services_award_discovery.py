@@ -11,7 +11,6 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from app.services.llm.base import LLMResponse
 from app.db.models.entities import (
     RFQ,
     AgentRun,
@@ -23,6 +22,7 @@ from app.db.models.entities import (
 )
 from app.db.session import SessionLocal
 from app.services import billing_helpers, comparison, discovery, privacy
+from app.services.llm.base import LLMResponse
 
 
 async def _tenant(session) -> Tenant:

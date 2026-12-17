@@ -17,7 +17,6 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.audit import audit
 from app.core.config import settings
 from app.db.models.entities import (
     RFQ,
@@ -29,6 +28,7 @@ from app.db.models.entities import (
     User,
 )
 from app.services import numbers, p2p
+from app.services.audit import audit
 from app.services.common import lock_for_update, next_code, notify, notify_role
 
 log = logging.getLogger("procureai.receiving")

@@ -10,7 +10,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import registry
-from app.services.audit import audit
 from app.db.models.entities import (
     RFQ,
     Offer,
@@ -21,6 +20,7 @@ from app.db.models.entities import (
     Tenant,
 )
 from app.services import numbers, p2p
+from app.services.audit import audit
 from app.services.common import next_code, notify
 
 log = logging.getLogger("procureai.po")

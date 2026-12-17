@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import pytest
 
+from app.core.config import Settings
 from app.services.llm import providers
 from app.services.llm.base import LLMMessage, LLMRequest
-from app.core.config import Settings
 
 
 class _Recorder:

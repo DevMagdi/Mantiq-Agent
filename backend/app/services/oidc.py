@@ -26,9 +26,9 @@ from jwt.algorithms import RSAAlgorithm
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.audit import audit
 from app.core.config import settings
 from app.db.models.entities import Tenant, User
+from app.services.audit import audit
 
 log = logging.getLogger("procureai.oidc")
 

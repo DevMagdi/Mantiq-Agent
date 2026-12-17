@@ -14,7 +14,6 @@ from sqlalchemy import func, select
 
 from app.api.deps import Context, require, tenant_row
 from app.api.v1.pagination import Page, paged
-from app.services.audit import audit
 from app.core.errors import Conflict, ValidationFailed
 from app.db.models.entities import (
     RFQ,
@@ -24,6 +23,7 @@ from app.db.models.entities import (
     SupplierInvoice,
 )
 from app.services import invoicing, numbers, po_send, receiving
+from app.services.audit import audit
 from app.services.po import export_to_erp, po_excel, po_pdf
 
 log = logging.getLogger("procureai.api.orders")

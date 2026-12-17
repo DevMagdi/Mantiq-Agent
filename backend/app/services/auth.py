@@ -9,9 +9,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.audit import audit
 from app.core.config import settings
-from app.services.crypto import decrypt_secret_raw, encrypt_secret_raw
 from app.core.errors import Forbidden, Unauthorized, ValidationFailed
 from app.core.security import (
     create_access_token,
@@ -28,6 +26,8 @@ from app.core.security import (
     verify_totp,
 )
 from app.db.models.entities import RefreshSession, Tenant, User
+from app.services.audit import audit
+from app.services.crypto import decrypt_secret_raw, encrypt_secret_raw
 
 log = logging.getLogger("procureai.auth")
 MAX_FAILED_LOGINS = 5

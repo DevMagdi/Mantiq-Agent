@@ -23,10 +23,10 @@ from fastapi import APIRouter, Depends, Response
 from sqlalchemy import select
 
 from app.api.deps import Context, require, tenant_row
-from app.services.audit import audit
 from app.core.errors import NotFound
 from app.db.models.entities import GoodsReceipt, PurchaseOrder, Supplier, SupplierInvoice
 from app.services import invoicing, receiving
+from app.services.audit import audit
 
 log = logging.getLogger("procureai.api.documents")
 router = APIRouter(tags=["documents"])

@@ -29,7 +29,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
 from app.api.deps import Context, require, tenant_row
-from app.services.audit import audit
 from app.core.config import settings
 from app.core.errors import NotFound, ValidationFailed
 from app.db.models.entities import (
@@ -42,6 +41,7 @@ from app.db.models.entities import (
 )
 from app.services import budget as budget_service
 from app.services import numbers
+from app.services.audit import audit
 
 log = logging.getLogger("procureai.api.budget")
 router = APIRouter(tags=["budget"])

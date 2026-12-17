@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.api.deps import Context, require, tenant_row
-from app.services.audit import audit
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
     AuditPackage,
@@ -28,6 +27,7 @@ from app.db.models.entities import (
     SupplierInvoice,
 )
 from app.services import accounting, audit_package, invoicing, numbers, p2p
+from app.services.audit import audit
 
 log = logging.getLogger("procureai.api.accounting")
 router = APIRouter(tags=["accounting"])

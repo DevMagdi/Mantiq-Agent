@@ -25,7 +25,6 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.audit import audit
 from app.db.models.entities import (
     AuditLog,
     ChannelMessage,
@@ -37,6 +36,7 @@ from app.db.models.entities import (
     Tenant,
     User,
 )
+from app.services.audit import audit
 from app.services.suppliers import contact_pii
 
 log = logging.getLogger("procureai.privacy")

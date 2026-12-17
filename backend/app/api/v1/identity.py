@@ -10,7 +10,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Context, current_context, get_session_dep, require
-from app.services.audit import audit
 from app.core.config import settings
 from app.core.errors import Conflict, Forbidden, NotFound
 from app.core.rate_limit import check as rate_check
@@ -20,6 +19,7 @@ from app.core.security import hash_password, password_policy_errors
 from app.db.models.entities import ApprovalLimit, Role, Tenant, User
 from app.services import auth as auth_service
 from app.services import numbers, oidc
+from app.services.audit import audit
 from app.services.common import notify
 
 router = APIRouter(tags=["identity"])

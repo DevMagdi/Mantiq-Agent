@@ -15,7 +15,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import InboundMessage
-from app.services.audit import audit
 from app.db.models.entities import (
     RFQ,
     ClarificationQuestion,
@@ -28,6 +27,7 @@ from app.db.models.entities import (
 from app.services import channels
 from app.services import integrations as integration_adapters
 from app.services import phone as phone_numbers
+from app.services.audit import audit
 from app.services.extraction import ingest_inbound
 from app.services.features import is_enabled
 from app.services.messaging import (

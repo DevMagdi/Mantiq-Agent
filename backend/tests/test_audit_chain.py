@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from sqlalchemy import select, text
 
-from app.services.audit import audit, verify_chain
 from app.db.models.entities import AuditLog, Tenant
 from app.db.session import SessionLocal
+from app.services.audit import audit, verify_chain
 
 
 async def _tenant(session, slug: str = "nile") -> Tenant:

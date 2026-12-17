@@ -18,7 +18,6 @@ import pytest
 from sqlalchemy import select
 
 from app.adapters.base import InboundMessage
-from app.services.llm.base import LLMResponse
 from app.db.models.entities import RFQ, ExtractedField, ExtractionResult, Offer, Supplier, Tenant
 from app.db.session import SessionLocal
 from app.services import extraction
@@ -29,6 +28,7 @@ from app.services.extraction_guard import (
     price_is_grounded,
     quantity_is_grounded,
 )
+from app.services.llm.base import LLMResponse
 
 # --- the exact bench messages -------------------------------------------------------------
 SIGNATURE_ONLY = (

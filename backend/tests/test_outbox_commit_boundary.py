@@ -15,15 +15,14 @@ import asyncio
 
 import pytest
 from sqlalchemy import select, update
+from test_outbox_dispatch import _event, _tenant, sink  # noqa: F401  (fixture)
 
 from app.db.models.entities import OutboxEvent
 from app.db.session import SessionLocal
-from app.services import email_provider, outbox_dispatch
-
-from test_outbox_dispatch import _event, _tenant, sink  # noqa: F401  (fixture)
+from app.services import outbox_dispatch
 
 
-async def test_a_delivered_event_is_committed_before_the_next_one_is_attempted(sink):
+async def test_a_delivered_event_is_committed_before_the_next_one_is_attempted(sink):  # noqa: F811
     """The first send must be durable even though the second raises in the same pass."""
     server, host, port = sink
     async with SessionLocal() as session:
@@ -63,7 +62,7 @@ async def test_a_delivered_event_is_committed_before_the_next_one_is_attempted(s
     assert len(server.messages) == 1, "the failed event must not have been re-sent"
 
 
-async def test_a_pass_that_sends_nothing_still_commits_its_expirations(sink):
+async def test_a_pass_that_sends_nothing_still_commits_its_expirations(sink):  # noqa: F811
     """The trailing commit is what persists a pass with no events in it (expired rows)."""
     from datetime import UTC, datetime, timedelta
 

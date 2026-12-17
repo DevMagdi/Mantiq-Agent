@@ -4,8 +4,8 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.crypto import decrypt_text, encrypt_text
 from app.db.models.entities import Tenant, TenantEmailConfig
+from app.services.crypto import decrypt_text, encrypt_text
 from app.services.email_provider import EmailCredential, NotConfigured, SenderConfig
 
 

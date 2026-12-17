@@ -33,10 +33,10 @@ from app.adapters.telephony_ocr_stt import TwilioTelephonyProvider
 from app.adapters.twilio import TwilioSmsProvider, TwilioWhatsAppProvider, fetch_account
 from app.adapters.whatsapp import CloudWhatsAppProvider
 from app.core.config import settings
-from app.services.crypto import decrypt_text, encrypt_text
 from app.core.providers import FAKE_PROVIDERS, ProviderNotConfigured
 from app.db.base import utcnow
 from app.db.models.entities import IntegrationConfig, Tenant
+from app.services.crypto import decrypt_text, encrypt_text
 
 log = logging.getLogger("procureai.integrations")
 

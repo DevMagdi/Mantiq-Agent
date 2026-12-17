@@ -10,10 +10,10 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from app.services import crypto
 from app.core.config import settings
 from app.db.models.entities import Supplier, Tenant
 from app.db.session import SessionLocal
+from app.services import crypto
 from app.services.suppliers import contact_pii, primary_contact, upsert_contact
 
 

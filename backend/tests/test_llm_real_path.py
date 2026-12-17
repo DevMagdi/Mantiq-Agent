@@ -19,13 +19,13 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from app.adapters.base import InboundMessage
-from app.services.llm import clear_cache
-from app.services.llm.base import LLMMessage, LLMRequest
-from app.services.llm.providers import AnthropicProvider, OpenAICompatibleProvider
 from app.core.config import settings
 from app.db.models.entities import RFQ, ExtractionResult, Supplier, Tenant
 from app.db.session import SessionLocal
 from app.services import extraction
+from app.services.llm import clear_cache
+from app.services.llm.base import LLMMessage, LLMRequest
+from app.services.llm.providers import AnthropicProvider, OpenAICompatibleProvider
 from app.services.suppliers import contact_pii, primary_contact
 
 MODEL = "claude-sonnet-4-5-20250929"

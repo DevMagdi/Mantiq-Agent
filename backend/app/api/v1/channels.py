@@ -10,7 +10,6 @@ from sqlalchemy import select
 from app.adapters.base import registry
 from app.api.deps import Context, require, tenant_row
 from app.api.v1.uploads import read_upload
-from app.services.audit import audit
 from app.core.errors import NotFound, ValidationFailed
 from app.db.models.entities import (
     RFQ,
@@ -22,6 +21,7 @@ from app.db.models.entities import (
     VoiceCall,
 )
 from app.services import assistant, channels, features, inbox, messaging, voice_agent, whatsapp_channel
+from app.services.audit import audit
 
 log = logging.getLogger("procureai.api.channels")
 router = APIRouter(tags=["channels"])
