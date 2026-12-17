@@ -25,12 +25,14 @@ test.describe("tenant isolation in the browser", () => {
     });
     expect(nileLogin.ok()).toBeTruthy();
     const nileToken = (await nileLogin.json()).access_token as string;
-    const list = await request.get("/api/v1/rfqs?page_size=1", {
+    const list = await request.get("/api/v1/rfqs?page_size=100", {
       headers: { authorization: `Bearer ${nileToken}` },
     });
     expect(list.ok()).toBeTruthy();
-    const foreign = (await list.json()).items[0] as { id: string; code: string };
+    const foreignRows = (await list.json()).items as { id: string; code: string }[];
+    const foreign = foreignRows[0] as { id: string; code: string };
     expect(foreign?.id).toBeTruthy();
+    const foreignCodes = foreignRows.map((row) => row.code);
 
     // The second tenant's manager signs in through the real form.
     await login(page, SECOND_TENANT_EMAIL);
@@ -83,7 +85,17 @@ test.describe("tenant isolation in the browser", () => {
     const ownCodes = own.items.map((item) => item.code);
     const ownCode = ownCodes[0];
     if (!ownCode) throw new Error("the second tenant's own RFQ list came back empty, so this proves nothing");
-    expect(ownCodes).toContain(foreign.code);
+    // The collision is computed, not assumed. It used to assert that the second tenant owns the
+    // first tenant's newest code, which is only true while the two tenants' sequences happen to
+    // line up: nile accumulates RFQs from the other specs in the same serial run while e2e-two has
+    // only its seeded rows. That is green today and breaks on a seed-size or spec-order change, and
+    // when it breaks it reads like a tenant leak when it is not one.
+    const shared = ownCodes.filter((code) => foreignCodes.includes(code));
+    expect(
+      shared,
+      `the two tenants share no document code, so the assertion below proves nothing: ` +
+        `nile has ${JSON.stringify(foreignCodes.slice(0, 4))}, e2e-two has ${JSON.stringify(ownCodes.slice(0, 4))}`,
+    ).not.toHaveLength(0);
     expect(own.items.map((item) => item.id)).not.toContain(foreign.id);
 
     // The board is the view this page actually opens, and it loads its own endpoint: the row ids
