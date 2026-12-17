@@ -1,10 +1,15 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, session as tokenStore, hasCsrfCookie, refreshSession } from "./api";
+import { ApiError, api, session as tokenStore, hasCsrfCookie, refreshSession } from "./api";
 import type { LoginResult, User } from "./types";
 
 type AuthState = {
   user: User | null;
-  status: "loading" | "authenticated" | "anonymous";
+  /**
+   * `unavailable` is not a signed-out user: the API could not answer. Telling the two apart matters,
+   * because a 500 or a dropped connection must not look like an expired session and throw the user
+   * out of the screen they were working in.
+   */
+  status: "loading" | "authenticated" | "anonymous" | "unavailable";
   challenge: string | null;
   login: (email: string, password: string) => Promise<{ mfa: boolean }>;
   verifyMfa: (code: string) => Promise<void>;
@@ -25,6 +30,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshUser = useCallback(async () => {
     refreshUserInFlight.current ??= (async () => {
+      setStatus("loading");
       try {
         if (!tokenStore.get()) {
           // Anonymous boot: no token and no session cookie — firing /auth/me would only be a
@@ -44,9 +50,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const me = await api.get<User>("/api/v1/auth/me");
         setUser(me);
         setStatus("authenticated");
-      } catch {
+      } catch (error) {
         setUser(null);
-        setStatus("anonymous");
+        // Only the API saying "you are not signed in" means signed out. A 5xx, a timeout or an
+        // offline browser says nothing about the session, so it must not end it.
+        const refused = error instanceof ApiError && (error.status === 401 || error.status === 403);
+        setStatus(refused ? "anonymous" : "unavailable");
       } finally {
         refreshUserInFlight.current = null;
       }

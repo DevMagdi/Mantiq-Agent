@@ -2,6 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
 import { clsx, type ClassValue } from "clsx";
 import { AlertTriangle, Check, Loader2, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import {
   createContext,
   useCallback,
@@ -53,6 +54,7 @@ export function EmptyState({
 }
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  const { t } = useTranslation();
   return (
     <div role="alert" className="flex flex-col items-center gap-3 px-6 py-12 text-center">
       <div className="flex size-12 items-center justify-center rounded-full border border-line bg-surface-raised text-[color:var(--danger-ink)]">
@@ -61,10 +63,25 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
       <p className="max-w-lg text-sm text-ink">{message}</p>
       {onRetry ? (
         <button type="button" className="btn-secondary" onClick={onRetry}>
-          {`Retry`}
+          {t("common.retry")}
         </button>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * A one-line failure notice for a control that could not be filled.
+ *
+ * Used where a picker's options never arrived: the form still renders, so without this the user sees
+ * an empty list and no reason for it.
+ */
+export function InlineError({ message }: { message: string }) {
+  return (
+    <p role="alert" className="mt-1 flex items-start gap-1 text-2xs text-[color:var(--danger-ink)]">
+      <AlertTriangle className="mt-px size-3 shrink-0" aria-hidden />
+      <span>{message}</span>
+    </p>
   );
 }
 
@@ -137,8 +154,13 @@ const STATUS_TONE: Record<string, Tone> = {
 };
 
 export function StatusChip({ status, label }: { status: string; label?: string }) {
+  const { t } = useTranslation();
   const tone = STATUS_TONE[status] ?? "neutral";
-  return <span className={cn("chip", TONE_CLASS[tone])}>{label ?? status.replaceAll("_", " ")}</span>;
+  return (
+    <span className={cn("chip", TONE_CLASS[tone])}>
+      {label ?? t(`statuses.${status}`, { defaultValue: status.replaceAll("_", " ") })}
+    </span>
+  );
 }
 
 export function Badge({ tone = "neutral", children }: { tone?: Tone; children: ReactNode }) {
@@ -265,6 +287,7 @@ export function Drawer({
   footer?: ReactNode;
   width?: string;
 }) {
+  const { t } = useTranslation();
   return (
     <Dialog.Root open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
       <Dialog.Portal>
@@ -283,7 +306,7 @@ export function Drawer({
               ) : null}
             </div>
             <Dialog.Close asChild>
-              <button type="button" className="btn-ghost" aria-label="Close">
+              <button type="button" className="btn-ghost" aria-label={t("common.close")}>
                 <X className="size-4" />
               </button>
             </Dialog.Close>
@@ -296,8 +319,77 @@ export function Drawer({
   );
 }
 
-export const Tabs = TabsPrimitive.Root;
+/**
+ * Confirmation for an action the user cannot take back.
+ *
+ * Deliberately not a drawer and not a toast with an undo: the point is that the sentence is read
+ * before the request goes out. Cancel takes focus, Escape closes, and the confirm button carries the
+ * verb of the action rather than "OK", so the last thing read before the click says what happens.
+ */
+export function ConfirmDialog({
+  open,
+  onClose,
+  onConfirm,
+  title,
+  body,
+  confirmLabel,
+  cancelLabel,
+  tone = "danger",
+  busy = false,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+  title: string;
+  body?: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  tone?: "danger" | "primary";
+  busy?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <Dialog.Root open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm" />
+        <Dialog.Content
+          role="alertdialog"
+          className="fixed left-1/2 top-1/2 z-50 w-[min(30rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-surface-alt p-5 shadow-pop"
+        >
+          <div className="flex items-start gap-3">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-full border border-line bg-surface-raised text-[color:var(--danger-ink)]">
+              <AlertTriangle className="size-4" aria-hidden />
+            </span>
+            <div className="min-w-0">
+              <Dialog.Title className="text-base font-semibold text-ink">{title}</Dialog.Title>
+              {body ? <Dialog.Description className="mt-1.5 text-sm leading-relaxed text-ink-muted">{body}</Dialog.Description> : null}
+            </div>
+          </div>
+          {children ? <div className="mt-4">{children}</div> : null}
+          <div className="mt-5 flex items-center justify-end gap-2">
+            <Dialog.Close asChild>
+              <button type="button" className="btn-ghost">
+                {cancelLabel}
+              </button>
+            </Dialog.Close>
+            <button
+              type="button"
+              className={tone === "danger" ? "btn-danger" : "btn-primary"}
+              onClick={onConfirm}
+              disabled={busy}
+            >
+              {busy ? <Spinner /> : null}
+              {confirmLabel}
+            </button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
 
+export const Tabs = TabsPrimitive.Root;
 export function TabList({ items, className }: { items: { value: string; label: string }[]; className?: string }) {
   return (
     <TabsPrimitive.List className={cn("flex flex-wrap gap-1 border-b border-line pb-1", className)}>

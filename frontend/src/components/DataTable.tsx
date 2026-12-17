@@ -72,6 +72,10 @@ export function DataTable<T>({
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
                 placeholder={searchPlaceholder ?? t("common.search")}
+                /* The label around this input holds only an icon, so the placeholder was the sole
+                   name a screen reader had, and a placeholder is not a label. */
+                aria-label={searchPlaceholder ?? t("common.search")}
+                type="search"
                 className="w-full bg-transparent text-sm text-ink placeholder:text-ink-subtle focus:outline-none"
               />
             </label>

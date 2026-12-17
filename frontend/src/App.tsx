@@ -5,6 +5,7 @@ import { RequirePermission } from "./components/Guard";
 import { PERM } from "./lib/permissions";
 import i18n from "./i18n";
 import { useAuth } from "./lib/session";
+import { ErrorState } from "./components/ui";
 import LoginPage from "./pages/LoginPage";
 import DashboardPage from "./pages/DashboardPage";
 import RequestsPage from "./pages/RequestsPage";
@@ -63,7 +64,7 @@ function CapabilityRoute({ permission, children }: { permission: string; childre
 }
 
 function Protected({ children }: { children: ReactNode }) {
-  const { status } = useAuth();
+  const { status, refreshUser } = useAuth();
   const location = useLocation();
   if (status === "loading") {
     return (
@@ -76,6 +77,17 @@ function Protected({ children }: { children: ReactNode }) {
     );
   }
   if (status === "anonymous") return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  // The API could not answer. Say so and offer the retry; do not pretend the session ended, which
+  // would send the user to a login screen that would succeed and drop them at the dashboard.
+  if (status === "unavailable") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-surface px-4">
+        <div className="w-full max-w-lg">
+          <ErrorState message={i18n.t("auth.unavailable")} onRetry={() => void refreshUser()} />
+        </div>
+      </div>
+    );
+  }
   return <>{children}</>;
 }
 

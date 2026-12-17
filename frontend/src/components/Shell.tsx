@@ -1,15 +1,15 @@
 import { Bell, Menu } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/session";
 import { useRealtime } from "@/lib/realtime";
 import { dateTime } from "@/lib/format";
 import type { AppLang } from "@/i18n";
 import type { NotificationFeed } from "@/lib/types";
-import { Avatar, cn, EmptyState } from "./ui";
+import { Avatar, cn, EmptyState, useToast } from "./ui";
 import { Sidebar } from "./Sidebar";
 import { NAV_GROUPS, useSidebarCollapsed } from "@/lib/nav";
 
@@ -21,6 +21,8 @@ export function Shell() {
   const queryClient = useQueryClient();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
+  const bellRef = useRef<HTMLDivElement | null>(null);
+  const toast = useToast();
   const { collapsed, toggle } = useSidebarCollapsed();
 
   const lang = (i18n.language === "ar" ? "ar" : "en") as AppLang;
@@ -56,9 +58,32 @@ export function Shell() {
     setBellOpen(false);
   }, [location.pathname]);
 
+  // A popover that can only be dismissed by navigating away traps a keyboard user. Escape and a
+  // click anywhere else both close it, as any menu would.
+  useEffect(() => {
+    if (!bellOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setBellOpen(false);
+    };
+    const onPointer = (event: MouseEvent) => {
+      if (bellRef.current && !bellRef.current.contains(event.target as Node)) setBellOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onPointer);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onPointer);
+    };
+  }, [bellOpen]);
+
   const markAllRead = async () => {
-    await api.post("/api/v1/notifications/read-all");
-    await queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    try {
+      await api.post("/api/v1/notifications/read-all");
+      await queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    } catch (error) {
+      // A click that changes nothing and says nothing reads as a broken button.
+      toast.push(errorMessage(error), "danger");
+    }
   };
 
   const changeLang = (next: AppLang) => {
@@ -150,19 +175,24 @@ export function Shell() {
             {connected ? t("common.live") : t("common.polling")}
           </span>
 
-          <div className="relative">
+          <div className="relative" ref={bellRef}>
             <button
               type="button"
               className="btn-ghost btn-sm relative"
               onClick={() => setBellOpen((open) => !open)}
               aria-label={t("notifications.title")}
               aria-expanded={bellOpen}
+              aria-haspopup="dialog"
             >
               <Bell className="size-4" />
               {unread > 0 ? (
                 <span className="absolute -top-0.5 end-1 flex size-4 items-center justify-center rounded-full bg-gold text-[10px] font-semibold text-[color:var(--gold-contrast)]">
                   {unread > 9 ? "9+" : unread}
                 </span>
+              ) : notifications.error ? (
+                /* No count to show because the count could not be read. A silent zero would say
+                   "you are up to date", which is the one thing we do not know. */
+                <span className="absolute -top-0.5 end-1 size-2 rounded-full bg-[color:var(--warn-ink)]" aria-hidden />
               ) : null}
             </button>
             {bellOpen ? (
@@ -176,6 +206,13 @@ export function Shell() {
                 <div className="max-h-80 overflow-y-auto">
                   {notifications.isLoading ? (
                     <p className="px-3 py-6 text-center text-xs text-ink-muted">{t("common.loading")}</p>
+                  ) : notifications.error ? (
+                    <div className="px-3 py-6 text-center">
+                      <p role="alert" className="text-xs text-[color:var(--danger-ink)]">{errorMessage(notifications.error)}</p>
+                      <button type="button" className="btn-secondary btn-sm mt-2" onClick={() => void notifications.refetch()}>
+                        {t("common.retry")}
+                      </button>
+                    </div>
                   ) : (notifications.data?.items.length ?? 0) === 0 ? (
                     <EmptyState title={t("notifications.empty")} />
                   ) : (
@@ -185,8 +222,14 @@ export function Shell() {
                         type="button"
                         className="flex w-full flex-col gap-1 border-b border-line/60 px-3 py-2 text-start transition-colors hover:bg-surface-raised"
                         onClick={async () => {
-                          await api.post(`/api/v1/notifications/${item.id}/read`);
-                          await queryClient.invalidateQueries({ queryKey: ["notifications"] });
+                          // Marking read is a side effect of the click, not its purpose: a failed
+                          // POST must not swallow the navigation the user asked for.
+                          try {
+                            await api.post(`/api/v1/notifications/${item.id}/read`);
+                            await queryClient.invalidateQueries({ queryKey: ["notifications"] });
+                          } catch (error) {
+                            toast.push(errorMessage(error), "danger");
+                          }
                           if (item.link) navigate(item.link);
                         }}
                       >

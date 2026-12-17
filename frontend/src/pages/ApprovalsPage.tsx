@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { PageHeading } from "@/components/Shell";
-import { Card, EmptyState, ErrorState, LoadingBlock, Spinner, StatusChip, useToast } from "@/components/ui";
+import { Card, ConfirmDialog, EmptyState, ErrorState, InlineError, LoadingBlock, Spinner, StatusChip, useToast } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/session";
 import { PERM } from "@/lib/permissions";
@@ -21,6 +21,9 @@ export default function ApprovalsPage() {
   const toast = useToast();
   const [comments, setComments] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<Approval | null>(null);
+  // Which card is being told it has no reason yet, so the message lands next to that card's box.
+  const [rejectMissingReason, setRejectMissingReason] = useState<string | null>(null);
 
   const { can } = useAuth();
   const list = useQuery({
@@ -33,7 +36,7 @@ export default function ApprovalsPage() {
     mutationFn: ({ id, decision }: { id: string; decision: Decision }) =>
       api.post(`/api/v1/approvals/${id}/decide`, { decision, comment: comments[id] ?? "" }),
     onSuccess: async () => {
-      toast.push(t("common.save"), "ok");
+      toast.push(t("approvals.decided"), "ok");
       await queryClient.invalidateQueries({ queryKey: ["approvals"] });
       await queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
@@ -89,9 +92,15 @@ export default function ApprovalsPage() {
                   className="input mb-2"
                   placeholder={t("approvals.comment")}
                   value={comments[approval.id] ?? ""}
-                  onChange={(event) => setComments((current) => ({ ...current, [approval.id]: event.target.value }))}
+                  onChange={(event) => {
+                    setComments((current) => ({ ...current, [approval.id]: event.target.value }));
+                    if (rejectMissingReason === approval.id) setRejectMissingReason(null);
+                  }}
                   aria-label={t("approvals.comment")}
                 />
+                {rejectMissingReason === approval.id ? (
+                  <InlineError message={t("approvals.rejectReasonRequired")} />
+                ) : null}
                 {approval.chain && approval.chain.length > 1 ? (
                   <ol className="mb-2 flex flex-wrap gap-1 text-2xs">
                     {approval.chain.map((step) => (
@@ -129,8 +138,15 @@ export default function ApprovalsPage() {
                     className="btn-danger"
                     disabled={busy === approval.id || approval.can_decide === false}
                     onClick={() => {
-                      setBusy(approval.id);
-                      decide.mutate({ id: approval.id, decision: "reject" });
+                      // Same rule as rejecting a goods receipt: a rejection carries a reason, and it
+                      // is confirmed before it goes out. A silent, unexplained refusal leaves the
+                      // requester nothing to act on.
+                      if (!(comments[approval.id] ?? "").trim()) {
+                        setRejectMissingReason(approval.id);
+                        return;
+                      }
+                      setRejectMissingReason(null);
+                      setRejectTarget(approval);
                     }}
                   >
                     <XCircle className="size-4" aria-hidden /> {t("approvals.reject")}
@@ -141,6 +157,27 @@ export default function ApprovalsPage() {
           ))}
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(rejectTarget)}
+        onClose={() => setRejectTarget(null)}
+        onConfirm={() => {
+          const target = rejectTarget;
+          setRejectTarget(null);
+          if (!target) return;
+          setBusy(target.id);
+          decide.mutate({ id: target.id, decision: "reject" });
+        }}
+        title={t("approvals.rejectConfirmTitle")}
+        body={t("approvals.rejectConfirmBody")}
+        confirmLabel={t("approvals.reject")}
+        cancelLabel={t("common.cancel")}
+        busy={decide.isPending}
+      >
+        <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 text-sm leading-relaxed text-ink">
+          {rejectTarget ? comments[rejectTarget.id] ?? "" : ""}
+        </p>
+      </ConfirmDialog>
 
       <Card className="overflow-hidden">
         <div className="card-header">

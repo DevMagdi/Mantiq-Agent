@@ -4,8 +4,8 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PageHeading } from "@/components/Shell";
 import {
-  Badge, Card, CardHeader, Drawer, EmptyState, ErrorState, LoadingBlock, Spinner, TabList, TabPanel,
-  Tabs, cn, useToast,
+  Badge, Card, CardHeader, Drawer, EmptyState, ErrorState, InlineError, LoadingBlock, Spinner, TabList,
+  TabPanel, Tabs, cn, useToast,
 } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { date, money } from "@/lib/format";
@@ -198,6 +198,7 @@ function UsersPanel({ lang }: { lang: AppLang }) {
         open={inviting || Boolean(editing)}
         user={editing}
         roles={roles.data?.items ?? []}
+        rolesError={roles.error ? errorMessage(roles.error) : null}
         onClose={() => { setInviting(false); setEditing(null); }}
         onSaved={() => {
           void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
@@ -208,11 +209,12 @@ function UsersPanel({ lang }: { lang: AppLang }) {
 }
 
 function UserDrawer({
-  open, user, roles, onClose, onSaved,
+  open, user, roles, rolesError, onClose, onSaved,
 }: {
   open: boolean;
   user: AdminUser | null;
   roles: RoleCatalogueItem[];
+  rolesError: string | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -256,7 +258,18 @@ function UserDrawer({
   });
 
   const assignable = roles.filter((role) => role.code !== "superadmin");
-  const ready = fullName.trim().length > 1 && selected.length > 0 && (user ? true : /.+@.+\..+/.test(email));
+  // Editing a user with nothing changed used to POST the same record back. Ask whether anything
+  // actually differs before offering the save.
+  const changed = user
+    ? fullName !== user.full_name ||
+      fullNameAr !== (user.full_name_ar ?? "") ||
+      jobTitle !== (user.job_title ?? "") ||
+      [...selected].sort().join(",") !== [...(user.roles ?? [])].sort().join(",")
+    : true;
+  const ready =
+    fullName.trim().length > 1 &&
+    selected.length > 0 &&
+    (user ? changed : /.+@.+\..+/.test(email));
 
   return (
     <Drawer
@@ -300,6 +313,7 @@ function UserDrawer({
           <input id="admin-job" className="input" value={jobTitle}
                  onChange={(event) => setJobTitle(event.target.value)} />
         </div>
+        {rolesError ? <InlineError message={rolesError} /> : null}
         <fieldset>
           <legend className="label">{t("admin.users.roles")}</legend>
           <div className="grid gap-1.5 sm:grid-cols-2">
@@ -455,6 +469,7 @@ function LimitsPanel({ lang }: { lang: AppLang }) {
         <div className="grid gap-3 px-4 py-4 sm:grid-cols-2 xl:grid-cols-4">
           <div>
             <label className="label" htmlFor="limit-role">{t("admin.limits.role")}</label>
+            {roles.error ? <InlineError message={errorMessage(roles.error)} /> : null}
             <select id="limit-role" className="input" value={roleCode}
                     onChange={(event) => setRoleCode(event.target.value)}>
               {(roles.data?.items ?? []).filter((role) => role.code !== "superadmin").map((role) => (
@@ -466,6 +481,7 @@ function LimitsPanel({ lang }: { lang: AppLang }) {
           </div>
           <div>
             <label className="label" htmlFor="limit-category">{t("admin.limits.category")}</label>
+            {options.error ? <InlineError message={errorMessage(options.error)} /> : null}
             <select id="limit-category" className="input" value={category}
                     onChange={(event) => setCategory(event.target.value)}>
               <option value="">{t("admin.limits.allCategories")}</option>

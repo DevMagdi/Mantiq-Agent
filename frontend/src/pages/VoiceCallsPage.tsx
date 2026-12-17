@@ -10,6 +10,7 @@ import {
   Drawer,
   EmptyState,
   ErrorState,
+  InlineError,
   LoadingBlock,
   Spinner,
   StatusChip,
@@ -124,6 +125,8 @@ export default function VoiceCallsPage() {
                 </option>
               ))}
             </select>
+            {rfqs.error ? <div className="sm:col-span-4"><InlineError message={errorMessage(rfqs.error)} /></div> : null}
+            {channels.error ? <div className="sm:col-span-4"><InlineError message={errorMessage(channels.error)} /></div> : null}
             <button
               type="button"
               className="btn-primary"

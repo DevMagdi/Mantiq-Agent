@@ -10,6 +10,7 @@ import {
   EmptyState,
   ErrorState,
   Kpi,
+  InlineError,
   LoadingBlock,
   Spinner,
   StatusChip,
@@ -387,6 +388,9 @@ export default function JournalPage() {
               {t("accounting.journal.accountHint", { count: accounts.data.items.length })}
             </p>
           ) : null}
+          {/* An empty account list is a form nobody can complete, so say why it is empty. */}
+          {accounts.error ? <InlineError message={errorMessage(accounts.error)} /> : null}
+          {centers.error ? <InlineError message={errorMessage(centers.error)} /> : null}
 
           <div className="space-y-2">
             {draftLines.map((line, index) => (
