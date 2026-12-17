@@ -133,12 +133,15 @@ class _SmtpStub:
     def __init__(self) -> None:
         self.messages: list[bytes] = []
 
-    def serve(self, port: int) -> None:
-        import socket as _socket
+    def serve(self, srv) -> None:
+        """Speak SMTP on a socket that is already bound and listening.
 
-        with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as srv:
-            srv.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
-            srv.bind(("127.0.0.1", port))
+        The socket is bound by the caller before the thread starts. Asking the operating system
+        for a free port and then binding it in another thread leaves a window in which anything
+        else on the machine can take the port - which is what happened once on CI: the client
+        connected to a closed port and the test failed with "Connection refused".
+        """
+        with srv:
             srv.listen(1)
             conn, _ = srv.accept()
             with conn:
@@ -188,8 +191,12 @@ async def test_email_check_delivers_over_smtp(clean_settings, monkeypatch):
     monkeypatch.delenv("LIVE_SMOKE_IMAP_PASSWORD", raising=False)
 
     stub = _SmtpStub()
-    port = _free_port()
-    thread = threading.Thread(target=stub.serve, args=(port,), daemon=True)
+    # Bound here, before the thread exists: the port is ours from the moment it is known.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    thread = threading.Thread(target=stub.serve, args=(listener,), daemon=True)
     thread.start()
 
     clean_settings.setattr(settings, "email_provider", "smtp")

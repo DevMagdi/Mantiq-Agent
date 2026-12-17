@@ -268,6 +268,11 @@ function LlmSettings({ lang }: { lang: AppLang }) {
   });
   const [form, setForm] = useState({ provider: "fake", model: "", base_url: "", api_key: "", is_self_hosted: false, monthly_token_budget: 5_000_000 });
   const [busy, setBusy] = useState(false);
+  // The form takes its values from the payload in an effect, which runs after the first paint. Until
+  // it has, the empty form reads as a change against the stored config and Save is live - one frame
+  // in which clicking it would overwrite the stored model with nothing. The panel therefore renders
+  // no form at all until the values are in it.
+  const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
     if (!config.data) return;
@@ -279,6 +284,7 @@ function LlmSettings({ lang }: { lang: AppLang }) {
       base_url: current?.base_url ?? "",
       monthly_token_budget: current?.monthly_token_budget ?? state.monthly_token_budget,
     }));
+    setHydrated(true);
   }, [config.data]);
 
   const stored = config.data?.items.find((row) => row.is_default);
@@ -321,7 +327,7 @@ function LlmSettings({ lang }: { lang: AppLang }) {
     }
   };
 
-  if (config.isLoading) return <LoadingBlock rows={4} />;
+  if (config.isLoading || (config.data && !hydrated)) return <LoadingBlock rows={4} />;
   if (config.error) return <ErrorState message={errorMessage(config.error)} onRetry={() => void config.refetch()} />;
 
   return (
