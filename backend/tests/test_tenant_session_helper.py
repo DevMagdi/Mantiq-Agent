@@ -40,6 +40,7 @@ async def _current_binding(session) -> str:
 
 
 # ------------------------------------------------------------------ the helper binds, and proves it
+@pytest.mark.rls_shape  # asserts the GUC, which only PostgreSQL has
 async def test_a_helper_opened_session_is_bound_on_the_database_itself():
     """``session.info`` is not evidence: only the GUC the policies read is."""
     tenant_id = await tenant_id_for()
@@ -47,6 +48,7 @@ async def test_a_helper_opened_session_is_bound_on_the_database_itself():
         assert await _current_binding(session) == tenant_id
 
 
+@pytest.mark.rls_shape  # asserts the GUC survives the commit, which only PostgreSQL has
 async def test_the_binding_survives_a_commit_on_the_same_session():
     """The GUC is transaction-local, so it only survives through the engine's ``after_begin`` hook.
 
