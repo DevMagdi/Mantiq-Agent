@@ -535,6 +535,13 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      # Playwright transpiles the specs without type-checking them, so a green suite and a red
+      # `e2e:typecheck` can sit on one commit - which is what happened on this branch. The
+      # deployment gate now typechecks what it is about to run.
+      - name: Typecheck the specs this job runs
+        working-directory: frontend
+        run: npm run e2e:typecheck
+
       # The whole suite, no spec filter: every file in frontend/e2e. `e2e:local` is the CDN-less
       # Chromium path the repository already uses (the browser ships through the npm registry), so
       # the job needs no Playwright CDN and no apt step. With E2E_BASE_URL set, playwright.config.ts

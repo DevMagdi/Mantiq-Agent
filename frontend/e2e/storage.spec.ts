@@ -71,12 +71,19 @@ test.describe("object storage", () => {
 
     const rfqs = await request.get("/api/v1/rfqs?page_size=1", { headers });
     expect(rfqs.ok()).toBeTruthy();
-    const rfq = ((await rfqs.json()) as { items: Array<{ id: string; code: string }> }).items[0];
+    // `items[0]` keeps `| undefined` under strict TypeScript; the cast is the pattern
+    // cross-tenant.spec.ts already uses, and the assertion below is what makes it true at runtime.
+    const rfq = ((await rfqs.json()) as { items: Array<{ id: string; code: string }> }).items[0] as {
+      id: string;
+      code: string;
+    };
     expect(rfq?.id, "the demo tenant must hold at least one RFQ").toBeTruthy();
 
     const suppliers = await request.get("/api/v1/suppliers?page_size=1", { headers });
     expect(suppliers.ok()).toBeTruthy();
-    const supplier = ((await suppliers.json()) as { items: Array<{ id: string }> }).items[0];
+    const supplier = ((await suppliers.json()) as { items: Array<{ id: string }> }).items[0] as {
+      id: string;
+    };
     expect(supplier?.id, "the demo tenant must hold at least one supplier").toBeTruthy();
 
     // kind=excel makes the API build a real workbook, store it through the storage adapter, and then
