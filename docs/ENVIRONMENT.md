@@ -176,6 +176,9 @@ deployment is still missing a credential — it never prints a secret value, onl
 | `RATE_LIMIT_LOGIN_PER_ACCOUNT` | `10` | Failed logins per minute per account before the account is throttled. |
 | `RATE_LIMIT_LOGIN_PER_IP` | `120` | Failed logins per minute per IP. |
 | `RATE_LIMIT_BACKEND` | `memory` | `memory` = per-process buckets (exact for one replica); `redis` = one shared sliding window across replicas (needs `REDIS_URL`); falls back to memory with a logged warning when Redis is unreachable. |
+| `ARGON2_TIME_COST` | `3` | Argon2id passes over memory when hashing a password. The production default is 3; lowering it weakens every stored password, and the test suite sets 1 because it signs in hundreds of times per run. |
+| `ARGON2_MEMORY_COST` | `65536` | KiB of memory per Argon2id hash (64 MiB). Production default; the suite sets 8192. |
+| `ARGON2_PARALLELISM` | `4` | Argon2id lanes. Production default 4. |
 
 ### 7.3 Database pool and isolation
 

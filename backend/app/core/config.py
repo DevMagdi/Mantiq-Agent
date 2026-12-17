@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     rate_limit_login_per_ip: int = 120
     # ``memory`` is exact for one replica; ``redis`` shares one sliding window across replicas.
     rate_limit_backend: str = "memory"
+    # Argon2id cost. The defaults are the production ones; the test suite lowers them because a
+    # suite that spends a fifth of its wall clock hashing passwords measures argon2, not the product.
+    argon2_time_cost: int = 3
+    argon2_memory_cost: int = 65536
+    argon2_parallelism: int = 4
     public_base_url: str = "http://localhost:5173"
     app_name: str = "ProcureAI"
     app_env: str = "dev"  # dev | staging | prod

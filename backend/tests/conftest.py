@@ -24,6 +24,10 @@ os.environ.update({
     "SECRET_KEY": "test-secret-key-not-for-production-0123456789abcdef",
     "BOOTSTRAP_ON_START": "false",
     "RATE_LIMIT_ENABLED": "false",
+    # Argon2 at full cost dominates the suite wall clock (every role fixture signs in). The
+    # production defaults stay 3/65536/4 and are asserted in tests/test_password_hashing.py.
+    "ARGON2_TIME_COST": "1",
+    "ARGON2_MEMORY_COST": "8192",
     # Accounting is off by default for a pilot deployment, and the suite keeps the *default* app with
     # the module switched on so the phase-2 behaviour stays covered. The tests that prove the hidden
     # mode build their own app with `create_app(accounting_enabled=False)` and flip this setting too.

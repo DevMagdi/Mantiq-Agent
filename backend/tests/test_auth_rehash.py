@@ -18,8 +18,9 @@ from app.db.models.entities import Tenant, User
 from app.db.session import SessionLocal
 from app.services import auth
 
-# The same parameters the app uses, one cost notch cheaper, so the stored hash is valid but stale.
-STALE_HASHER = PasswordHasher(time_cost=1, memory_cost=8192, parallelism=4)
+# One cost notch below whatever the app is configured with (conftest lowers it for speed), so the
+# stored hash is valid but stale.
+STALE_HASHER = PasswordHasher(time_cost=1, memory_cost=4096, parallelism=4)
 
 
 async def _user(session) -> User:
