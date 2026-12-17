@@ -354,3 +354,62 @@ async def test_two_deliveries_cannot_add_up_to_more_than_was_ordered():
             lines=[{"line_no": line["line_no"], "received_qty": "1", "accepted_qty": "1"}])
         assert top_up["ok"] is True, top_up
         await session.rollback()
+
+
+async def test_a_short_acceptance_books_even_though_nothing_was_rejected():
+    """8 accepted out of 10 received, nothing rejected, is a valid delivery.
+
+    The two rules are separate on purpose: `accepted + rejected` may not exceed what arrived, and
+    `accepted` may not exceed what is still outstanding on the order. A warehouse that signs for ten
+    and accepts eight has rejected nothing - it has accepted eight - and the frontend once refused
+    this because it compared the wrong pair. Refusing it blocks a real delivery.
+    """
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        buyer, _requester = await _users(session, tenant)
+        po = await _fresh_po(session, tenant)
+        line = receiving.po_lines(po)[0]
+
+        result = await receiving.create_receipt(
+            session, tenant, po, received_by=buyer.id,
+            lines=[{"line_no": line["line_no"], "received_qty": "10",
+                    "accepted_qty": "8", "rejected_qty": "0"}])
+        assert result["ok"] is True, result.get("issues")
+
+        receipt = (await session.execute(
+            select(GoodsReceipt).where(GoodsReceipt.po_id == po.id))).scalars().first()
+        assert receipt is not None
+        stored = receipt.lines[0]
+        assert Decimal(str(stored["received_qty"])) == Decimal("10")
+        assert Decimal(str(stored["accepted_qty"])) == Decimal("8")
+        assert Decimal(str(stored.get("rejected_qty", "0"))) == Decimal("0")
+        await session.rollback()
+
+
+async def test_an_over_receipt_is_refused_against_what_is_still_outstanding():
+    """Accepted may not exceed the outstanding quantity, whatever the received figure says.
+
+    Receiving 90 of 100 and accepting all 90 is fine; a second delivery that accepts 20 when 10 are
+    outstanding is not, because the order is what the books are checked against - not the size of the
+    delivery that just arrived.
+    """
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        buyer, _requester = await _users(session, tenant)
+        po = await _fresh_po(session, tenant)
+        line = receiving.po_lines(po)[0]
+        ordered = Decimal(str(line["quantity"]))
+
+        first = await receiving.create_receipt(
+            session, tenant, po, received_by=buyer.id,
+            lines=[{"line_no": line["line_no"], "received_qty": str(ordered - 10),
+                    "accepted_qty": str(ordered - 10)}])
+        assert first["ok"] is True, first.get("issues")
+        await session.commit()
+
+        over = await receiving.create_receipt(
+            session, tenant, po, received_by=buyer.id,
+            lines=[{"line_no": line["line_no"], "received_qty": "20", "accepted_qty": "20"}])
+        assert over["ok"] is False
+        assert over["issues"][0]["code"] == "OVER_RECEIPT", over["issues"]
+        await session.rollback()
