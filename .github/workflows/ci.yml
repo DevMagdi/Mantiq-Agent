@@ -367,8 +367,12 @@ jobs:
           --health-cmd "pg_isready -U procureai -d procureai"
           --health-interval 5s --health-timeout 5s --health-retries 20
     env:
-      # The owner migrates and seeds. The tests never connect as it: an owner connection is exempt
-      # from every policy, so a green run on it would prove nothing about tenant isolation.
+      # The owner migrates and seeds, and bootstrap creates the first tenant and its superadmin, which
+      # the login role cannot do; the test that runs the documented command does that on this DSN, in a
+      # process of its own. The tests never connect as it: an owner connection is exempt from every
+      # policy, so a green run on it would prove nothing about tenant isolation. This key appears once:
+      # a duplicated mapping key makes the workflow fail to start, and the run then shows as a failure
+      # with no jobs at all, which reads exactly like a broken build.
       OWNER_DATABASE_URL: postgresql+asyncpg://procureai:change-me@localhost:5432/procureai
       # `procureai_login` inherits `procureai_app`: DML only, no DDL, subject to every tenant policy.
       DATABASE_URL: postgresql+asyncpg://procureai_login:app-change-me@localhost:5432/procureai
@@ -377,9 +381,6 @@ jobs:
       # The operator connection: audit rows that belong to no tenant are readable through a role that
       # inherits procureai_operator (migration 0037), and the suite's operator_db fixture needs it.
       OPERATOR_DATABASE_URL: postgresql+asyncpg://procureai_ops:ops-change-me@localhost:5432/procureai
-      # Bootstrap creates the first tenant and its superadmin, which the login role cannot do; the test
-      # that runs the documented command does it on this DSN, in a process of its own.
-      OWNER_DATABASE_URL: postgresql+asyncpg://procureai:change-me@localhost:5432/procureai
       # Says "the database is already prepared and this process is the least-privilege role"; the
       # harness fails rather than skips when either half is missing.
       TEST_DATABASE_PREPARED: "1"
