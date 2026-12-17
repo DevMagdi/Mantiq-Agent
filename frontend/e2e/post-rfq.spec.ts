@@ -128,10 +128,18 @@ test.describe("post-RFQ chain", () => {
       data: { supplier_id: supplierId, unit_price: "20500", lead_time_days: 14 },
     });
 
-    // 2. The buyer reads the comparison and asks for approval. The platform never awards by itself.
+    // 2. The award is reachable two ways, and both are proved here rather than one being replaced
+    //    by the other. The Details screen offers the signpost and it lands on the comparison; the
+    //    comparison keeps its own "Request approval", which is still the only control that asks
+    //    for anything - the signpost awards nothing. A buyer who learned the old path must not find
+    //    it broken, which is what a spec repointed at the new path alone would have hidden.
     await page.goto(`/rfqs/${rfqId}`);
-    await page.getByRole("tab", { name: /Comparison matrix/i }).click();
-    await page.getByRole("button", { name: "Request approval" }).click();
+    const signpost = page.getByRole("button", { name: "Ready to award" });
+    await expect(signpost).toBeVisible({ timeout: 20_000 });
+    await signpost.click();
+    const requestApproval = page.getByRole("button", { name: "Request approval" });
+    await expect(requestApproval).toBeVisible({ timeout: 20_000 });
+    await requestApproval.click();
     await expect(page).toHaveURL(/\/approvals/);
     await expect(page.getByText(/procurement_manager|procurement manager/i).first()).toBeVisible();
 
