@@ -266,3 +266,4 @@ cd backend && ruff check app tests                    All checks passed
 | 10 | Accounting default ON | deliberate pilot decision, documented |
 | 11 | SSO absent | open (Phase 4 optional) |
 | 12 | CI has no Playwright job | **CLOSED — job `e2e` added** |
+| 13 | No per-node tool allow-list | open by design — `invoke_tool(..., allowed=...)` exists but nothing passes it; the registry and the policy engine are the enforced controls |

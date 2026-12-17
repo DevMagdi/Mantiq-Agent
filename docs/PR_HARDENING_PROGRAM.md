@@ -68,7 +68,12 @@ live      :8000 + redis                   RATE_LIMIT_BACKEND=redis active; rl ke
 * **Multi-replica load measurement** — the limiter is exact across replicas; no 50-user × N-replica
   timing run exists yet. SSO (SAML/OIDC) — absent by design pending a provider. pgvector columns
   exist but no service computes embeddings. Payments stay `outside_platform` (human-executed).
-* **Privacy helpers duplicated** (`billing_helpers.py` vs `services/privacy.py`) — consolidation pending.
+* **Per-node tool allow-list** — `invoke_tool(..., allowed=...)` can refuse a tool that the current
+  node may not call, but no caller passes it, so in practice a node may call any registered tool
+  that its user's permission allows. The enforced controls today are the registry itself (an
+  unknown or forbidden name is refused) and the policy engine. Wiring a per-node allow-list is a
+  defence-in-depth hardening item, not a fix: it needs a tool-dispatch chokepoint the graph does
+  not have yet.
 
 ## Rules kept
 

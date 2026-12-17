@@ -217,15 +217,3 @@ def safe_prompt_value(value: str, limit: int = 400) -> str:
     cleaned = clean_text(value).replace(UNTRUSTED_OPEN, "").replace(UNTRUSTED_CLOSE, "")
     return re.sub(r"\s+", " ", cleaned)[:limit]
 
-
-def llm_tools_allowlist(task: str) -> set[str]:
-    """Which tools the orchestrator will accept for a given node (allow-list, not deny-list)."""
-    return {
-        "extract_offer": set(),  # extraction call has no tools at all
-        "summarize": set(),
-        "clarify": {"request_clarification"},
-        "discovery": {"search_suppliers", "fetch_public_page"},
-        "negotiation": {"propose_counter", "send_message", "get_price_benchmark", "compute_tco"},
-        "rfq": {"create_rfq_draft", "send_rfq", "search_suppliers", "normalize_item"},
-        "comparison": {"compute_tco", "get_price_benchmark", "request_approval"},
-    }.get(task, set())
