@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import (
     RFQ,
@@ -20,7 +21,6 @@ from app.db.models.entities import (
     UsageEvent,
     VoiceCall,
 )
-from app.db.session import SessionLocal
 from app.services import voice
 from app.services.messaging import set_opt_in
 from app.services.suppliers import contact_pii, primary_contact, upsert_contact
@@ -92,7 +92,7 @@ def test_call_window_respects_the_country_policy():
 
 
 async def test_ai_call_discloses_itself_records_with_consent_and_extracts_an_offer():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session)
         result = await voice.start_call(session, tenant, rfq=rfq, supplier=supplier, language="ar-EG")
 
@@ -118,7 +118,7 @@ async def test_ai_call_discloses_itself_records_with_consent_and_extracts_an_off
 
 
 async def test_recording_is_dropped_when_consent_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session)
         result = await voice.start_call(session, tenant, rfq=rfq, supplier=supplier)
         call = (await session.execute(select(VoiceCall).where(VoiceCall.id == result["call_id"]))).scalar_one()
@@ -132,7 +132,7 @@ async def test_recording_is_dropped_when_consent_is_refused():
 
 
 async def test_call_without_voice_opt_in_is_blocked():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session, opt_in=False)
         result = await voice.start_call(session, tenant, rfq=rfq, supplier=supplier)
         assert result["ok"] is False
@@ -141,7 +141,7 @@ async def test_call_without_voice_opt_in_is_blocked():
 
 
 async def test_call_outside_the_window_is_not_placed():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session, start=0, end=0)
         result = await voice.start_call(session, tenant, rfq=rfq, supplier=supplier)
         assert result["ok"] is False
@@ -151,7 +151,7 @@ async def test_call_outside_the_window_is_not_placed():
 
 
 async def test_call_to_a_country_without_a_policy_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session)
         supplier.country = "QQ"
         result = await voice.start_call(session, tenant, rfq=rfq, supplier=supplier)
@@ -161,7 +161,7 @@ async def test_call_to_a_country_without_a_policy_is_refused():
 
 
 async def test_call_without_a_phone_number_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session)
         contact = await primary_contact(session, tenant, supplier.id)
         from app.services.crypto import encrypt_text
@@ -175,7 +175,7 @@ async def test_call_without_a_phone_number_is_refused():
 
 
 async def test_no_answer_is_recorded_without_a_recording_or_offer():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session)
         # The fake provider's deterministic "no answer" branch keys off the number's checksum.
         no_answer_phone = next(candidate for candidate in
@@ -196,7 +196,7 @@ async def test_no_answer_is_recorded_without_a_recording_or_offer():
 
 
 async def test_manual_script_never_claims_to_be_automated():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier = await _scene(session)
         script = await voice.manual_script(session, tenant, rfq, supplier)
         assert script["rfq_code"] == rfq.code
@@ -208,7 +208,7 @@ async def test_manual_script_never_claims_to_be_automated():
 
 
 async def test_supplier_phone_is_never_stored_in_plaintext():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, _rfq, supplier = await _scene(session)
         contact = await primary_contact(session, tenant, supplier.id)
         assert "+201000001111" not in (contact.phone or ""), "supplier PII must stay encrypted at rest"

@@ -8,9 +8,9 @@ from __future__ import annotations
 from decimal import Decimal
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import Tenant
-from app.db.session import SessionLocal
 from app.services import analytics
 
 
@@ -36,7 +36,7 @@ def test_forecast_degrades_gracefully_on_short_series():
 
 
 async def test_kpis_match_the_database():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         data = await analytics.kpis(session, tenant, days=3650)
         assert data["rfqs_total"] >= 1
@@ -57,7 +57,7 @@ async def test_spend_breakdown_totals_are_consistent():
 
     from app.db.models.entities import PurchaseOrder, Supplier
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = Supplier(tenant_id=tenant.id, name=f"Breakdown {uuid.uuid4().hex[:6]}", status="active",
                             country="EG", city="Cairo")
@@ -128,7 +128,7 @@ async def test_report_excel_is_a_valid_workbook():
     from app.db.models.entities import PurchaseOrder, Supplier
     from app.services import documents
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = Supplier(tenant_id=tenant.id, name=f"Report {uuid.uuid4().hex[:6]}", status="active",
                             country="EG", city="Cairo")
@@ -168,7 +168,7 @@ async def test_an_order_with_no_requisition_still_appears_in_the_category_breakd
 
     from app.db.models.entities import PurchaseOrder, Supplier
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = Supplier(tenant_id=tenant.id, name=f"Manual {uuid.uuid4().hex[:6]}", status="active",
                             country="EG", city="Cairo")

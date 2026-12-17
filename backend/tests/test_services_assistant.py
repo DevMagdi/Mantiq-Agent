@@ -7,6 +7,7 @@ payload.
 from __future__ import annotations
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.core.rbac import permissions_for
 from app.db.models.entities import (
@@ -20,7 +21,6 @@ from app.db.models.entities import (
     Tenant,
     User,
 )
-from app.db.session import SessionLocal
 from app.services import assistant
 
 PASSWORD_HASH = ""
@@ -41,7 +41,7 @@ async def _ask(session, tenant, email: str, text: str, **kwargs):
 
 
 async def test_a_requester_can_track_their_own_request_but_not_someone_elses():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         mine = (await session.execute(
             select(PurchaseRequisition).where(PurchaseRequisition.tenant_id == tenant.id,
@@ -59,7 +59,7 @@ async def test_a_requester_can_track_their_own_request_but_not_someone_elses():
 
 
 async def test_a_document_you_do_not_own_is_refused_without_leaking_it():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id)
@@ -74,7 +74,7 @@ async def test_a_document_you_do_not_own_is_refused_without_leaking_it():
 
 
 async def test_a_finance_user_gets_the_spoken_balance_summary_and_a_warehouse_user_does_not():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         finance = await _ask(session, tenant, "finance@nile.example.com", "What is the outstanding balance?")
         assert finance["intent"] == "supplier_balance"
@@ -90,7 +90,7 @@ async def test_a_finance_user_gets_the_spoken_balance_summary_and_a_warehouse_us
 
 
 async def test_approving_through_the_assistant_is_refused_in_both_languages():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         result = await _ask(session, tenant, "manager@nile.example.com", "اعتمد أفضل عرض")
         assert result["intent"] == "forbidden"
@@ -105,7 +105,7 @@ async def test_approving_through_the_assistant_is_refused_in_both_languages():
 
 
 async def test_the_assistant_can_draft_a_request_but_never_submits_it():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         user = await _user(session, "requester@nile.example.com")
         before = {row.code for row in (await session.execute(
@@ -126,7 +126,7 @@ async def test_the_assistant_can_draft_a_request_but_never_submits_it():
 
 
 async def test_supplier_communications_answers_come_from_the_inbox_and_are_cited():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         result = await _ask(session, tenant, "buyer@nile.example.com",
                             "Show me the WhatsApp conversations with suppliers")
@@ -137,7 +137,7 @@ async def test_supplier_communications_answers_come_from_the_inbox_and_are_cited
 
 
 async def test_a_conversation_can_be_continued_and_every_turn_is_audited():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         first = await _ask(session, tenant, "manager@nile.example.com", "What can you do?")
         second = await _ask(session, tenant, "manager@nile.example.com", "Show the offers",
@@ -167,7 +167,7 @@ async def test_a_conversation_can_be_continued_and_every_turn_is_audited():
 
 
 async def test_a_disabled_assistant_flag_answers_nothing():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         tenant.settings = {**(tenant.settings or {}), "features": {"voice_assistant": False}}
         result = await _ask(session, tenant, "admin@pilot.procureai", "What is the status of PO-2026-00001?")
@@ -177,7 +177,7 @@ async def test_a_disabled_assistant_flag_answers_nothing():
 
 
 async def test_recommendation_needs_the_comparison_permission():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         denied = await _ask(session, tenant, "storekeeper@nile.example.com", "Which supplier do you recommend?")
         assert denied["blocked_code"] == "ASSISTANT_PERMISSION"
@@ -198,7 +198,7 @@ async def test_recommendation_needs_the_comparison_permission():
 
 
 async def test_the_assistant_never_reports_an_award_or_acceptance_capability():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         result = await _ask(session, tenant, "admin@pilot.procureai", "What can you do?")
         assert result["can_act"] is False
@@ -210,7 +210,7 @@ async def test_the_assistant_never_reports_an_award_or_acceptance_capability():
 
 
 async def test_a_manager_can_track_a_purchase_order_through_the_lifecycle():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id)

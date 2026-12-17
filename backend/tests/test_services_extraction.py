@@ -11,10 +11,10 @@ from __future__ import annotations
 import io
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.adapters.base import ExtractionPayload, InboundMessage
 from app.db.models.entities import RFQ, Supplier, Tenant
-from app.db.session import SessionLocal
 from app.services import extraction
 
 
@@ -121,7 +121,7 @@ async def test_inbound_without_match_is_reported_not_crashed(client, buyer, requ
     the matcher had something to match against before it declined the stranger.
     """
     rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
         supplier = (await session.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one()
@@ -152,7 +152,7 @@ async def test_inbound_without_match_is_reported_not_crashed(client, buyer, requ
 
 async def test_inbound_reply_creates_offer_with_provenance(client, buyer, requester):
     rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
         supplier = (await session.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one()

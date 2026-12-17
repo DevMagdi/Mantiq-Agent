@@ -7,9 +7,9 @@ independently; and every choice records why it was made.
 from __future__ import annotations
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, ChannelEvent, ChannelMessage, RFQSupplier, Supplier, Tenant
-from app.db.session import SessionLocal
 from app.services import channels
 from app.services.messaging import set_opt_in
 from app.services.suppliers import contact_pii, primary_contact
@@ -71,7 +71,7 @@ async def _contact_phone(session, tenant, supplier) -> str:
 
 
 async def test_whatsapp_wins_when_the_supplier_prefers_it_and_has_consented():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq(session, tenant)
         supplier = (await _suppliers(session, tenant, 1))[0]
@@ -90,7 +90,7 @@ async def test_whatsapp_wins_when_the_supplier_prefers_it_and_has_consented():
 
 
 async def test_a_preferred_whatsapp_without_consent_falls_back_to_email_and_says_so():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = (await _suppliers(session, tenant, 1))[0]
         await _phone(session, tenant, supplier, "+20 100 777 8899")
@@ -108,7 +108,7 @@ async def test_a_preferred_whatsapp_without_consent_falls_back_to_email_and_says
 
 
 async def test_an_rfq_override_beats_the_supplier_preference():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq(session, tenant)
         supplier = (await _suppliers(session, tenant, 1))[0]
@@ -132,7 +132,7 @@ async def test_an_rfq_override_beats_the_supplier_preference():
 
 
 async def test_an_override_to_an_unreachable_channel_needs_a_reason():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq(session, tenant)
         supplier = (await _suppliers(session, tenant, 1))[0]
@@ -153,7 +153,7 @@ async def test_an_override_to_an_unreachable_channel_needs_a_reason():
 
 
 async def test_a_mixed_channel_rfq_resolves_each_supplier_independently():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq(session, tenant)
         whatsapp_supplier, email_supplier = await _suppliers(session, tenant, 2)
@@ -175,7 +175,7 @@ async def test_a_mixed_channel_rfq_resolves_each_supplier_independently():
 
 
 async def test_switching_channel_keeps_every_earlier_message_on_its_own_channel():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq(session, tenant)
         supplier = (await _suppliers(session, tenant, 1))[0]
@@ -208,7 +208,7 @@ async def test_switching_channel_keeps_every_earlier_message_on_its_own_channel(
 
 
 async def test_preferences_are_normalised_deduplicated_and_keep_the_preferred_out_of_secondary():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = (await _suppliers(session, tenant, 1))[0]
         result = await channels.set_supplier_preferences(
@@ -221,7 +221,7 @@ async def test_preferences_are_normalised_deduplicated_and_keep_the_preferred_ou
 
 
 async def test_a_blacklisted_supplier_has_no_usable_channel_even_with_a_number():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = (await _suppliers(session, tenant, 1))[0]
         await _phone(session, tenant, supplier, "+20 102 555 6677")
@@ -235,7 +235,7 @@ async def test_a_blacklisted_supplier_has_no_usable_channel_even_with_a_number()
 
 
 async def test_the_tenant_flag_removes_whatsapp_from_resolution():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = (await _suppliers(session, tenant, 1))[0]
         await _phone(session, tenant, supplier, "+20 103 666 7788")
@@ -252,7 +252,7 @@ async def test_the_tenant_flag_removes_whatsapp_from_resolution():
 
 
 async def test_communication_status_moves_sent_delivered_read_replied():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq(session, tenant)
         supplier = (await _suppliers(session, tenant, 1))[0]
@@ -277,7 +277,7 @@ async def test_communication_status_moves_sent_delivered_read_replied():
 
 
 async def test_supplier_channel_addresses_are_masked_in_payloads():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = (await _suppliers(session, tenant, 1))[0]
         await _phone(session, tenant, supplier, "+20 100 999 8877")
@@ -298,7 +298,7 @@ async def test_an_email_unsubscribe_is_honoured_before_extraction_on_any_channel
     from app.services.suppliers import upsert_contact
 
     suffix = uuid.uuid4().hex[:6]
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         supplier = Supplier(tenant_id=tenant.id, name=f"Consent Supplier {suffix}",
                             name_ar=f"مورد الموافقة {suffix}", status="approved",

@@ -11,9 +11,9 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import BudgetLedgerEntry, Tenant
-from app.db.session import SessionLocal
 from app.services import budget as budget_service
 
 
@@ -31,7 +31,7 @@ async def _new_budget(session, tenant, *, amount="100000", currency="EGP", categ
 
 
 async def test_a_new_budget_has_nothing_committed_or_consumed():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _new_budget(session, tenant)
         state = await budget_service.budget_state(session, tenant.id, budget.id)
@@ -42,7 +42,7 @@ async def test_a_new_budget_has_nothing_committed_or_consumed():
 
 
 async def test_a_commit_reduces_available_and_keeps_the_ledger():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _new_budget(session, tenant)
         await budget_service.commit(session, tenant, budget, amount=Decimal("30000"),
@@ -58,7 +58,7 @@ async def test_a_commit_reduces_available_and_keeps_the_ledger():
 
 
 async def test_a_commit_above_available_is_refused_and_writes_nothing():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _new_budget(session, tenant, amount="1000")
         with pytest.raises(budget_service.BudgetExceeded):
@@ -72,7 +72,7 @@ async def test_a_commit_above_available_is_refused_and_writes_nothing():
 
 
 async def test_consuming_converts_a_commitment_into_actual_without_changing_available():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _new_budget(session, tenant)
         await budget_service.commit(session, tenant, budget, amount=Decimal("40000"),
@@ -86,7 +86,7 @@ async def test_consuming_converts_a_commitment_into_actual_without_changing_avai
 
 
 async def test_a_release_returns_the_commitment_to_available():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _new_budget(session, tenant)
         await budget_service.commit(session, tenant, budget, amount=Decimal("25000"),
@@ -99,7 +99,7 @@ async def test_a_release_returns_the_commitment_to_available():
 
 
 async def test_a_release_cannot_exceed_what_was_committed():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _new_budget(session, tenant)
         await budget_service.commit(session, tenant, budget, amount=Decimal("5000"),
@@ -110,7 +110,7 @@ async def test_a_release_cannot_exceed_what_was_committed():
 
 
 async def test_a_foreign_currency_commitment_stores_the_rate_it_was_made_at():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _new_budget(session, tenant, amount="100000", currency="EGP")
         entry = await budget_service.commit(session, tenant, budget, amount=Decimal("1000"),
@@ -127,7 +127,7 @@ async def test_enforcement_is_off_by_default_so_existing_installs_keep_working(m
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "budget_enforcement_enabled", False, raising=False)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _new_budget(session, tenant, amount="100")
         # Over budget, but enforcement is off: the commitment is recorded, nothing is refused.
@@ -142,7 +142,7 @@ async def test_with_enforcement_on_an_over_budget_requisition_is_refused(monkeyp
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _new_budget(session, tenant, amount="100")
         decision = await budget_service.check_and_commit(
@@ -153,7 +153,7 @@ async def test_with_enforcement_on_an_over_budget_requisition_is_refused(monkeyp
 
 
 async def test_the_same_reference_is_not_committed_twice():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _new_budget(session, tenant)
         first = await budget_service.commit(session, tenant, budget, amount=Decimal("1000"),
@@ -166,7 +166,7 @@ async def test_the_same_reference_is_not_committed_twice():
 
 
 async def test_period_overlap_on_the_same_scope_is_refused():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _new_budget(session, tenant, category="OVERLAP")
         with pytest.raises(budget_service.BudgetError):

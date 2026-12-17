@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.adapters.base import registry
 from app.adapters.whatsapp import FakeWhatsAppProvider
@@ -24,7 +25,6 @@ from app.db.models.entities import (
     Supplier,
     Tenant,
 )
-from app.db.session import SessionLocal
 from app.services import extraction, whatsapp_channel
 from app.services import rfq as rfq_service
 from app.services.messaging import pick_template, render_template, set_opt_in, template_variables
@@ -39,7 +39,7 @@ def _fake() -> FakeWhatsAppProvider:
 
 async def _scene(*, deadline_in: timedelta = timedelta(hours=6), opt_in: bool = True,
                  language: str = "ar") -> dict:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         suffix = uuid.uuid4().hex[:6]
         supplier = Supplier(tenant_id=tenant.id, name=f"Reminder Supplier {suffix}",
@@ -72,7 +72,7 @@ async def test_a_reminder_goes_out_on_whatsapp_when_that_is_the_supplier_channel
     scene = await _scene()
     provider = _fake()
     provider.clear()
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         result = await rfq_service.send_reminders(session, tenant)
         assert result["reminders_sent"] >= 1
@@ -96,7 +96,7 @@ async def test_a_supplier_who_declined_whatsapp_is_reminded_by_email():
     scene = await _scene(opt_in=False)
     provider = _fake()
     provider.clear()
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         await rfq_service.send_reminders(session, tenant)
         invitation = (await session.execute(
@@ -110,7 +110,7 @@ async def test_a_supplier_who_declined_whatsapp_is_reminded_by_email():
 async def test_the_reminder_cadence_stops_at_two_and_respects_the_two_day_gap():
     scene = await _scene(deadline_in=timedelta(days=5))
     t0 = datetime.now(UTC)
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         rfq = (await session.execute(select(RFQ).where(RFQ.id == scene["rfq_id"]))).scalar_one()
         # The scheduler only chases RFQs whose deadline is within two days, so pin the deadline to the
@@ -138,7 +138,7 @@ async def test_the_reminder_cadence_stops_at_two_and_respects_the_two_day_gap():
 
 
 async def test_a_reminder_template_is_picked_in_the_supplier_language_and_rendered():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         arabic = await pick_template(session, tenant, "reminder", "whatsapp", "ar")
         english = await pick_template(session, tenant, "reminder", "whatsapp", "en")
@@ -158,7 +158,7 @@ async def test_a_reminder_template_is_picked_in_the_supplier_language_and_render
 
 
 async def test_every_phase_three_template_declares_its_channel_locale_and_variables():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         rows = list((await session.execute(
             select(MessageTemplate).where(MessageTemplate.tenant_id == tenant.id)
@@ -178,7 +178,7 @@ async def test_every_phase_three_template_declares_its_channel_locale_and_variab
 
 async def test_an_expired_rfq_is_closed_and_the_buyer_is_told():
     scene = await _scene(deadline_in=timedelta(hours=-2))
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         result = await rfq_service.send_reminders(session, tenant)
         assert result["rfqs_closed"] >= 1
@@ -190,7 +190,7 @@ async def test_an_expired_rfq_is_closed_and_the_buyer_is_told():
 # ------------------------------------------------------------------ offer verification hand-off
 async def test_verified_whatsapp_extraction_updates_the_offer_the_buyer_compares():
     scene = await _scene()
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         rfq = (await session.execute(select(RFQ).where(RFQ.id == scene["rfq_id"]))).scalar_one()
         body = (f"{rfq.code} سعر الطن 22000 جنيه، التسليم خلال 25 يوم، "
@@ -230,7 +230,7 @@ async def test_a_missing_information_follow_up_uses_the_supplier_channel():
     scene = await _scene()
     provider = _fake()
     provider.clear()
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         rfq = (await session.execute(select(RFQ).where(RFQ.id == scene["rfq_id"]))).scalar_one()
         supplier = (await session.execute(

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import (
     RFQ,
@@ -21,7 +22,6 @@ from app.db.models.entities import (
     Supplier,
     Tenant,
 )
-from app.db.session import SessionLocal
 from app.services import guardrails, negotiation
 from app.services.policy_engine import OUTSIDE_HOURS
 
@@ -67,7 +67,7 @@ def _zone_with_local_hour(hour: int) -> str:
 
 
 async def test_policy_versioning_keeps_one_active_row_and_bumps_version():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, _supplier, _offer = await _seller(session)
         first = await _policy(session, tenant, rfq)
         assert first.version == 1 and first.is_active is True
@@ -88,7 +88,7 @@ async def test_policy_versioning_keeps_one_active_row_and_bumps_version():
 
 
 async def test_supplier_specific_policy_overrides_the_rfq_default():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _offer = await _seller(session)
         await _policy(session, tenant, rfq, target_price=Decimal("19000"))
         specific = await _policy(session, tenant, rfq, supplier_id=supplier.id,
@@ -102,7 +102,7 @@ async def test_supplier_specific_policy_overrides_the_rfq_default():
 
 
 async def test_benchmark_hint_is_anonymised_and_bucketed():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, offer = await _seller(session)
         others = list((await session.execute(
             select(Offer).where(Offer.rfq_id == rfq.id, Offer.id != offer.id)
@@ -122,7 +122,7 @@ async def test_benchmark_hint_is_anonymised_and_bucketed():
 
 
 async def test_draft_only_policy_keeps_the_counter_offer_as_a_draft():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, offer = await _seller(session)
         policy = await _policy(session, tenant, rfq)
         result = await negotiation.draft_counter_offer(
@@ -144,7 +144,7 @@ async def test_draft_only_policy_keeps_the_counter_offer_as_a_draft():
 
 
 async def test_auto_mode_sends_only_below_the_value_threshold():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, offer = await _seller(session)
         value = Decimal(str(offer.total_base or 0))
         tenant.timezone = _zone_with_local_hour(12)
@@ -166,7 +166,7 @@ async def test_auto_mode_sends_only_below_the_value_threshold():
 
 
 async def test_autonomous_send_is_refused_outside_contact_hours():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, offer = await _seller(session)
         value = Decimal(str(offer.total_base or 0))
         tenant.timezone = _zone_with_local_hour(3)
@@ -182,7 +182,7 @@ async def test_autonomous_send_is_refused_outside_contact_hours():
 
 
 async def test_auto_mode_above_the_threshold_blocks_and_notifies_the_buyer():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, offer = await _seller(session)
         policy = await _policy(session, tenant, rfq, mode="auto", value_threshold=Decimal("1"))
         result = await negotiation.draft_counter_offer(
@@ -197,7 +197,7 @@ async def test_auto_mode_above_the_threshold_blocks_and_notifies_the_buyer():
 
 
 async def test_round_limit_blocks_further_drafting():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, offer = await _seller(session)
         policy = await _policy(session, tenant, rfq)
         result = await negotiation.draft_counter_offer(
@@ -208,7 +208,7 @@ async def test_round_limit_blocks_further_drafting():
 
 
 async def test_human_send_is_revalidated_against_the_current_policy():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, offer = await _seller(session)
         policy = await _policy(session, tenant, rfq)
         drafted = await negotiation.draft_counter_offer(
@@ -229,7 +229,7 @@ async def test_human_send_is_revalidated_against_the_current_policy():
 
 
 async def test_timeline_reports_rounds_messages_and_price_reduction():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, offer = await _seller(session)
         policy = await _policy(session, tenant, rfq)
         drafted = await negotiation.draft_counter_offer(

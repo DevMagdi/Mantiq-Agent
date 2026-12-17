@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.adapters.base import registry
 from app.adapters.whatsapp import FakeWhatsAppProvider
@@ -21,7 +22,6 @@ from app.db.models.entities import (
     Supplier,
     Tenant,
 )
-from app.db.session import SessionLocal
 from app.services import inbox
 from app.services.messaging import set_opt_in
 from app.services.suppliers import upsert_contact
@@ -67,7 +67,7 @@ async def _messages(session, tenant, rfq, supplier, *, channel: str = "email") -
 
 
 async def test_one_thread_shows_every_channel_the_supplier_touched():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation = await _scene(session)
         thread = await _messages(session, tenant, rfq, supplier)
         now = datetime.now(UTC)
@@ -98,7 +98,7 @@ async def test_one_thread_shows_every_channel_the_supplier_touched():
 
 
 async def test_the_reply_goes_out_on_the_channel_the_supplier_used():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation = await _scene(session)
         supplier.preferred_channel = "email"
         thread = await _messages(session, tenant, rfq, supplier, channel="email")
@@ -121,7 +121,7 @@ async def test_the_reply_goes_out_on_the_channel_the_supplier_used():
 
 
 async def test_a_buyer_can_force_a_different_channel_and_it_is_recorded():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation = await _scene(session)
         thread = await _messages(session, tenant, rfq, supplier)
         session.add(ChannelMessage(tenant_id=tenant.id, thread_id=thread.id, rfq_id=rfq.id,
@@ -137,7 +137,7 @@ async def test_a_buyer_can_force_a_different_channel_and_it_is_recorded():
 
 
 async def test_replying_on_a_channel_without_consent_is_refused_with_the_reason():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation = await _scene(session)
         await set_opt_in(session, tenant.id, supplier.id, "whatsapp", "opted_out", source="test")
         thread = await _messages(session, tenant, rfq, supplier)
@@ -150,7 +150,7 @@ async def test_replying_on_a_channel_without_consent_is_refused_with_the_reason(
 
 
 async def test_search_finds_a_message_on_any_channel_and_counts_per_channel():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation = await _scene(session)
         thread = await _messages(session, tenant, rfq, supplier)
         session.add_all([
@@ -170,7 +170,7 @@ async def test_search_finds_a_message_on_any_channel_and_counts_per_channel():
 
 
 async def test_an_outbound_message_without_a_reply_is_flagged_as_awaiting():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation = await _scene(session)
         thread = await _messages(session, tenant, rfq, supplier)
         session.add(ChannelMessage(tenant_id=tenant.id, thread_id=thread.id, rfq_id=rfq.id,
@@ -188,7 +188,7 @@ async def test_an_outbound_message_without_a_reply_is_flagged_as_awaiting():
 
 
 async def test_the_thread_carries_the_policy_and_channel_events_for_the_auditor():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, _invitation = await _scene(session)
         thread = await _messages(session, tenant, rfq, supplier)
         session.add(ChannelMessage(tenant_id=tenant.id, thread_id=thread.id, rfq_id=rfq.id,

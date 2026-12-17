@@ -13,10 +13,11 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
 from sqlalchemy import select
+from tenant_db import bind, bound_session, unbind
 
 from app.core.config import settings
 from app.db.models.entities import Notification, OutboxEvent, Tenant, User
-from app.db.session import SessionLocal, active_tenant_ids, bind_tenant, tenant_session
+from app.db.session import SessionLocal, active_tenant_ids, tenant_session
 from app.services import common, outbox_dispatch
 
 
@@ -28,9 +29,11 @@ async def _tenant_and_user(session):
 
 async def test_binding_a_tenant_is_visible_to_the_session_and_can_be_released():
     async with SessionLocal() as session:
-        await bind_tenant(session, "tenant-under-test")
+        # This test's subject is the binding itself, so it starts from a session with none.
+        await unbind(session, purpose="the subject of this test is binding and releasing a session")
+        await bind(session, "tenant-under-test")
         assert session.info["tenant_id"] == "tenant-under-test"
-        await bind_tenant(session, None)
+        await unbind(session, purpose="releasing the binding is the second half of this test")
         assert session.info["tenant_id"] is None
 
 
@@ -46,7 +49,7 @@ async def test_the_worker_tenant_list_comes_from_the_unbound_tenant_table():
 
 
 async def test_a_notification_queues_the_email_that_announces_it():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, user = await _tenant_and_user(session)
         await common.notify(session, tenant_id=tenant.id, user_id=user.id, kind="approval_required",
                             title="Approval required: RFQ-1", body="An offer is ready.")
@@ -65,7 +68,7 @@ async def test_a_notification_queues_the_email_that_announces_it():
 
 
 async def test_an_undelivered_event_from_last_week_expires_instead_of_arriving():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, user = await _tenant_and_user(session)
         stale = OutboxEvent(tenant_id=tenant.id, topic="notification.email", status="pending",
                             attempts=0, created_at=datetime.now(UTC) - timedelta(days=3),

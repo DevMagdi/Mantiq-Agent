@@ -10,9 +10,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import func, select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, Approval, ApprovalChain, ApprovalStep, Tenant
-from app.db.session import SessionLocal
 from app.services import approval as approval_service
 from tests.conftest import unique
 
@@ -23,7 +23,7 @@ async def _tenant(session) -> Tenant:
 
 async def test_resolve_chain_is_amount_thresholded():
     """A low-value request resolves to a shallower chain than a high-value one."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = (await session.execute(select(RFQ).where(RFQ.tenant_id == tenant.id))).scalars().first()
         assert rfq is not None
@@ -181,7 +181,7 @@ async def test_service_level_escalation_marks_overdue():
     whether escalation happened at all. It now pins the exact count for one overdue step and the zero for
     a step that is not overdue.
     """
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = (await session.execute(
             select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at))).scalars().first()
@@ -209,7 +209,7 @@ async def test_finalize_award_issues_a_po_and_closes_the_rfq():
     """The human-approved award is the only path to a purchase order (no autonomous issue)."""
     from app.db.models.entities import Offer, PurchaseOrder, User
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         approval = (await session.execute(
             select(Approval).where(Approval.tenant_id == tenant.id, Approval.offer_id.is_not(None))
@@ -238,7 +238,7 @@ async def test_finalize_award_issues_a_po_and_closes_the_rfq():
 
 
 async def test_chain_template_is_seeded():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         chain = (await session.execute(
             select(ApprovalChain).where(ApprovalChain.tenant_id == tenant.id)

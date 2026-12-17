@@ -14,9 +14,9 @@ from decimal import Decimal
 
 from conftest import unique
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, GoodsReceipt, PurchaseOrder, Supplier, Tenant, User
-from app.db.session import SessionLocal
 from app.services import receiving
 
 
@@ -65,7 +65,7 @@ def _full_lines(po: PurchaseOrder, ratio: Decimal = Decimal("1")) -> list[dict]:
 
 
 async def test_po_lines_expose_a_stable_line_number_and_parsed_numbers():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _fresh_po(session, tenant)
         lines = receiving.po_lines(po)
@@ -74,7 +74,7 @@ async def test_po_lines_expose_a_stable_line_number_and_parsed_numbers():
 
 
 async def test_mark_in_transit_is_only_possible_from_issued_or_partial():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _fresh_po(session, tenant)
         po.status = "confirmed"
@@ -84,7 +84,7 @@ async def test_mark_in_transit_is_only_possible_from_issued_or_partial():
 
 
 async def test_partial_receipt_moves_the_po_to_partially_received_and_records_the_shortfall():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, _requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -100,7 +100,7 @@ async def test_partial_receipt_moves_the_po_to_partially_received_and_records_th
 
 
 async def test_over_receipt_is_rejected_with_the_offending_line():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, _requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -115,7 +115,7 @@ async def test_over_receipt_is_rejected_with_the_offending_line():
 
 
 async def test_receipt_rejects_unknown_lines_negative_quantities_and_empty_bodies():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, _requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -135,7 +135,7 @@ async def test_receipt_rejects_unknown_lines_negative_quantities_and_empty_bodie
 
 
 async def test_rejected_quantities_do_not_count_towards_received_totals():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -154,7 +154,7 @@ async def test_rejected_quantities_do_not_count_towards_received_totals():
 
 
 async def test_the_warehouse_cannot_confirm_its_own_receipt_without_the_requester_checks():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -176,7 +176,7 @@ async def test_the_warehouse_cannot_confirm_its_own_receipt_without_the_requeste
 
 
 async def test_full_receipt_then_confirmation_walks_the_po_to_confirmed():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -195,7 +195,7 @@ async def test_full_receipt_then_confirmation_walks_the_po_to_confirmed():
 
 
 async def test_rejection_records_a_reason_and_keeps_the_quantity_out_of_the_match():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -213,7 +213,7 @@ async def test_rejection_records_a_reason_and_keeps_the_quantity_out_of_the_matc
 
 
 async def test_closing_is_allowed_from_a_partial_or_unconfirmed_delivery_and_records_the_shortfall():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _fresh_po(session, tenant)
         po.status = "received"
@@ -224,7 +224,7 @@ async def test_closing_is_allowed_from_a_partial_or_unconfirmed_delivery_and_rec
         assert Decimal(short["shortfall"]) > 0, short
         await session.rollback()
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _fresh_po(session, tenant)
         po.status = "confirmed"
@@ -237,7 +237,7 @@ async def test_closing_is_allowed_from_a_partial_or_unconfirmed_delivery_and_rec
 
 
 async def test_closed_purchase_orders_refuse_further_receipts():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, _requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -248,7 +248,7 @@ async def test_closed_purchase_orders_refuse_further_receipts():
 
 
 async def test_discrepancy_summary_reports_incomplete_lines_and_totals():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = await _fresh_po(session, tenant)
         summary = await receiving.discrepancy_summary(session, tenant.id, po)
@@ -260,7 +260,7 @@ async def test_discrepancy_summary_reports_incomplete_lines_and_totals():
 
 
 async def test_receipt_notifications_reach_the_requesting_team():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         from app.db.models.entities import Notification
 
         tenant = await _tenant(session)
@@ -288,7 +288,7 @@ async def test_receipt_view_is_json_serialisable_and_bilingual_ready():
 
     from app.services import documents
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, _requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -309,7 +309,7 @@ async def test_receipt_view_is_json_serialisable_and_bilingual_ready():
 
 
 async def test_receipt_received_at_is_stored_timezone_aware():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, _requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -332,7 +332,7 @@ async def test_rfq_target_price_is_carried_into_the_po_via_the_offer():
     from app.db.models.entities import Approval, User
     from app.services import approval as approval_service
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         approval = (await session.execute(
             select(Approval).where(Approval.tenant_id == tenant.id, Approval.offer_id.is_not(None))
@@ -361,7 +361,7 @@ async def test_two_deliveries_cannot_add_up_to_more_than_was_ordered():
     Found in phase 4: validation compared each receipt with the *ordered* quantity, so two
     receipts of 60 % and 50 % were both accepted and the order ended up 110 % delivered.
     """
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, _requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -398,7 +398,7 @@ async def test_a_short_acceptance_books_even_though_nothing_was_rejected():
     and accepts eight has rejected nothing - it has accepted eight - and the frontend once refused
     this because it compared the wrong pair. Refusing it blocks a real delivery.
     """
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, _requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
@@ -427,7 +427,7 @@ async def test_an_over_receipt_is_refused_against_what_is_still_outstanding():
     outstanding is not, because the order is what the books are checked against - not the size of the
     delivery that just arrived.
     """
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         buyer, _requester = await _users(session, tenant)
         po = await _fresh_po(session, tenant)
