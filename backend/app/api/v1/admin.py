@@ -183,9 +183,13 @@ async def notifications(ctx: Context = Depends(current_context), unread_only: bo
 
 @router.post("/notifications/{notification_id}/read", summary="Mark one notification read")
 async def mark_read(notification_id: str, ctx: Context = Depends(current_context)):
+    # The caller's own notifications and the tenant-wide ones: without the user filter a colleague's
+    # notification could be marked read by anyone in the tenant who knew its id.
     row = (await ctx.session.execute(
         select(Notification).where(Notification.id == notification_id,
-                                   Notification.tenant_id == ctx.tenant_id)
+                                   Notification.tenant_id == ctx.tenant_id,
+                                   (Notification.user_id == ctx.user_id)
+                                   | Notification.user_id.is_(None))
     )).scalar_one_or_none()
     if not row:
         raise NotFound("Notification not found.")
