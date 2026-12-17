@@ -24,7 +24,8 @@ controls that exist in code today, and what an operator must do to keep them tru
 
 * **Passwords**: Argon2id via `app/core/security.py`, minimum length/character classes, common
   password list, and a check that rejects the e-mail local-part inside the password.
-* **Bootstrap**: `procureai bootstrap --demo` creates the first superadmin with a generated
+* **Bootstrap**: `procureai bootstrap --demo`, run as the owning role (it writes `app_user` before any
+  tenant exists, which the policies refuse on the application role), creates the first superadmin with a generated
   password, `must_change_password = true`, and prints the MFA provisioning URI once.
 * **MFA**: TOTP (RFC 6238) with backup codes; enrolled secret is encrypted at rest.
 * **Sessions**: access token TTL from `ACCESS_TOKEN_TTL_MINUTES`, refresh TTL in days, rotation on

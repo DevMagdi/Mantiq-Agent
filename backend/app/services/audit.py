@@ -92,6 +92,14 @@ async def _lock_chain(session: AsyncSession, chain: str) -> asyncio.Lock | None:
 
 
 async def _last_hash(session: AsyncSession, tenant_id: str | None) -> str:
+    if tenant_id is None and session.bind is not None \
+            and session.bind.dialect.name == "postgresql":
+        # The platform chain is invisible to the application role, so the SELECT below always came
+        # back empty for it and every platform entry started from GENESIS: the second one then failed
+        # `verify_chain` with prev_hash_mismatch for whoever could read the chain. This function
+        # (migration 0037) answers with the head hash and nothing else, which is all an append needs.
+        head = (await session.execute(text("SELECT audit_platform_last_hash()"))).scalar_one_or_none()
+        return head or GENESIS
     condition = AuditLog.tenant_id.is_(None) if tenant_id is None else AuditLog.tenant_id == tenant_id
     row = (await session.execute(
         select(AuditLog.row_hash).where(condition)

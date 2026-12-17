@@ -51,6 +51,12 @@ class Settings(BaseSettings):
     #: tenant is known, so sign-in would be impossible. A deployment sets this to a role that may
     #: bypass RLS for exactly this lookup; empty means "use the main connection" (dev, tests, SQLite).
     auth_database_url: str = ""
+    #: The connection an operator reads platform audit rows on: the ones with no tenant (`tenant_id
+    #: IS NULL`), such as a webhook from a number that matches no tenant. The application role cannot
+    #: read them and should not: migration 0036 grants a SELECT policy on exactly those rows to
+    #: `procureai_operator`, and a deployment sets this to a login role that inherits it. Empty means
+    #: no operator connection is configured, and the one test that needs it fails rather than skips.
+    operator_database_url: str = ""
     #: Run `alembic upgrade head` at API startup. Off when the deployment runs migrations as a
     #: separate job with the owning role (the compose `migrate` service), because the application
     #: role must not have DDL rights.

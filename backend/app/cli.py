@@ -57,6 +57,12 @@ def bootstrap(demo: bool = typer.Option(True, help="Also create the demo custome
 
     async def _inner():
         async with SessionLocal() as session:
+            from app.services.bootstrap import bootstrap_owner_requirement
+
+            reason = await bootstrap_owner_requirement(session)
+            if reason:
+                typer.echo(reason, err=True)
+                raise typer.Exit(code=2)
             report = await run_bootstrap(session, force=True, demo=demo)
             return report
 

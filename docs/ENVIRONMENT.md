@@ -142,7 +142,7 @@ or `response_format=json_object` (OpenAI) and validate the answer against the ta
 | `ACCOUNTING_ENABLED` | `false` | Pilot default. **Deployment-level only, never a tenant toggle**: when `false` the accounting router is not mounted (so `/api/v1/accounting/*`, `/supplier-balances`, `/purchase-orders/{id}/accounting|audit-package|lifecycle` are absent from the API and from `/api/openapi.json`), the accounting permissions are stripped from every caller, no journal is drafted on receipt/invoice/payment, no account or cost centre is seeded, and the auditor package is not assembled. The code, the tables and the migrations are kept: setting it to `true` restores phase-2 behaviour exactly. |
 | `RATE_LIMIT_ENABLED` | `true` | 240 req/min per user, 600 anonymous, login 10/account + 120/IP. |
 | `CONTACT_HOURS_START` / `CONTACT_HOURS_END` | `7` / `21` | Local hour window in which suppliers may be contacted. |
-| `DEMO_SEED_ON_START`, `BOOTSTRAP_ON_START` | `true` | Demo data and automatic migrations at boot. Set both to `false` in production and run `procureai bootstrap` explicitly. |
+| `DEMO_SEED_ON_START`, `BOOTSTRAP_ON_START` | `true` | Demo data and automatic migrations at boot. Set both to `false` in production and run `procureai bootstrap` explicitly, as the owning role: it creates the first tenant and superadmin, which row-level security refuses on the application role. |
 | `OTEL_ENABLED` | `false` | When `true`, FastAPI and SQLAlchemy emit OTLP/HTTP spans (`procureai-api`). A dead collector logs and does not stop boot. |
 | `SENTRY_DSN` | empty | Backend error reporting, when set. |
 

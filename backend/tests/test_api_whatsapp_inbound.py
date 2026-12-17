@@ -171,17 +171,18 @@ async def test_a_known_phone_number_id_reaches_its_tenant(client, buyer):
     assert response.json()["results"][0]["matched"] is True
 
 
-async def test_an_unknown_phone_number_id_is_answered_and_recorded(client):
+async def test_an_unknown_phone_number_id_is_answered_and_recorded(client, operator_db):
     response = await _post_meta(client, _meta_payload(number_id=f"pnid-{_suffix()}",
                                                      sender=_free_phone(), text="مرحباً"))
     assert response.status_code == 200, response.text
     assert response.json()["processed"] == 0
     assert response.json()["reason"] == "unknown_phone_number_id"
-    async with bound_session(slug="nile") as session:
-        row = (await session.execute(
-            select(AuditLog).where(AuditLog.action == "channel.unknown_recipient")
-            .order_by(AuditLog.created_at.desc())
-        )).scalars().first()
+    # The row belongs to no tenant, so the application role cannot read it back and never could: this
+    # is the operator's view of the same trail (migration 0036).
+    row = (await operator_db.execute(
+        select(AuditLog).where(AuditLog.action == "channel.unknown_recipient")
+        .order_by(AuditLog.created_at.desc())
+    )).scalars().first()
     assert row is not None and row.after["reason"] == "unknown_phone_number_id"
     assert "phone_number_id" in row.after
 
