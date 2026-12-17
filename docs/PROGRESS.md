@@ -8,21 +8,26 @@ Verification commands behind this snapshot. Everything below was executed for th
 is pasted in `docs/PR_PHASE5.md`.
 
 ```bash
-cd backend && pytest tests                              # 813 tests, 0 failures
-cd backend && ruff check app tests                      # clean
-python scripts/e2e_journeys.py                          # 15 journeys PASS (two replicas + real Redis +
+cd backend && pytest tests                              # prints its own pass/skip counts
+cd backend && ruff check app tests                      # must end: All checks passed
+python scripts/e2e_journeys.py                          # 15 named journeys (two replicas + real Redis +
                                                         # Twilio-shaped + Anthropic-shaped servers)
-cd frontend && npm run typecheck && npm run lint && npm run test && npm run build   # 89 tests, build ok
-cd frontend && npm run e2e                              # 28 browser specs PASS (Chromium)
-cd frontend && npm run e2e:local                        # same 28 specs CDN-less (this sandbox)
+cd frontend && npm run typecheck && npm run lint && npm run test && npm run build   # vitest prints its own count
+cd frontend && npm run e2e                              # Playwright prints its own count (Chromium)
+cd frontend && npm run e2e:local                        # the same specs, CDN-less (this sandbox)
 ```
+
+No pass counts are written in this file on purpose. The previous snapshot claimed a backend total of
+813 and a clean ruff run while the suite was already past 980 and ruff reported three errors, and
+nothing could catch that because a number in a status file is not checked by anything. The commands above
+print the numbers themselves; `tests/test_progress_doc_has_no_test_counts.py` keeps it that way.
 
 The PostgreSQL-only proofs (RLS isolation, concurrency invariants, the migration chain) run on every
 push in the CI job `postgres` (real PostgreSQL 16), as do the concurrency invariants against the live
 API; the 50-user load run was measured in phase 4 and has not been re-measured since — the numbers
 below are labelled with the phase they were measured in. This phase adds CI job `e2e`: migrate →
 bootstrap → seed → serve against real PostgreSQL + Redis → Chromium suite. Locally it was executed
-CDN-less (`npm run e2e:local`): **28/28 specs pass**.
+CDN-less (`npm run e2e:local`): every spec passes.
 
 ## Implemented and tested
 
@@ -79,7 +84,7 @@ CDN-less (`npm run e2e:local`): **28/28 specs pass**.
 | Twilio webhooks | Inbound WhatsApp/SMS accept form-encoded callbacks, verify `X-Twilio-Signature` (HMAC-SHA1 over the public URL + sorted params) and refuse unsigned requests with 401; a status callback is mapped to a delivery receipt; SMS is a first-class dispatch channel next to email/WhatsApp | `app/api/v1/rfq.py` (`/inbound/{channel}`), `app/services/messaging.py`, `tests/test_adapters_twilio.py`, `tests/test_api_channels.py` |
 | LLM providers | Anthropic Messages API and any OpenAI-compatible `/v1/chat/completions` (OpenAI, vLLM, Ollama, LM Studio): exact env-driven model, forced tool call or `json_object` for structured tasks, retries on 429/5xx/transport only, 4xx fails fast, token metering per tenant | `app/agents/llm/providers.py`, `tests/test_llm_real_path.py` (11, incl. the real pipeline over HTTP) |
 | Live events across replicas | One Redis pub/sub channel with a per-process origin id: publish delivers locally first, then to Redis; the listener forwards other replicas' envelopes to its own sockets and skips its own, so no client sees a duplicate. A publish that cannot reach Redis still reaches local sockets and is logged as an incident; `WS_FANOUT_ENABLED=true` in a strict environment refuses to boot without a reachable Redis | `app/services/events.py`, `app/api/ws.py`, `tests/test_ws_fanout.py` (6, against a real `redis-server`), `scripts/e2e_journeys.py` |
-| End-to-end journeys (headless) | 15 journeys run against **two** API processes sharing one Redis, a Twilio-shaped server and an Anthropic-shaped server: sign in/refresh/sign out, requisition → RFQ → dispatch, outbound WhatsApp accepted by Twilio, signed inbound webhook (and 401 without a signature), the resulting `offer.extracted` frame arriving on **both** replicas, a supplier reply extracted by the real LLM provider, capabilities and a feature flag refusing a send, a tenant's real Anthropic + Twilio credentials saved on the Integrations screen flipping both adapters `sandbox` → `live`, and disabling one proving no vendor call happens until it is re-enabled | `scripts/e2e_journeys.py`, CI job `backend` |
+| End-to-end journeys (headless) | The journey script runs against **two** API processes sharing one Redis, a Twilio-shaped server and an Anthropic-shaped server: sign in/refresh/sign out, requisition → RFQ → dispatch, outbound WhatsApp accepted by Twilio, signed inbound webhook (and 401 without a signature), the resulting `offer.extracted` frame arriving on **both** replicas, a supplier reply extracted by the real LLM provider, capabilities and a feature flag refusing a send, a tenant's real Anthropic + Twilio credentials saved on the Integrations screen flipping both adapters `sandbox` → `live`, and disabling one proving no vendor call happens until it is re-enabled | `scripts/e2e_journeys.py`, CI job `backend` |
 | Template authoring | The template library now creates new versions (code, channel, locale, subject, body, variables) through `POST /templates`, permission-gated in the UI, with the previous version deactivated by the backend | `frontend/src/pages/TemplatesPage.tsx`, `frontend/src/pages/channels.test.tsx` |
 | Environment reference | Every variable the process reads, what it changes, and what fails without it | `docs/ENVIRONMENT.md`, `deploy/.env.example` |
 | Channel selection | Per-supplier preferred + secondary channel, per-RFQ override (with a reason), a resolver that ranks WhatsApp → voice → email → web form and reports *why* each candidate was rejected, mixed-channel RFQs | `app/services/channels.py`, `tests/test_services_channels.py` (12), `tests/test_api_channels.py` (18), `frontend/src/components/{RfqChannelPanel,SupplierChannelsPanel}.tsx` |
