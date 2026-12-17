@@ -102,7 +102,11 @@ services:
       ROOT_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-procureai-secret}
     volumes:
       - minio-data:/data
-      - minio-state:/var/lib/versitygw
+      # Mount points, not subdirectories of a mount: VersityGW stats its --iam-dir and
+      # --versioning-dir at startup and refuses to start when they do not exist, and a named volume
+      # mounted at each path is what makes Docker create them.
+      - minio-versions:/var/lib/versitygw/versions
+      - minio-iam:/var/lib/versitygw/iam
     restart: unless-stopped
 
   migrate:
@@ -208,7 +212,7 @@ services:
     restart: unless-stopped
 
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.109.0
+    image: otel/opentelemetry-collector-contrib:0.109.0@sha256:af0f72b2d2493fc17f06cf3bc136548240cd7ebb2c8b1c8a7be6f3eb03068389
     command: ["--config=/etc/otel/config.yaml"]
     environment:
       # The config references this and the collector validates every exporter it is given, used or
@@ -223,4 +227,5 @@ volumes:
   db-data:
   redis-data:
   minio-data:
-  minio-state:
+  minio-versions:
+  minio-iam:

@@ -106,7 +106,11 @@ jobs:
           echo "api storage: bucket=$bucket endpoint=$endpoint"
           [ -n "$bucket" ] || { echo "::error::the API was given no bucket: this run would be testing local disk, not object storage"; exit 1; }
           [ -n "$endpoint" ] || { echo "::error::the API was given no AWS_ENDPOINT"; exit 1; }
-          cat <<BANNER
+          echo "api storage endpoint: $endpoint"
+          # Quoted heredoc on purpose: the prose below names images in backticks, and an unquoted
+          # heredoc runs backtick-quoted words as commands (the log filled with `minio: command not
+          # found` before this was quoted).
+          cat <<'BANNER'
           ======================================================================================
            STACK: the shipped compose stack, object store included.
 
@@ -117,11 +121,12 @@ jobs:
            application already uses, so nothing in the product changed.
 
            This run therefore exercises the real storage path: the API resolves S3Storage against
-           $endpoint, `object-store-init` creates the bucket the application never creates itself,
+           the object store, `minio-init` creates the bucket the application never creates itself,
            and a later step uploads a file and compares the object read back out of the bucket with
-           the file it sent. APP_ENV is dev (the compose default) with the deterministic provider fakes: this
-           proves a dev-shaped single-node deployment, not a staging or production boot, which
-           refuses to start without real vendor credentials and without the demo password.
+           the file it sent. APP_ENV is dev (the compose default) with the deterministic provider
+           fakes: this proves a dev-shaped single-node deployment, not a staging or production
+           boot, which refuses to start without real vendor credentials and without the demo
+           password.
           ======================================================================================
           BANNER
 
