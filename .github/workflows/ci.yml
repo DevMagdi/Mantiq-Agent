@@ -661,7 +661,7 @@ jobs:
         working-directory: frontend
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: e2e-results.json
-        run: npm run e2e:local -- e2e/journey.spec.ts e2e/sourcing.spec.ts e2e/cross-tenant.spec.ts --reporter=line,json
+        run: npm run e2e:local -- e2e/journey.spec.ts e2e/sourcing.spec.ts e2e/cross-tenant.spec.ts e2e/post-rfq.spec.ts --reporter=line,json
 
       # A skipped spec is a leg that did not run, and a green job that quietly skipped the leg just
       # added is the failure this job exists to catch. `test.fixme` left in after a fix is the usual
@@ -695,6 +695,17 @@ jobs:
             ctx=$(head -40 "$dir/error-context.md" | tr -d '\r' | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e ':a' -e 'N' -e '$!ba' -e 's/\n/%0A/g')
             echo "::error title=$name::$ctx"
           done
+
+      # The screens the specs capture on purpose - the settled state of each journey leg. Uploaded on
+      # every run, not only on failure: a green run that leaves nothing to look at cannot be reviewed,
+      # and the image is the only record of what the screens actually showed.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: journey-screens
+          path: frontend/test-results/screens
+          if-no-files-found: warn
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: failure()

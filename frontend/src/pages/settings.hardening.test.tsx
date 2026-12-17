@@ -270,9 +270,11 @@ describe("language model panel", () => {
 
     expect(await screen.findByText("فيه مفتاح محفوظ لهذا المزوّد. سيبه فاضي والمفتاح المحفوظ هيفضل زي ما هو.")).toBeTruthy();
 
-    // Nothing changed yet, so there is nothing to save.
+    // Nothing changed yet, so there is nothing to save - once the form has taken its values from
+    // the payload. Before that effect runs the form is empty and reads as a change, so the
+    // assertion waits instead of sampling the frame between render and hydration.
     const save = screen.getByRole("button", { name: "حفظ" }) as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
+    await waitFor(() => expect(save.disabled).toBe(true));
 
     fireEvent.change(screen.getByLabelText("النموذج"), { target: { value: "claude-opus-4" } });
     fireEvent.click(screen.getByRole("button", { name: "حفظ" }));
@@ -282,6 +284,23 @@ describe("language model panel", () => {
     expect(payload.model).toBe("claude-opus-4");
     // The regression this guards: an empty string here replaced a working key with nothing.
     expect("api_key" in payload).toBe(false);
+  });
+
+  it("offers no form until it has the values to put in it", async () => {
+    let deliver: (value: unknown) => void = () => undefined;
+    apiMock.get.mockImplementation(() => new Promise((resolve) => { deliver = resolve; }));
+
+    renderPage(<SettingsPage />);
+    // Nothing to save, so nothing to save with: the panel shows a loading block, not an empty form
+    // whose Save button would overwrite the stored model with an empty one.
+    expect(screen.queryByRole("button", { name: "حفظ" })).toBeNull();
+
+    deliver(llmConfig);
+
+    // The form arrives already holding the stored values, and Save arrives disabled with it.
+    const model = (await screen.findByLabelText("النموذج")) as HTMLInputElement;
+    expect(model.value).toBe("claude-sonnet-4");
+    expect((screen.getByRole("button", { name: "حفظ" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("sends the key when the admin types a new one", async () => {

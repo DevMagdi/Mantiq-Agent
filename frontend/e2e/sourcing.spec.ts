@@ -12,11 +12,11 @@ import { createReadyRequisition } from "./support/requisition";
  */
 
 test.describe("sourcing", () => {
-  // The flow itself is proven up to the RFQ being created; what is not proven is that it fits the
-  // time budget of a single local run (requisition ~35s + a second sign-in + the RFQ drawer). It is
-  // skipped rather than left failing so the e2e job stays meaningful until the budget is fixed -
-  // either by a built frontend instead of the dev server, which is on the list, or by seeding the
-  // requisition for this spec.
+  // This fits its budget in CI: the whole four-spec browser job runs in about 3m40s on a hosted
+  // runner with one worker, and this spec is one of the four. It was written when the suite ran
+  // against a long-lived local database, where list screens carry every row from every earlier run
+  // and the requisition lookup is slow enough to eat the spec's 100s - that is a property of the
+  // machine, not of the flow, and it is why the deployed-stack job is the gate that counts.
   test("a ready requisition becomes an RFQ", async ({ page }) => {
     test.setTimeout(100_000);
     const consoleErrors: string[] = [];
