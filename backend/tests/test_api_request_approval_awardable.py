@@ -17,9 +17,9 @@ from decimal import Decimal
 import pytest
 from conftest import rfq_fixture
 from sqlalchemy import delete, func, select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, Approval, Offer, Tenant
-from app.db.session import SessionLocal
 from app.services import approval as approval_service
 from app.services import rfq as rfq_service
 
@@ -33,7 +33,7 @@ async def _clean_approvals():
     yield
     if not _CREATED:
         return
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         await session.execute(delete(Approval).where(Approval.rfq_id.in_(_CREATED)))
         await session.commit()
     _CREATED.clear()
@@ -45,7 +45,9 @@ async def _rfq_with_offer(client, buyer, requester, *, title: str = "Awardable f
 
     rfq_id, supplier_id, _name = await rfq_fixture(client, buyer, requester, title=title)
     _CREATED.append(rfq_id)
-    async with SessionLocal() as session:
+    # Bound to the tenant: on the production shape an unbound session is refused its write, and the
+    # suite runs both shapes (ci.yml job postgres-suite). See tests/tenant_db.py.
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         token = (await portal.form_token_for(session, tenant.id, rfq_id, supplier_id, days=7)).token
         await session.commit()
@@ -62,21 +64,21 @@ async def _rfq_with_offer(client, buyer, requester, *, title: str = "Awardable f
 
 
 async def _set_rfq_status(rfq_id: str, status: str) -> None:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         rfq = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
         rfq.status = status
         await session.commit()
 
 
 async def _set_offer_status(offer_id: str, status: str) -> None:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         offer = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
         offer.status = status
         await session.commit()
 
 
 async def _approval_count(rfq_id: str) -> int:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return int((await session.execute(
             select(func.count()).select_from(Approval).where(Approval.rfq_id == rfq_id))).scalar_one())
 
@@ -122,7 +124,7 @@ async def test_an_offer_that_commits_nothing_cannot_be_approved(client, buyer, r
     """A zero-value quote is not an amount to authorise; the chain would approve no money at all."""
     rfq_id, offer_id = await _rfq_with_offer(client, buyer, requester, title="Zero-value fixture")
     await _set_offer_status(offer_id, "verified")
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         offer = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
         offer.subtotal = Decimal("0")
         offer.total_base = Decimal("0")
@@ -140,7 +142,7 @@ async def test_a_rejected_offer_cannot_be_the_one_the_chain_approves(client, buy
     rfq_id, offer_id = await _rfq_with_offer(client, buyer, requester, title="Two offers fixture")
     # A second, live offer, so the RFQ itself has something awardable and the refusal can only be
     # about the offer that was named.
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         first = (await session.execute(select(Offer).where(Offer.id == offer_id))).scalar_one()
         live = Offer(tenant_id=first.tenant_id, rfq_id=rfq_id, supplier_id=first.supplier_id,
                      currency=first.currency, subtotal=first.subtotal, total_base=first.total_base,

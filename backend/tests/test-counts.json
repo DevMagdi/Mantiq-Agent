@@ -42,6 +42,7 @@
     "test_api_po_cancellation": 28,
     "test_api_post_po": 13,
     "test_api_refresh_csrf": 5,
+    "test_api_request_approval_awardable": 8,
     "test_api_rfq_lifecycle": 9,
     "test_api_rfq_reminder_scope": 1,
     "test_api_rfq_route_guards": 6,
@@ -149,5 +150,5 @@
     "test_ws_fanout": 6,
     "test_ws_hub": 3
   },
-  "total": 1574
+  "total": 1582
 }
