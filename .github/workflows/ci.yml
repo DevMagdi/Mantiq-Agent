@@ -6,9 +6,15 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A superseded pull-request run is worth cancelling: nobody needs the verdict on a commit the branch has
+# already replaced. A run for a commit that has landed on main is a different thing - it is the only
+# evidence that commit was sound - so a later push must not kill it. On pushes the group is scoped per
+# commit, which gives every landing its own run instead of replacing the one before it. Today's shape,
+# `group: ci-${{ github.ref }}` with cancel-in-progress true, meant four branches landing in an afternoon
+# left main with a backend job permanently in progress and no green run for the commit that shipped.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   PYTHON_VERSION: "3.11"
