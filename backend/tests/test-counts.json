@@ -78,6 +78,7 @@
     "test_fuzz_endpoints": 162,
     "test_idempotency_and_codes": 5,
     "test_injection_corpus": 86,
+    "test_intake_column_mapping": 65,
     "test_live_smoke": 13,
     "test_llm_real_path": 11,
     "test_llm_timeout_setting": 7,
@@ -148,5 +149,5 @@
     "test_ws_fanout": 6,
     "test_ws_hub": 3
   },
-  "total": 1508
+  "total": 1573
 }
