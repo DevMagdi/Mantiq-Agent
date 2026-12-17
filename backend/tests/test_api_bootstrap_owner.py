@@ -80,6 +80,28 @@ def test_the_documented_install_path_bootstraps_through_the_owner_service():
 
 
 @prepared_only
+def test_the_generated_credentials_land_where_the_deployment_can_write(tmp_path, monkeypatch,
+                                                                      caplog):
+    """The file used to resolve to `/.dev-credentials` in the shipped image: `REPO_DIR` is `/` there,
+    so bootstrap succeeded and then died with PermissionError at the root of the filesystem."""
+    from app.services import bootstrap as bootstrap_module
+
+    monkeypatch.setattr(settings, "dev_credentials_path", "")
+    default = bootstrap_module.dev_credentials_path()
+    assert default.parent == Path.cwd(), "the default must be the working directory, not the repo root"
+    assert os.access(default.parent, os.W_OK), default
+
+    target = tmp_path / ".dev-credentials"
+    monkeypatch.setattr(settings, "dev_credentials_path", str(target))
+    bootstrap_module._write_dev_credentials([("owner@example.com", "pw", "superadmin")])
+    assert "superadmin: owner@example.com / pw" in target.read_text()
+
+    caplog.set_level(logging.WARNING, logger="procureai.bootstrap")
+    monkeypatch.setattr(settings, "dev_credentials_path", "/proc/not-writable/.dev-credentials")
+    bootstrap_module._write_dev_credentials([("owner@example.com", "pw", "superadmin")])  # must not raise
+    assert any("DEV_CREDENTIALS_PATH" in record.getMessage() for record in caplog.records)
+
+
 async def test_the_documented_command_bootstraps_as_the_owner():
     owner_url = os.environ.get("OWNER_DATABASE_URL", "")
     assert owner_url, "OWNER_DATABASE_URL is required: the documented command runs as the owner"

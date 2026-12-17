@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     #: `procureai_operator`, and a deployment sets this to a login role that inherits it. Empty means
     #: no operator connection is configured, and the one test that needs it fails rather than skips.
     operator_database_url: str = ""
+    #: Where `procureai bootstrap` saves the passwords it generated, for a developer to pick up.
+    #: Relative paths resolve against the working directory, which is the only directory a deployment
+    #: can count on: the file is a convenience, never required, so a container that cannot write it
+    #: gets one clear warning instead of a PermissionError from the middle of bootstrap.
+    dev_credentials_path: str = ""
     #: Run `alembic upgrade head` at API startup. Off when the deployment runs migrations as a
     #: separate job with the owning role (the compose `migrate` service), because the application
     #: role must not have DDL rights.
