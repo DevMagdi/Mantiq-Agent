@@ -60,17 +60,12 @@ def _refuse(message: str, *, code: str, status: int = 422, **extra) -> Validatio
 
 
 def _service_error(exc: budget_service.BudgetError) -> ValidationFailed:
-    """Map a service rule violation onto a translatable code instead of leaking its prose."""
-    text = str(exc)
-    if "already covers that scope" in text:
-        code = "budget_overlap"
-    elif "period_end must be after" in text:
-        code = "budget_invalid_period"
-    elif "cannot be negative" in text:
-        code = "budget_negative_amount"
-    else:
-        code = "budget_rule"
-    return _refuse(text, code=code)
+    """Map a service rule violation onto the code the rule carries.
+
+    The code is decided where the refusal is raised. It used to be recovered here by matching the
+    message text, which meant rewording a refusal silently changed what the screen showed.
+    """
+    return _refuse(str(exc), code=exc.code)
 
 
 # ------------------------------------------------------------------ shapes

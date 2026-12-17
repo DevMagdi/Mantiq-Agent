@@ -40,7 +40,19 @@ KINDS = frozenset({COMMIT, CONSUME, RELEASE, REVERSAL, CREDIT, ADJUST})
 
 
 class BudgetError(RuntimeError):
-    """A budget movement that would corrupt the ledger."""
+    """A budget movement that would corrupt the ledger.
+
+    ``code`` is the part a screen translates; the message is the fallback a developer reads. The
+    route layer used to recover the code by matching the message text, so rewording a refusal
+    silently changed what a budget screen showed. The code is set where the rule is raised.
+    """
+
+    code = "budget_rule"
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        if code:
+            self.code = code
 
 
 class BudgetExceeded(BudgetError):
@@ -53,9 +65,9 @@ async def create_budget(session: AsyncSession, tenant: Tenant, *, code: str, nam
                         actor_id: str | None, notes: str = "") -> Budget:
     """Create an envelope. Two envelopes cannot overlap on the same scope and period."""
     if period_end <= period_start:
-        raise BudgetError("period_end must be after period_start")
+        raise BudgetError("period_end must be after period_start", code="budget_invalid_period")
     if amount < 0:
-        raise BudgetError("a budget amount cannot be negative")
+        raise BudgetError("a budget amount cannot be negative", code="budget_negative_amount")
     overlapping = (await session.execute(
         select(Budget).where(Budget.tenant_id == tenant.id,
                              Budget.cost_center_id == cost_center_id,
@@ -65,7 +77,8 @@ async def create_budget(session: AsyncSession, tenant: Tenant, *, code: str, nam
                              Budget.period_end >= period_start)
     )).scalars().first()
     if overlapping:
-        raise BudgetError(f"budget {overlapping.code} already covers that scope and period")
+        raise BudgetError(f"budget {overlapping.code} already covers that scope and period",
+                          code="budget_overlap")
     budget = Budget(
         tenant_id=tenant.id, code=code or await next_code(session, Budget, tenant.id, "BUD"),
         name=name, name_ar=name_ar, period_start=period_start, period_end=period_end,
@@ -168,10 +181,10 @@ async def _entry(session: AsyncSession, tenant: Tenant, budget: Budget, *, kind:
                  currency: str, ref_type: str, ref_id: str, actor_type: str = "system",
                  actor_id: str | None = None, reason: str = "") -> BudgetLedgerEntry:
     if kind not in KINDS:
-        raise BudgetError(f"unknown ledger kind {kind}")
+        raise BudgetError(f"unknown ledger kind {kind}", code="budget_rule")
     amount = numbers.money(amount)
     if amount <= 0:
-        raise BudgetError("a ledger movement must be positive")
+        raise BudgetError("a ledger movement must be positive", code="budget_rule")
     rate = await get_fx_rate(session, currency.upper()[:3], budget.currency, tenant_id=tenant.id)
     entry = BudgetLedgerEntry(
         tenant_id=tenant.id, budget_id=budget.id, kind=kind, amount=amount,
@@ -212,7 +225,8 @@ async def commit(session: AsyncSession, tenant: Tenant, budget: Budget, *, amoun
         if numbers.money(amount * rate) > state["available"]:
             raise BudgetExceeded(
                 f"{ref_type} {ref_id} needs {numbers.money(amount * rate)} {budget.currency} but "
-                f"budget {budget.code} has {state['available']} available"
+                f"budget {budget.code} has {state['available']} available",
+                code="budget_rule",
             )
     return await _entry(session, tenant, budget, kind=COMMIT, amount=amount,
                         currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
@@ -237,7 +251,8 @@ async def consume(session: AsyncSession, tenant: Tenant, budget: Budget, *, amou
         # approved, and it would make the three numbers stop reconciling.
         raise BudgetError(
             f"cannot consume {requested} {budget.currency} on budget {budget.code}: only "
-            f"{state['committed']} is committed"
+            f"{state['committed']} is committed",
+            code="budget_rule",
         )
     return await _entry(session, tenant, budget, kind=CONSUME, amount=amount,
                         currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
@@ -259,7 +274,8 @@ async def release(session: AsyncSession, tenant: Tenant, budget: Budget, *, amou
     if requested > state["committed"]:
         raise BudgetError(
             f"cannot release {requested} {budget.currency} from budget {budget.code}: "
-            f"only {state['committed']} is committed"
+            f"only {state['committed']} is committed",
+            code="budget_rule",
         )
     return await _entry(session, tenant, budget, kind=RELEASE, amount=amount,
                         currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
@@ -325,7 +341,8 @@ async def reverse_consumption(session: AsyncSession, tenant: Tenant, budget: Bud
     if requested > state["consumed"]:
         raise BudgetError(
             f"cannot reverse {requested} {budget.currency} on budget {budget.code}: only "
-            f"{state['consumed']} has been consumed"
+            f"{state['consumed']} has been consumed",
+            code="budget_rule",
         )
     return await _entry(session, tenant, budget, kind=REVERSAL, amount=amount,
                         currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
@@ -426,7 +443,8 @@ async def credit(session: AsyncSession, tenant: Tenant, budget: Budget, *, amoun
     if requested > state["consumed"]:
         raise BudgetError(
             f"cannot credit {requested} {budget.currency} on budget {budget.code}: only "
-            f"{state['consumed']} has been consumed"
+            f"{state['consumed']} has been consumed",
+            code="budget_rule",
         )
     return await _entry(session, tenant, budget, kind=CREDIT, amount=amount,
                         currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
@@ -442,13 +460,14 @@ async def set_budget_status(session: AsyncSession, tenant: Tenant, budget: Budge
     The money must come back first (release it, or close the documents that hold it).
     """
     if status not in {"active", "inactive", "closed"}:
-        raise BudgetError(f"unknown budget status {status}")
+        raise BudgetError(f"unknown budget status {status}", code="budget_rule")
     await _lock(session, tenant.id, budget.id)
     state = await budget_state(session, tenant.id, budget.id)
     if status != "active" and state["committed"] > 0:
         raise BudgetError(
             f"budget {budget.code} still holds {state['committed']} {budget.currency} committed: "
-            f"release or close those documents before setting it {status}"
+            f"release or close those documents before setting it {status}",
+            code="budget_rule",
         )
     budget.status = status
     await session.flush()
@@ -470,12 +489,12 @@ async def grant_override(session: AsyncSession, tenant: Tenant, budget: Budget, 
     override.
     """
     if not (reason or "").strip():
-        raise BudgetError("a budget override needs a reason")
+        raise BudgetError("a budget override needs a reason", code="budget_rule")
     if not (granted_by or "").strip():
-        raise BudgetError("a budget override needs the person granting it")
+        raise BudgetError("a budget override needs the person granting it", code="budget_rule")
     amount = numbers.money(amount)
     if amount <= 0:
-        raise BudgetError("a budget override needs a positive amount")
+        raise BudgetError("a budget override needs a positive amount", code="budget_rule")
     currency = (currency or budget.currency).upper()[:3]
     await _lock(session, tenant.id, budget.id)
     existing = await find_override(session, tenant, budget, ref_type=ref_type, ref_id=ref_id)
@@ -535,7 +554,7 @@ async def revoke_override(session: AsyncSession, tenant: Tenant, override_id: st
                                      BudgetOverride.tenant_id == tenant.id)
     )).scalar_one_or_none()
     if not row:
-        raise BudgetError(f"override {override_id} not found")
+        raise BudgetError(f"override {override_id} not found", code="budget_rule")
     if row.status == "revoked":
         return {"revoked": True, "override_id": row.id, "already": True}
     row.status = "revoked"
@@ -559,7 +578,7 @@ async def override_commit(session: AsyncSession, tenant: Tenant, budget: Budget,
     An empty reason is refused: an override nobody can explain is not an override.
     """
     if not (reason or "").strip():
-        raise BudgetError("a budget override needs a reason")
+        raise BudgetError("a budget override needs a reason", code="budget_rule")
     await _lock(session, tenant.id, budget.id)
     before = await budget_state(session, tenant.id, budget.id)
     entry = await _entry(session, tenant, budget, kind=COMMIT, amount=amount,
