@@ -594,7 +594,7 @@ jobs:
               const found = Object.keys(byFile).some((file) => file.endsWith(name));
               if (!found) { console.error(`::error::${name} was not collected`); process.exit(1); }
             }
-            const floor = 37;
+            const floor = 38;
             if ((s.expected || 0) < floor) { console.error(`::error::the suite ran ${s.expected || 0} tests; this repository holds ${floor} and a missing one is a leg that did not run`); process.exit(1); }
             if ((s.skipped || 0) > 0) { console.error("::error::a spec was skipped instead of run"); process.exit(1); }
             if ((s.unexpected || 0) > 0) { console.error("::error::a spec failed"); process.exit(1); }
