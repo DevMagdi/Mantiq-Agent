@@ -16,7 +16,7 @@ import os
 from conftest import rfq_fixture
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from tenant_db import bound_session
+from tenant_db import bind, bound_session, tenant_id_for
 
 from app.db.models.entities import RFQ, P2PStageEvent, Tenant
 
@@ -126,6 +126,12 @@ async def _drop_po_issued_stage(po_id: str) -> None:
     engine = create_async_engine(owner_url)
     try:
         async with AsyncSession(engine) as session:
+            # The owner role bypasses the policies, but the harness's own guard still refuses a
+            # tenant-scoped write on a session with no tenant bound - and this row does belong to a
+            # tenant. So the owner session is bound rather than the guard switched off: the delete stays
+            # scoped to the tenant it belongs to, and allow_unbound_writes keeps its meaning for the
+            # cases that really have no tenant.
+            await bind(session, await tenant_id_for("nile"))
             await _delete_po_issued(session, po_id)
     finally:
         await engine.dispose()
