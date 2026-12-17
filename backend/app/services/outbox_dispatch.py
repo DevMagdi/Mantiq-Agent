@@ -172,7 +172,13 @@ async def expire_stale(session: AsyncSession, *, now: datetime | None = None) ->
 
 async def dispatch(session: AsyncSession, *, limit: int = 50, handler=None,
                    deadline_seconds: float | None = PASS_DEADLINE_SECONDS) -> dict:
-    """One pass over the outbox. Returns counts so a worker log says what happened."""
+    """One pass over the outbox. Returns counts so a worker log says what happened.
+
+    This is the one service that commits, and only per event: the send has already left the process
+    when the row is marked published, so a crash between the two would make the next pass re-send the
+    whole batch. Everything else in the pass (claims, expirations) is the caller's transaction.
+    tests/test_outbox_commit_boundary.py pins it with a pass that dies mid-way.
+    """
     handler = handler or deliver_notification
     sent = failed = dead = deferred = 0
     expired = await expire_stale(session)
