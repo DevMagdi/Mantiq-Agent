@@ -78,15 +78,12 @@ services:
   # months get the same bytes, and a registry cannot silently change what `latest` means.
   minio:
     image: versity/versitygw:v1.9.0@sha256:eb7f786fcd91e72194e48fcf1ac16302d686bf8e3a71434bdbc067a6efd3fdc7
-    # The gateway's own state (its IAM and object versions) lives outside the POSIX root: VersityGW
-    # refuses to start when the root it serves contains its own bookkeeping directories.
-    command: ["--port", ":9000", "--iam-dir", "/var/lib/versitygw/iam", "posix", "--versioning-dir", "/var/lib/versitygw/versions", "/data"]
+    command: ["--port", ":9000", "--iam-dir", "/data/.iam", "posix", "--versioning-dir", "/data/.versions", "/data"]
     environment:
       ROOT_ACCESS_KEY: ${MINIO_ROOT_USER:-procureai}
       ROOT_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-procureai-secret}
     volumes:
       - minio-data:/data
-      - minio-state:/var/lib/versitygw
     restart: unless-stopped
 
   migrate:
@@ -94,11 +91,8 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.api
     # The only process with DDL rights: the owning role applies the schema, then exits.
-    # No working_dir: the image puts alembic.ini and migrations/ at /app, which is already its
-    # WORKDIR. Pointing the container at /app/backend - a path that does not exist in the image -
-    # made alembic start in an empty directory and fail with "No 'script_location' key found in
-    # configuration", so the stack never got past migrations.
     command: ["alembic", "upgrade", "head"]
+    working_dir: /app/backend
     environment:
       <<: *api-env
       DATABASE_URL: postgresql+asyncpg://procureai:${POSTGRES_PASSWORD:-change-me}@db:5432/procureai
@@ -164,5 +158,3 @@ volumes:
   db-data:
   redis-data:
   minio-data:
-  # The gateway's IAM and version bookkeeping, kept off the volume that holds the objects.
-  minio-state:

@@ -13,9 +13,11 @@ processors:
 exporters:
   debug:
     verbosity: normal
-  # To ship traces to Tempo/Jaeger/your APM, add an exporter here and list it in the traces
-  # pipeline below. It is not declared-but-unused: the collector validates every exporter in the
-  # file, and an otlphttp exporter with an unset endpoint stops the container from starting at all.
+  # point this at Tempo/Jaeger/your APM in a real deployment
+  otlphttp/upstream:
+    endpoint: ${env:OTEL_UPSTREAM_ENDPOINT}
+    headers:
+      authorization: ${env:OTEL_UPSTREAM_TOKEN}
 
 service:
   pipelines:
