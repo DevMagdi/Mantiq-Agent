@@ -67,6 +67,8 @@ async def _second_tenant_ids() -> dict[str, str]:
             )).scalars().first()
             if row is None:
                 row = await _clone_into(session, model, tenant.id)
+            if row is None:
+                row = await _minimal_row(session, model, tenant.id)
             if row is not None:
                 ids[param] = row.id
         await session.commit()
@@ -133,8 +135,11 @@ async def test_no_read_route_returns_another_tenants_row(client, manager, second
 
     assert not leaks, f"cross-tenant reads returned 200: {leaks}"
     assert not broken, f"routes broke on a foreign id instead of refusing it: {broken}"
-    checked = len(_routes()) - len(skipped)
-    assert checked >= 15, f"the sweep must cover a real surface, checked {checked} routes"
+    assert not skipped, (
+        "these routes take an id the sweep could not build for the second tenant, so they are "
+        f"unproven: {skipped}"
+    )
+    assert len(_routes()) >= 30, f"the sweep must cover the whole id-bearing read surface, saw {len(_routes())}"
 
 
 # Write routes that take another tenant's row id. Each must refuse before it mutates anything.
@@ -172,3 +177,51 @@ async def test_no_write_route_acts_on_another_tenants_row(client, manager, secon
     assert ran >= 6, f"the write sweep must cover a real surface, ran {ran}"
     assert not leaks, f"cross-tenant writes were accepted: {leaks}"
     assert not broken, f"write routes broke on a foreign id instead of refusing it: {broken}"
+
+
+async def _minimal_row(session, model, tenant_id: str):
+    """The smallest real row of `model` for the second tenant.
+
+    The demo seed creates no budget, journal entry, extraction, voice call or agent run, and the
+    clone needs a source row to copy. These five models only need a handful of columns, so the sweep
+    builds them directly rather than leaving nine routes unproven.
+    """
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    stamp = uuid4().hex[:8]
+    now = datetime.now(UTC)
+    name = model.__name__
+    if name == "Budget":
+        row = model(tenant_id=tenant_id, code=f"SWEEP-{stamp}", name="Sweep budget", name_ar="ميزانية",
+                    period_start=now - timedelta(days=1), period_end=now + timedelta(days=30),
+                    amount="1000", currency="EGP")
+    elif name == "JournalEntry":
+        row = model(tenant_id=tenant_id, number=f"SWEEP-{stamp}", status="draft", memo="sweep")
+    elif name in {"ExtractionResult", "VoiceCall", "AgentRun"}:
+        rfq_id = await _any_id(session, E.RFQ, tenant_id)
+        supplier_id = await _any_id(session, E.Supplier, tenant_id)
+        if rfq_id is None or supplier_id is None:
+            return None
+        if name == "ExtractionResult":
+            row = model(tenant_id=tenant_id, rfq_id=rfq_id, supplier_id=supplier_id, status="pending",
+                        needs_review=False)
+        elif name == "VoiceCall":
+            row = model(tenant_id=tenant_id, rfq_id=rfq_id, supplier_id=supplier_id, status="completed",
+                        provider="fake", started_at=now, ended_at=now)
+        else:
+            row = model(tenant_id=tenant_id, kind="negotiation", status="completed", ref_type="rfq",
+                        ref_id=rfq_id, started_at=now, finished_at=now)
+    else:
+        return None
+    session.add(row)
+    try:
+        await session.flush()
+    except Exception:  # noqa: BLE001 - a model we cannot build stays uncovered, and says so
+        await session.rollback()
+        return None
+    return row
+
+
+async def _any_id(session, model, tenant_id: str):
+    return (await session.execute(select(model.id).where(model.tenant_id == tenant_id).limit(1))).scalar_one_or_none()
