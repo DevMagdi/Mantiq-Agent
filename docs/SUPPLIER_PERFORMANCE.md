@@ -176,7 +176,7 @@ visible for comparison.
 | Promised date at issue | `backend/app/services/po.py` (`create_po_for_offer`) |
 | Promised date at dispatch | `backend/app/services/receiving.py` (`mark_in_transit`) |
 | API | `backend/app/api/v1/intake.py` (`/suppliers/{id}/scorecard`, `/reviews`, `/quality-override`) |
-| Storage | migration `0041_supplier_performance` (revision number changes once at landing, when it is re-parented behind the contracts 0040) |
+| Storage | migration `0041_supplier_performance`, parented on `0040_contracts` |
 | Screen | `frontend/src/components/SupplierPerformancePanel.tsx` |
 
 ## What an independent review changed
@@ -219,6 +219,13 @@ each one is a way the number could have been quoted wrongly.
    administrative, not an eraser. The ETA rule has the same shape: an ETA recorded at dispatch is the
    promise only when nothing has been booked against the order yet, and that write is audited
    (`po.promise.recorded`) so the defence for the one legitimate case is on the record.
+
+Two residuals accepted on the record, so nobody reads them as oversights: the issue breakdown is read
+from the latest match run while the outcome comes from the first, which only drifts if a tenant's price
+tolerance changes between runs; and **below the floor the live quality does not move at all**, so a
+supplier whose only evidence is one rejected delivery keeps its previous rating rather than dropping.
+That is deliberate — one delivery is not a rating — but it means an unchanged score beside a rejection
+is "not enough evidence to move it", not "nothing happened".
 
 Two smaller notes: the review decision (`approved`, `watch`, `probation`, `suspended`) is recorded and
 shown but read by nothing — it does not suspend a supplier, which stays a separate named action — and
