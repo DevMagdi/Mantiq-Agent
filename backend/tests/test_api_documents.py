@@ -242,6 +242,11 @@ async def test_the_document_is_written_in_the_tenants_language(client, manager, 
 async def test_the_arabic_document_has_no_english_header(client, manager, warehouse, finance):
     """The same fact read out of the PDF's text: the header is translated, not merely re-rendered."""
     arabic, english = await _renders_in_both_languages(client, manager, warehouse, finance)
+    if not shutil.which("pdftotext"):
+        assert _drawn_text(arabic).strip(), (
+            "the fallback reader found no drawn text; 'no English header' would then be proven by the "
+            "document title alone"
+        )
     arabic_text, english_text = _text_of(arabic), _text_of(english)
     assert "Invoice" in english_text, english_text[:400]
     assert "Invoice" not in arabic_text, "an Arabic document must carry no English header"
