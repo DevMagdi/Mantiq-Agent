@@ -33,6 +33,7 @@ from app.db.models.entities import (
     VoiceCall,
 )
 from app.services import comparison, negotiation, numbers, voice
+from app.services.approval import ApprovalError
 from app.services.approval import decide as approval_decide
 from app.services.approval import delegate as approval_delegate
 from app.services.approval import escalate_overdue, request_approval
@@ -271,8 +272,10 @@ async def preview(rfq_id: str, ctx: Context = Depends(require("rfq:read")), loca
 
 @router.post("/rfqs/{rfq_id}/reminders", summary="Run the reminder cadence for this RFQ")
 async def reminders(rfq_id: str, ctx: Context = Depends(require("rfq:send"))):
-    await _tenant_rfq(ctx, rfq_id)
-    result = await send_reminders(ctx.session, ctx.tenant)
+    rfq = await _tenant_rfq(ctx, rfq_id)
+    # Scoped to this RFQ: the tenant-wide sweep belongs to the scheduler, and a reminder for one request
+    # must not message the suppliers of every other one (or close the expired ones).
+    result = await send_reminders(ctx.session, ctx.tenant, rfq_id=rfq.id)
     await ctx.session.commit()
     return result
 
@@ -492,9 +495,15 @@ async def list_extractions(ctx: Context = Depends(require("offer:read")), status
     rows = list((await ctx.session.execute(
         query.order_by(ExtractionResult.needs_review.desc(), ExtractionResult.created_at.desc()).limit(100)
     )).scalars().all())
+    # One query for the page's suppliers instead of one per row: the queue lists up to 100 rows and each
+    # used to cost its own round trip.
+    supplier_ids = {row.supplier_id for row in rows}
+    suppliers = {s.id: s for s in (await ctx.session.execute(
+        select(Supplier).where(Supplier.id.in_(supplier_ids or {""}), Supplier.tenant_id == ctx.tenant_id)
+    )).scalars().all()}
     out = []
     for row in rows:
-        supplier = (await ctx.session.execute(select(Supplier).where(Supplier.id == row.supplier_id))).scalar_one_or_none()
+        supplier = suppliers.get(row.supplier_id)
         out.append({"id": row.id, "rfq_id": row.rfq_id, "supplier_id": row.supplier_id,
                     "supplier_name": supplier.name if supplier else "", "status": row.status,
                     "confidence": float(row.confidence or 0), "needs_review": row.needs_review,
@@ -935,13 +944,23 @@ async def approvals(ctx: Context = Depends(require("approval:read")), status: st
     rows = list((await ctx.session.execute(
         query.order_by(Approval.created_at.desc()).limit(100)
     )).scalars().all())
+    # The inbox used to run two queries per row (the RFQ, then its chain). Both are batched: one query for
+    # the page's RFQs, one for every approval belonging to them.
+    rfq_ids = {row.rfq_id for row in rows}
+    rfqs = {r.id: r for r in (await ctx.session.execute(
+        select(RFQ).where(RFQ.id.in_(rfq_ids or {""}), RFQ.tenant_id == ctx.tenant_id)
+    )).scalars().all()}
+    chains: dict[str, list[Approval]] = {}
+    for row in (await ctx.session.execute(
+        select(Approval).where(Approval.tenant_id == ctx.tenant_id,
+                               Approval.rfq_id.in_(rfq_ids or {""}))
+        .order_by(Approval.rfq_id, Approval.step_no)
+    )).scalars().all():
+        chains.setdefault(row.rfq_id, []).append(row)
     out = []
     for row in rows:
-        rfq = (await ctx.session.execute(select(RFQ).where(RFQ.id == row.rfq_id))).scalar_one_or_none()
-        chain = list((await ctx.session.execute(
-            select(Approval).where(Approval.tenant_id == ctx.tenant_id, Approval.rfq_id == row.rfq_id)
-            .order_by(Approval.step_no)
-        )).scalars().all())
+        rfq = rfqs.get(row.rfq_id)
+        chain = chains.get(row.rfq_id, [])
         out.append({
             "id": row.id, "rfq_id": row.rfq_id, "rfq_code": rfq.code if rfq else "",
             "rfq_title": rfq.title if rfq else "", "step_no": row.step_no,
@@ -1019,7 +1038,10 @@ async def delegate(approval_id: str, payload: DelegateIn, ctx: Context = Depends
 
 class RequestApprovalIn(BaseModel):
     offer_ids: list[str] = Field(min_length=1)
-    amount: str
+    #: Deprecated. The amount is derived from the named offers' `total_base` — the field the award writes
+    #: onto the purchase order. A value that disagrees with the derived one is refused, so an older client
+    #: cannot authorise a different number from the one the award records.
+    amount: str | None = None
     split: list[dict] = Field(default_factory=list)
 
 
@@ -1027,14 +1049,18 @@ class RequestApprovalIn(BaseModel):
 async def start_approval(rfq_id: str, payload: RequestApprovalIn,
                          ctx: Context = Depends(require("comparison:read", "rfq:update"))):
     rfq = await _tenant_rfq(ctx, rfq_id)
-    amount = numbers.parse_decimal(payload.amount)
-    if not amount or amount <= 0:
-        raise ValidationFailed("amount must be a positive number.")
-    approvals_rows = await request_approval(ctx.session, ctx.tenant, rfq, offer_ids=payload.offer_ids,
-                                            amount=amount, requested_by=ctx.user_id, split=payload.split)
+    declared = numbers.parse_decimal(payload.amount) if payload.amount else None
+    try:
+        approvals_rows = await request_approval(ctx.session, ctx.tenant, rfq, offer_ids=payload.offer_ids,
+                                                amount=declared, requested_by=ctx.user_id,
+                                                split=payload.split)
+    except ApprovalError as exc:
+        raise ValidationFailed(str(exc), code=exc.code) from exc
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="approval.requested", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="rfq", entity_id=rfq.id,
-                after={"amount": str(amount), "steps": len(approvals_rows)}, ip=ctx.ip, request_id=ctx.request_id)
+                after={"amount": str(approvals_rows[0].amount if approvals_rows else ""),
+                       "declared_amount": str(declared) if declared is not None else None,
+                       "steps": len(approvals_rows)}, ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
     return {"approvals": [{"id": a.id, "step": a.step_no, "role": a.approver_role} for a in approvals_rows]}
 
