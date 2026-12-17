@@ -102,7 +102,10 @@ async def refresh(request: Request, response: Response, session: AsyncSession = 
     csrf_header = request.headers.get("x-csrf-token", "")
     if not refresh_token:
         raise auth_service.Unauthorized("No session cookie present.")
-    if csrf_cookie and csrf_cookie != csrf_header:
+    # Double-submit: the check is only a check when both halves are required. `if csrf_cookie and ...`
+    # skipped validation entirely for a caller that simply did not send the cookie, which is the one
+    # thing an attacker's page cannot set on this origin.
+    if not csrf_cookie or not csrf_header or not secrets.compare_digest(csrf_cookie, csrf_header):
         raise Forbidden("CSRF validation failed.")
     result = await auth_service.refresh(session, refresh_token,
                                         user_agent=request.headers.get("user-agent", ""),
