@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.adapters.base import InboundMessage
 from app.api.deps import Context, require, tenant_row
 from app.api.v1.pagination import Page, paged
-from app.core.audit import audit
+from app.services.audit import audit
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
     RFQ,
@@ -701,7 +701,7 @@ async def inbound(channel: str, request: Request):
 
     from app.adapters.twilio import TwilioSmsProvider, TwilioWhatsAppProvider
     from app.adapters.whatsapp import CloudWhatsAppProvider
-    from app.core.audit import audit as audit_event
+    from app.services.audit import audit as audit_event
     from app.core.config import settings
     from app.db.session import SessionLocal
     from app.services import integrations as integration_adapters

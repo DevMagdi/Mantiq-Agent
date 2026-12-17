@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.crypto import decrypt_text
+from app.services.crypto import decrypt_text
 from app.core.providers import ProviderNotConfigured
 from app.db.base import utcnow
 from app.db.models.entities import LlmProviderConfig, Tenant, UsageEvent

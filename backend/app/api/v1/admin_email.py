@@ -13,7 +13,7 @@ from pydantic import BaseModel, EmailStr, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import Context, require
-from app.core.audit import audit
+from app.services.audit import audit
 from app.core.errors import AppError, ValidationFailed
 from app.db.models.entities import TenantEmailConfig
 from app.services import email_config, email_provider

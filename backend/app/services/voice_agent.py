@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.audit import audit
+from app.services.audit import audit
 from app.db.models.entities import RFQ, RFQLine, Supplier, Tenant, VoiceCall, VoiceCallTurn
 from app.services import numbers, policy_engine
 from app.services.features import is_enabled

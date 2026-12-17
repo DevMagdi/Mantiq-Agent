@@ -107,3 +107,23 @@ def test_the_rules_a_service_needs_live_in_the_service_layer():
 
     assert callable(policy_engine.evaluate_outgoing)
     assert callable(guardrails.wrap_untrusted)
+
+
+CORE = BACKEND / "app" / "core"
+
+
+def test_the_core_package_does_not_import_the_data_or_service_layer():
+    """`app/core` is the primitives every other layer may use: config, errors, tokens, rate limits.
+
+    Two modules there reached into the ORM — `core/audit.py` wrote AuditLog rows and walked hash
+    chains, `core/crypto.py` read and wrote the tenant's wrapped key on the Tenant row — so core
+    could not be imported without the model graph, and the package arrow pointed both ways (db
+    imports core.config). Both are database work and now live in app/services.
+    """
+    offenders = {}
+    for path in sorted(CORE.rglob("*.py")):
+        imports = sorted(module for module in _imported_modules(path)
+                         if module.split(".")[:2] in (["app", "db"], ["app", "services"]))
+        if imports:
+            offenders[path.name] = imports
+    assert not offenders, f"app/core must not import the data or service layer: {offenders}"

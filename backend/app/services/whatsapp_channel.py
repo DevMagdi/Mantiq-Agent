@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import InboundMessage
-from app.core.audit import audit
+from app.services.audit import audit
 from app.db.models.entities import (
     RFQ,
     ClarificationQuestion,

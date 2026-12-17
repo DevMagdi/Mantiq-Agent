@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import delete, select
 
-from app.core.crypto import decrypt_text
+from app.services.crypto import decrypt_text
 from app.db.models.entities import LlmProviderConfig, Tenant
 from app.db.session import SessionLocal
 

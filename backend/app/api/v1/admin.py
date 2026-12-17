@@ -19,9 +19,9 @@ from app.api.deps import (
     require,
 )
 from app.api.v1.pagination import Page, paged
-from app.core.audit import audit, list_audit, verify_chain
+from app.services.audit import audit, list_audit, verify_chain
 from app.core.config import settings
-from app.core.crypto import encrypt_text
+from app.services.crypto import encrypt_text
 from app.core.errors import NotFound, ValidationFailed
 from app.db.models.entities import (
     AgentRun,

@@ -20,7 +20,7 @@ from sqlalchemy import select
 from app.adapters.base import registry
 from app.services.llm import clear_cache, llm_for
 from app.services.llm.providers import AnthropicProvider
-from app.core.crypto import encrypt_text
+from app.services.crypto import encrypt_text
 from app.db.models.entities import AuditLog, IntegrationConfig, Tenant
 from app.db.session import SessionLocal
 from app.services import integrations as integration_service

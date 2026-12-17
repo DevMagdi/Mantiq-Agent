@@ -56,7 +56,7 @@ async def _phone(session, tenant, supplier, phone: str) -> None:
         await upsert_contact(session, tenant, supplier, name="Channel Contact",
                              email=f"channel.{supplier.id[:6]}@example.com", phone=phone)
         return
-    from app.core.crypto import encrypt_text
+    from app.services.crypto import encrypt_text
 
     contact.phone, contact.key_id = await encrypt_text(session, tenant, phone)
     await session.flush()

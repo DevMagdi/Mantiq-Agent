@@ -12,7 +12,7 @@ adapter. The rule implemented here is the opposite:
   the last probe to have succeeded; an incomplete configuration is `error`, a disabled one is
   `disabled`, and a platform fake is `sandbox`.
 
-Secrets are envelope-encrypted with the tenant's key (`app.core.crypto`), never returned in full and
+Secrets are envelope-encrypted with the tenant's key (`app.services.crypto`), never returned in full and
 never written to the audit log — the log records *which* keys changed, never their values.
 """
 from __future__ import annotations
@@ -33,7 +33,7 @@ from app.adapters.telephony_ocr_stt import TwilioTelephonyProvider
 from app.adapters.twilio import TwilioSmsProvider, TwilioWhatsAppProvider, fetch_account
 from app.adapters.whatsapp import CloudWhatsAppProvider
 from app.core.config import settings
-from app.core.crypto import decrypt_text, encrypt_text
+from app.services.crypto import decrypt_text, encrypt_text
 from app.core.providers import FAKE_PROVIDERS, ProviderNotConfigured
 from app.db.base import utcnow
 from app.db.models.entities import IntegrationConfig, Tenant

@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.adapters.base import registry
 from app.api.deps import Context, require, tenant_row
 from app.api.v1.uploads import read_upload
-from app.core.audit import audit
+from app.services.audit import audit
 from app.core.errors import NotFound, ValidationFailed
 from app.db.models.entities import (
     RFQ,

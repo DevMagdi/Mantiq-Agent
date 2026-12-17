@@ -11,7 +11,7 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.audit import audit
+from app.services.audit import audit
 from app.db.models.entities import RFQ, PurchaseOrder, Supplier, SupplierContact, Tenant
 from app.services import documents, email_config, email_provider, messages
 from app.services import po as po_service

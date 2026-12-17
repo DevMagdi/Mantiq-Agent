@@ -124,7 +124,7 @@ OIDC sign-in is implemented (`app/services/oidc.py`) and stays off until `SSO_EN
 | Item | Why it is absent | Where the extension point is |
 | --- | --- | --- |
 | SAML 2.0 | No SAML identity provider in scope; OIDC covers the enterprise login | `app/services/oidc.py` is the OIDC path; a SAML assertion consumer would sit next to it |
-| Fully automated key rotation CLI | Needs a running secret manager | `app/core/crypto.py` records `key_id` so DEKs can be re-wrapped; procedure in `docs/SECURITY.md` |
+| Fully automated key rotation CLI | Needs a running secret manager | `app/services/crypto.py` records `key_id` so DEKs can be re-wrapped; procedure in `docs/SECURITY.md` |
 | Mobile app | Not in scope | The API is versioned and CORS-configured for a future client |
 | e-Invoicing / VAT submission | Country-specific compliance not in the SRS extract | Invoice model carries `lines`, `currency`, `status`; a submission adapter would slot in next to the payment adapter |
 | API key authentication | Keys are minted, hashed and revocable, but no request path accepts one: `api_key.hashed_key` is written and never read, so the Settings screen marks keys as reserved and says authentication is not enabled yet | The extension point is an auth dependency that accepts `Authorization: Bearer pk_...`, refuses revoked or unknown keys, and maps the stored scopes onto the RBAC matrix. Two product questions must be answered first, and neither is decided here: **does a key inherit the creator's permissions or only its own scopes**, and **may a scoped key write, or only read**. Until both are settled, minting a key that authenticates would be inventing a permission model |
