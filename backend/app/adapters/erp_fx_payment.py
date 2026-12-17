@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import csv
-import io
 import json
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -369,10 +368,3 @@ class S3Storage:
         )
 
 
-def csv_bytes(rows: list[dict[str, Any]], columns: list[str] | None = None) -> bytes:
-    buffer = io.StringIO()
-    if rows:
-        writer = csv.DictWriter(buffer, fieldnames=columns or list(rows[0].keys()))
-        writer.writeheader()
-        writer.writerows(rows)
-    return buffer.getvalue().encode("utf-8-sig")

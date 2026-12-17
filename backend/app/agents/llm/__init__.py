@@ -1,7 +1,6 @@
 """LLM provider resolution with per-tenant configuration (FR-ADM-3)."""
 from __future__ import annotations
 
-import hashlib
 import logging
 from typing import Any
 
@@ -133,5 +132,3 @@ async def llm_for(session: AsyncSession, tenant: Tenant, user_id: str | None = N
     return MeteringLLM(provider, session, tenant.id, user_id)
 
 
-def content_hash(*parts: str) -> str:
-    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]

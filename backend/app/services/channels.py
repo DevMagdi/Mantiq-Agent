@@ -33,7 +33,6 @@ from app.db.models.entities import (
     SupplierContact,
     Tenant,
 )
-from app.services import numbers
 from app.services.features import is_enabled
 from app.services.messaging import opt_in_status
 from app.services.suppliers import contact_pii, primary_contact
@@ -362,26 +361,3 @@ async def rfq_channels(session: AsyncSession, tenant: Tenant, rfq: RFQ) -> dict:
     }
 
 
-async def apply_preferences_to_invitations(session: AsyncSession, tenant: Tenant, rfq: RFQ) -> int:
-    """Seed each invitation's channel from the supplier preference (no override is written)."""
-    invitations = list((await session.execute(
-        select(RFQSupplier).where(RFQSupplier.rfq_id == rfq.id)
-    )).scalars().all())
-    changed = 0
-    for invitation in invitations:
-        supplier = (await session.execute(
-            select(Supplier).where(Supplier.id == invitation.supplier_id)
-        )).scalar_one_or_none()
-        if supplier is None:
-            continue
-        resolved = await resolve(session, tenant, supplier, invitation=invitation, rfq=rfq)
-        if invitation.channel != resolved["channel"]:
-            invitation.channel = resolved["channel"]
-            invitation.channel_source = resolved["source"]
-            changed += 1
-    await session.flush()
-    return changed
-
-
-def money_or_zero(value: object) -> str:
-    return str(numbers.money(value))

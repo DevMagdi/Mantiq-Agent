@@ -169,11 +169,3 @@ def sign_payload(payload: str, purpose: str = "generic") -> str:
     return hmac.new(settings.resolved_secret().encode(), f"{purpose}:{payload}".encode(), hashlib.sha256).hexdigest()
 
 
-def verify_signature(payload: str, signature: str, purpose: str = "generic") -> bool:
-    return constant_time_equals(sign_payload(payload, purpose), signature)
-
-
-def mask_secret(value: str, keep: int = 4) -> str:
-    if not value:
-        return ""
-    return "*" * max(0, len(value) - keep) + value[-keep:]

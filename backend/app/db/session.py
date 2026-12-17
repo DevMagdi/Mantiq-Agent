@@ -61,23 +61,6 @@ async def auth_session_scope() -> AsyncIterator[AsyncSession]:
         yield session
 
 
-@asynccontextmanager
-async def session_scope(tenant_id: str | None = None) -> AsyncIterator[AsyncSession]:
-    """Open a session, applying the tenant context for Postgres RLS."""
-    async with SessionLocal() as session:
-        if tenant_id and not _is_sqlite and settings.tenant_rls_enabled:
-            # `SET LOCAL` does not take bind parameters; `set_config(..., is_local=true)` does, and it
-            # is the same transaction-scoped setting.
-            await session.execute(text("SELECT set_config('app.tenant_id', :tid, true)"),
-                                  {"tid": tenant_id})
-        try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
-
-
 async def get_session() -> AsyncIterator[AsyncSession]:
     """FastAPI dependency; tenant context is bound in `get_current_user`."""
     async with SessionLocal() as session:

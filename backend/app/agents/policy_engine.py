@@ -255,17 +255,6 @@ def evaluate_outgoing(draft: Draft, policy: PolicySpec, ctx: PolicyContext) -> D
                     proposed_price=numbers.money(price) if price is not None else None)
 
 
-def can_send_without_human(policy: PolicySpec, ctx: PolicyContext) -> bool:
-    """True only for the bounded auto mode: below threshold, within rounds, on-policy."""
-    if policy.mode != "auto":
-        return False
-    if ctx.rfq_total_value > policy.value_threshold:
-        return False
-    if ctx.round_no > policy.max_rounds:
-        return False
-    return ctx.supplier_status.lower() != "blacklisted" and (ctx.sanctions_status or "clear") == "clear"
-
-
 def check_dispatch(
     *,
     policy: PolicySpec | None,

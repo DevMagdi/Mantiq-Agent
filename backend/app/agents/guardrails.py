@@ -124,10 +124,6 @@ def wrap_untrusted(text: str, label: str = "supplier message") -> str:
     )
 
 
-def has_instruction_like_content(text: str) -> bool:
-    return scan_untrusted(text).flagged
-
-
 # ------------------------------------------------------------------ confidentiality
 def competitor_references(text: str, competitor_names: list[str], competitor_prices: list[Decimal],
                           *, price_tolerance: Decimal = Decimal("0.005")) -> list[str]:
@@ -211,9 +207,4 @@ def commitment_intent(text: str) -> str:
             return "accept"
     return "counter_offer"
 
-
-def safe_prompt_value(value: str, limit: int = 400) -> str:
-    """Single-line, delimiter-safe interpolation for structured prompt slots."""
-    cleaned = clean_text(value).replace(UNTRUSTED_OPEN, "").replace(UNTRUSTED_CLOSE, "")
-    return re.sub(r"\s+", " ", cleaned)[:limit]
 

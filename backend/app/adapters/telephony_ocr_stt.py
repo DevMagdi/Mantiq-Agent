@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import io
 import re
 from typing import Any
@@ -198,12 +197,6 @@ class WhisperSttProvider:
             return TranscriptResult(text=data_json.get("text", ""), language=language, confidence=0.9)
         except Exception:
             return TranscriptResult(text="", language=language, confidence=0.0)
-
-
-def base64_data(uri: str) -> bytes:
-    if uri.startswith("data:"):
-        return base64.b64decode(uri.split(",", 1)[1])
-    return b""
 
 
 def extract_numbers(text: str) -> list[str]:

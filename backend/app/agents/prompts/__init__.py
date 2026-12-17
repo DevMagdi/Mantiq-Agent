@@ -64,5 +64,3 @@ PROMPTS = {
 }
 
 
-def system_prompt(name: str) -> str:
-    return PROMPTS[name].format(version=PROMPT_VERSION)

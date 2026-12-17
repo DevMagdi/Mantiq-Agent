@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
 from typing import Any
 
@@ -195,10 +194,3 @@ def env_configured_provider(provider: str, model: str, api_key: str, base_url: s
     return None
 
 
-def provider_from_env() -> Any:
-    """Compatibility entry point that reads the process environment directly (CLI scripts)."""
-    provider = os.getenv("LLM_PROVIDER", "fake")
-    timeout = float(os.getenv("LLM_TIMEOUT_SECONDS", str(DEFAULT_TIMEOUT_SECONDS)))
-    return env_configured_provider(provider, os.getenv("LLM_MODEL", "claude-sonnet-4-5"),
-                                   os.getenv("LLM_API_KEY", ""), os.getenv("LLM_BASE_URL", ""),
-                                   timeout=timeout)

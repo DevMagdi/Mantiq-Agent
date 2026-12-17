@@ -159,16 +159,6 @@ def plain(value: Decimal | int | float | str | None) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
-def parse_percent(value: object) -> Decimal | None:
-    if value is None:
-        return None
-    text = normalize_digits(str(value)).strip().replace("%", "").replace("٪", "")
-    num = parse_decimal(text)
-    if num is None:
-        return None
-    return num / 100 if num > 1 else num
-
-
 def detect_currency(text: str, default: str = "EGP") -> str:
     """Detect an ISO currency from free text (AR/EN symbols and names)."""
     lowered = normalize_digits(text or "").lower()
@@ -396,9 +386,3 @@ def days_between(start: datetime | date | None, end: datetime | date | None) -> 
     return (end - start).days
 
 
-def pct_change(old: Decimal | float | None, new: Decimal | float | None) -> float:
-    old_d = Decimal(str(old or 0))
-    new_d = Decimal(str(new or 0))
-    if old_d == 0:
-        return 0.0
-    return round(float((new_d - old_d) / old_d * 100), 2)

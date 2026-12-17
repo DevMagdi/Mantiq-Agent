@@ -148,13 +148,6 @@ def _register() -> None:
     _ready = shaping and registered == len(_FILES)
 
 
-def font_for(text: str, *, bold: bool = False) -> str:
-    """The font that can draw this string: the bundled Arabic face, or Helvetica for Latin-only text."""
-    if has_arabic(text) and arabic_ready():
-        return ARABIC_FONT_BOLD if bold else ARABIC_FONT
-    return "Helvetica-Bold" if bold else "Helvetica"
-
-
 def layout(text: str, size: float, *, bold: bool = False) -> list[tuple[str, str, float]]:
     """The drawable runs of a line in visual order, each with its font and its measured width.
 

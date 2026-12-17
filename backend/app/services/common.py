@@ -16,7 +16,6 @@ from app.db.models.entities import (
     FxRate,
     Notification,
     Plan,
-    Subscription,
     Tenant,
     UsageEvent,
     User,
@@ -55,12 +54,6 @@ async def next_code(session: AsyncSession, model, tenant_id: str, prefix: str) -
         if not taken:
             return code
         count += 1
-
-
-def paginate(page: int = 1, page_size: int = 25) -> tuple[int, int]:
-    page = max(1, page)
-    page_size = max(1, min(page_size, 200))
-    return page_size, (page - 1) * page_size
 
 
 # ------------------------------------------------------------------ notifications
@@ -216,31 +209,7 @@ async def get_fx_rate(session: AsyncSession, base: str, quote: str, *, tenant_id
     return Decimal(static.rate) if static else Decimal("1")
 
 
-async def set_manual_fx(session: AsyncSession, *, tenant_id: str, base: str, quote: str,
-                        rate: Decimal, user_id: str | None = None) -> FxRate:
-    row = FxRate(tenant_id=tenant_id, base=base.upper(), quote=quote.upper(), rate=Decimal(rate),
-                 as_of=utcnow(), source="manual_override")
-    session.add(row)
-    await session.flush()
-    return row
-
-
 # ------------------------------------------------------------------ billing
-async def ensure_subscription(session: AsyncSession, tenant: Tenant) -> Subscription:
-    sub = (await session.execute(
-        select(Subscription).where(Subscription.tenant_id == tenant.id).order_by(Subscription.created_at.desc()).limit(1)
-    )).scalar_one_or_none()
-    if sub:
-        return sub
-    sub = Subscription(tenant_id=tenant.id, plan_code=tenant.plan_code or "growth", status="active", seats=10,
-                       period_start=utcnow(), period_end=utcnow() + timedelta(days=30))
-    session.add(sub)
-    await session.flush()
-    return sub
-
-
-async def plan_for(session: AsyncSession, tenant: Tenant) -> Plan | None:
-    return (await session.execute(select(Plan).where(Plan.code == tenant.plan_code))).scalar_one_or_none()
 
 
 def inbound_address(tenant: Tenant) -> str:

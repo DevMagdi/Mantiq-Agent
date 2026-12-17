@@ -1,7 +1,6 @@
 """Request context, authentication and the single RBAC enforcement layer."""
 from __future__ import annotations
 
-import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
@@ -123,5 +122,3 @@ async def platform_context(ctx: Context = Depends(current_context)) -> Context:
     return ctx
 
 
-def new_request_id() -> str:
-    return f"req_{uuid.uuid4().hex[:16]}"

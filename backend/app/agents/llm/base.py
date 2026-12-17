@@ -91,12 +91,6 @@ def estimate_cost(model: str, tokens_in: int, tokens_out: int) -> float:
     return round((tokens_in / 1_000_000) * price_in + (tokens_out / 1_000_000) * price_out, 6)
 
 
-def rough_tokens(text: str) -> int:
-    """~4 characters per token; used when a provider reports no usage."""
-
-    return max(1, len(text) // 4)
-
-
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*(.+?)```", re.DOTALL)
 
 

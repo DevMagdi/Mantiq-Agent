@@ -126,14 +126,3 @@ def decrypt_secret_raw(ciphertext: str) -> str:
     return AESGCM(_master_key()).decrypt(data[:12], data[12:], b"raw").decode()
 
 
-def redact_pii(value: str) -> str:
-    """Mask emails/phones before logging or exporting."""
-    import re
-
-    if not value:
-        return ""
-    if "@" in value:
-        local, _, domain = value.partition("@")
-        return f"{local[:2]}***@{domain}"
-    digits = re.sub(r"\D", "", value)
-    return f"***{digits[-3:]}" if digits else "***"

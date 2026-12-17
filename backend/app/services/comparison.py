@@ -14,7 +14,6 @@ from app.agents.llm.base import LLMMessage, LLMRequest
 from app.db.models.entities import (
     RFQ,
     AgentRun,
-    Approval,
     BenchmarkPrice,
     LandedCostComponent,
     Offer,
@@ -350,8 +349,3 @@ async def update_weights(session: AsyncSession, rfq: RFQ, weights: dict[str, flo
     return rfq
 
 
-async def pending_approval_for(session: AsyncSession, tenant_id: str, rfq_id: str) -> Approval | None:
-    return (await session.execute(
-        select(Approval).where(Approval.tenant_id == tenant_id, Approval.rfq_id == rfq_id,
-                               Approval.status == "pending").order_by(Approval.step_no).limit(1)
-    )).scalar_one_or_none()
