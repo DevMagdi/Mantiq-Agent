@@ -11,14 +11,13 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import InboundMessage
 from app.db.models.entities import (
     RFQ,
     ClarificationQuestion,
-    IntegrationConfig,
     RFQSupplier,
     Supplier,
     Tenant,
@@ -69,24 +68,24 @@ async def tenant_for_phone_number_id(session: AsyncSession, number_id: str) -> T
     The mapping lives where the operator already put it: `integration_config(kind="whatsapp")`
     with `config.phone_number_id`. Disabled rows are skipped — a disabled integration must not be
     able to receive traffic either.
+
+    This runs before any tenant is bound, so it cannot read `integration_config` itself: the policy
+    on that table matches no row without a tenant, which is what makes the table safe. The question
+    is put to `whatsapp_tenant_for_number()` instead (migration 0033), a SECURITY DEFINER function
+    that answers with a tenant id and nothing else, so the pre-tenant role never gains the ability to
+    read every tenant's integration credentials. The caller passes the session that role owns; the
+    `tenant` row itself is readable by it.
     """
     if not number_id:
         return None
-    rows = list((await session.execute(
-        select(IntegrationConfig).where(IntegrationConfig.kind == "whatsapp")
-    )).scalars().all())
-    for row in rows:
-        config = row.config or {}
-        if str(config.get("phone_number_id") or "").strip() != number_id:
-            continue
-        if not row.enabled:
-            continue
-        tenant = (await session.execute(
-            select(Tenant).where(Tenant.id == row.tenant_id)
-        )).scalar_one_or_none()
-        if tenant is not None:
-            return tenant
-    return None
+    tenant_id = (await session.execute(
+        select(func.whatsapp_tenant_for_number(number_id))
+    )).scalar_one_or_none()
+    if not tenant_id:
+        return None
+    return (await session.execute(
+        select(Tenant).where(Tenant.id == tenant_id)
+    )).scalar_one_or_none()
 
 
 def _quote_variables(tenant: Tenant, rfq: RFQ, supplier: Supplier, lines: list) -> dict[str, str]:

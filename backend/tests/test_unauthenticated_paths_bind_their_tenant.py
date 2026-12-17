@@ -99,13 +99,15 @@ async def test_an_inbound_whatsapp_message_writes_its_channel_event_for_the_tena
     assert row.detail.get("body", "").startswith("مرحبا")
 
 
-async def test_the_tenant_directory_is_reachable_before_any_tenant_is_bound():
-    """The number map has to be read on the pre-tenant role, and that role must be allowed to read it.
+async def test_the_tenant_directory_answers_without_letting_the_auth_role_read_the_table():
+    """The number map has to be read on the pre-tenant role, and that role must stay narrow.
 
-    This is the second half of the same webhook: resolving `phone_number_id` to a tenant happens
-    before anything is bound, so it runs on `procureai_auth`. Migration 0019 never granted that role
-    SELECT on `integration_config`, so the lookup failed with "permission denied" and the webhook
-    answered 500 for a reason that had nothing to do with row-level security.
+    Resolving `phone_number_id` to a tenant happens before anything is bound, so it runs on
+    `procureai_auth`. Migration 0019 never granted that role anything on `integration_config`, so the
+    lookup failed with "permission denied" and the webhook answered 500 for a reason that had nothing
+    to do with row-level security. Migration 0033 answers it with a SECURITY DEFINER function instead
+    of a grant: this test proves the answer arrives AND that the role still cannot read the table,
+    which holds every tenant's integration credentials.
     """
     from app.db.session import auth_session_scope
 
@@ -122,7 +124,45 @@ async def test_the_tenant_directory_is_reachable_before_any_tenant_is_bound():
     try:
         async with auth_session_scope() as directory:
             found = await whatsapp_channel.tenant_for_phone_number_id(directory, number_id)
-        assert found is not None and found.id == tenant.id
+            assert found is not None and found.id == tenant.id
+            # An unregistered number is answered with nothing, not with another tenant's row.
+            assert await whatsapp_channel.tenant_for_phone_number_id(directory, "pnid-nobody") is None
+            # The privilege is the function, not the table.
+            with pytest.raises(ProgrammingError) as caught:
+                await directory.execute(select(IntegrationConfig))
+            await directory.rollback()
+        assert "permission denied" in str(caught.value)
+    finally:
+        async with tenant_session(tenant.id) as session:
+            row = (await session.execute(
+                select(IntegrationConfig).where(IntegrationConfig.id == row_id)
+            )).scalar_one_or_none()
+            if row is not None:
+                await session.delete(row)
+                await session.commit()
+
+
+async def test_a_disabled_number_answers_with_no_tenant():
+    """A disabled integration must not be able to receive traffic.
+
+    The `enabled` filter lives inside the function, so it cannot be forgotten by a caller: the
+    function is the whole answer to "which tenant owns this number".
+    """
+    from app.db.session import auth_session_scope
+
+    tenant = await _tenant()
+    number_id = f"pnid-{_suffix()}"
+    async with tenant_session(tenant.id) as session:
+        row = IntegrationConfig(tenant_id=tenant.id, kind="whatsapp", name="WhatsApp",
+                                config={"provider": "fake", "phone_number_id": number_id},
+                                enabled=False, status="disabled")
+        session.add(row)
+        await session.commit()
+        row_id = row.id
+
+    try:
+        async with auth_session_scope() as directory:
+            assert await whatsapp_channel.tenant_for_phone_number_id(directory, number_id) is None
     finally:
         async with tenant_session(tenant.id) as session:
             row = (await session.execute(
