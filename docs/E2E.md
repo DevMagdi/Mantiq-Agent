@@ -65,9 +65,13 @@ npm run e2e:local                   # unpacks al2023 libs, launches that Chromiu
 
 Both paths are supported by `playwright.config.ts`: where `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` is
 set the config launches that binary; otherwise Playwright uses its own browser download. Status at the
-time of writing: **28 of 28 specs pass** against a real PostgreSQL + Redis + API + Vite stack
-(`npm run e2e:local`), and the `e2e` job in `.github/workflows/ci.yml` runs the same suite on every
-push with browsers installed from the CDN.
+time of writing: **38 of 38 tests pass across the ten spec files**, run with `npm run e2e:local` by the
+`Shipped stack + full browser suite` job in `.github/workflows/stack-e2e.yml`, which reports the count
+it collected and refuses a run that skipped, retried or lost a test. The `e2e` job in
+`.github/workflows/ci.yml` runs four of those specs on every push - `journey`, `sourcing`,
+`cross-tenant` and `post-rfq`, five tests - through the same CDN-less Chromium path, not the whole
+suite. (Counting `test(` sites gives 23, not 38: `screens.spec.ts` generates one test per row of a
+16-route table plus the 404, so the source has fewer call sites than the run has tests.)
 
 Prerequisites: the backend running on `http://127.0.0.1:8000` with the demo tenant seeded
 (`procureai bootstrap --demo`), because the suite signs in with the demo accounts. To point it at a
@@ -85,6 +89,12 @@ What the specs cover:
 | `screens.spec.ts` | all 16 navigable routes mount without a console error or an error boundary, per role — plus the in-shell 404 for an unknown URL |
 | `realtime.spec.ts` | the session token opens an authenticated socket, `connected` then `pong`, and an invalid token is closed with `4401` |
 | `integrations.spec.ts` | the Integrations screen renders real per-provider fields (no JSON textarea), an incomplete save reports `Error` with the missing field names, and enable/disable round-trips through the API |
+| `journey.spec.ts` | the requester's leg: a typed need becomes a requisition, budget-coded and clarified until it is ready to source |
+| `sourcing.spec.ts` | a ready requisition becomes an RFQ through the drawer, and the board it lands on |
+| `cross-tenant.spec.ts` | a second tenant cannot open another tenant's RFQ by URL, and its row is absent from the list by row id - in the board payload and in the rendered rows |
+| `post-rfq.spec.ts` | the award from the Details header, the approval chain, the order, a short receipt, the invoice and the payment - and the comparison tab's own **Request approval** as the other entry path |
+| `storage.spec.ts` | an uploaded spreadsheet is written to object storage and parsed back, and a supplier reply with an attachment is stored and read back for extraction |
+| `verification-drawer.spec.ts` | the drawer renders right-to-left in Arabic with the currency undecided, sets price and currency in one action, reads correctly once settled - and the shell does not scroll sideways |
 
 `npm run e2e:typecheck` compiles the suite under the project's strict TypeScript settings and runs in
 CI, so the specs cannot rot silently even where browsers are unavailable.
@@ -123,15 +133,15 @@ the next person does not rediscover it click by click.
    and the footer offers **New RFQ** instead. There is no separate submit click to wait for.
 4. The requisition is now ready to source.
 
-**Leg 2, sourcing (not implemented yet).** **New RFQ** opens a drawer on `/rfqs` with: the purchase
-request preselected, an optional RFQ code, **Deadline** (days, default 7), **Negotiation mode**
-(draft only / semi-automatic / bounded autonomous), and a supplier checklist with each supplier's
-country and score. **Save** stays disabled until the required fields are set. The board behind the
-drawer has columns Draft, Sent, Replied, Negotiating, Closed.
+**Leg 2, sourcing (implemented in `e2e/sourcing.spec.ts`).** **New RFQ** opens a drawer on `/rfqs`
+with: the purchase request preselected, an optional RFQ code, **Deadline** (days, default 7),
+**Negotiation mode** (draft only / semi-automatic / bounded autonomous), and a supplier checklist with
+each supplier's country and score. **Save** stays disabled until the required fields are set. The board
+behind the drawer has columns Draft, Sent, Replied, Negotiating, Closed.
 
-**Leg 3, money (not implemented yet).** After the award the approval chain is what creates the
-purchase order (`/purchase-orders` says so when empty). Invoices are recorded and matched on
-`/accounting`, payments recorded from the invoice, and the dashboard totals are the assertion that
+**Leg 3, money (the paid half of `e2e/post-rfq.spec.ts`).** After the award the approval chain is what
+creates the purchase order (`/purchase-orders` says so when empty). Invoices are recorded and matched
+on `/accounting`, payments recorded from the invoice, and the dashboard totals are the assertion that
 ties the whole journey together.
 
 **The receiving boundary, which the journey must assert in both directions.** `app/services/receiving.py`
@@ -140,16 +150,18 @@ against the outstanding quantity rather than against `received` (`OVER_RECEIPT`)
 acceptance - 8 accepted out of 10 received with nothing rejected - is valid and must book, while an
 over-receipt must be refused. The frontend form was once stricter than the service and blocked real
 receipts, which is why the pair belongs in the journey: two assertions, opposite directions, same
-boundary. Nothing above the approval decision has ever been exercised through HTTP either - the
-contract smoke stops there - so the journey is the only place the post-award half is covered.
+boundary. The contract smoke stops at the approval decision, so the post-award half is covered in two
+places rather than one: over HTTP by `tests/test_api_p2p_accounting_e2e.py`, and in a browser by this
+journey.
 
-**Leg 4, the post-RFQ chain (branch `feat/post-rfq-journey`, not built yet).**
+**Leg 4, the post-RFQ chain (implemented in `e2e/post-rfq.spec.ts`).**
 
 Driven from the running product, so the next person does not rediscover it:
 
 - The RFQ detail screen carries tabs: **Details**, **Comparison matrix (n)**, **Negotiation**,
-  **Human verification**, **Messages**. The award is not on the Details tab; it belongs to the
-  comparison, so that is where the journey has to look.
+  **Human verification**, **Messages**. The award itself belongs to the comparison; since the
+  award-placement work the Details header also carries a **Ready to award** signpost to it, and that
+  signpost awards nothing on its own, so the chain is still entered from the comparison.
 - Before an offer exists there is no award action and **Export** is disabled, which is correct.
 - **Dispatch to suppliers** appears only while the RFQ is undelivered. Each supplier row then has
   **Send WhatsApp** and **Switch channel**.
