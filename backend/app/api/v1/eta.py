@@ -87,15 +87,24 @@ async def save_profile(payload: EtaProfileIn, ctx: Context = Depends(require("se
 @router.post("/eta/profile/verify", summary="Obtain a token from the ETA identity service")
 async def verify_profile(ctx: Context = Depends(require("settings:update"))):
     """One real call: the client-credentials login. It proves the Client ID and secret, not the seal."""
-    profile = await profile_service.require(ctx.session, ctx.tenant)
-    client = await profile_service.client_for(profile)
+    try:
+        profile = await profile_service.require(ctx.session, ctx.tenant)
+        client = await profile_service.client_for(profile)
+    except EtaConfigurationError as exc:
+        raise ValidationFailed(str(exc), extra={"missing": exc.missing}) from exc
+    except ValueError as exc:
+        raise ValidationFailed(str(exc)) from exc
     try:
         await client.token(force=True)
     except EtaRequestError as exc:
+        # A failed probe is an answer, not a server error: the integrations screen works the same
+        # way, and a 5xx here would tell the caller this platform broke when the ETA refused a
+        # credential the operator typed.
         await profile_service.mark_verified(ctx.session, ctx.tenant, error=str(exc))
         await ctx.session.commit()
-        raise BadGateway(f"The ETA identity service refused these credentials: {exc}",
-                         extra={"eta": exc.as_dict()}) from exc
+        return {"ok": False, "environment": profile.environment,
+                "identity_base_url": profile.identity_base_url,
+                "error": str(exc), "eta": exc.as_dict()}
     await profile_service.mark_verified(ctx.session, ctx.tenant)
     await ctx.session.commit()
     return {"ok": True, "environment": profile.environment,

@@ -324,6 +324,13 @@
   [
     "/suppliers/{supplier_id}",
     [
+      "PATCH"
+    ],
+    "app.api.v1.intake.update_supplier_endpoint"
+  ],
+  [
+    "/suppliers/{supplier_id}",
+    [
       "GET"
     ],
     "app.api.v1.intake.supplier_detail"
@@ -824,6 +831,62 @@
       "POST"
     ],
     "app.api.v1.orders.po_send_endpoint"
+  ],
+  [
+    "/eta/profile",
+    [
+      "GET"
+    ],
+    "app.api.v1.eta.get_profile"
+  ],
+  [
+    "/eta/profile",
+    [
+      "PUT"
+    ],
+    "app.api.v1.eta.save_profile"
+  ],
+  [
+    "/eta/profile/verify",
+    [
+      "POST"
+    ],
+    "app.api.v1.eta.verify_profile"
+  ],
+  [
+    "/eta/activity-codes",
+    [
+      "GET"
+    ],
+    "app.api.v1.eta.activity_codes"
+  ],
+  [
+    "/invoices/{invoice_id}/eta",
+    [
+      "GET"
+    ],
+    "app.api.v1.eta.get_eta"
+  ],
+  [
+    "/invoices/{invoice_id}/eta/prepare",
+    [
+      "POST"
+    ],
+    "app.api.v1.eta.prepare_eta"
+  ],
+  [
+    "/invoices/{invoice_id}/eta/submit",
+    [
+      "POST"
+    ],
+    "app.api.v1.eta.submit_eta"
+  ],
+  [
+    "/invoices/{invoice_id}/eta/refresh",
+    [
+      "POST"
+    ],
+    "app.api.v1.eta.refresh_eta"
   ],
   [
     "/budgets",

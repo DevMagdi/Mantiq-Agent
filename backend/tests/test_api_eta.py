@@ -10,9 +10,11 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import httpx
+import pytest_asyncio
 from conftest import unique
 from sqlalchemy import delete, select
 from tenant_db import bound_session
+from tests_eta_seal import seal_pems
 
 from app.adapters.eta import EtaClient
 from app.db.models.entities import (
@@ -20,13 +22,37 @@ from app.db.models.entities import (
     EtaSubmission,
     PurchaseOrder,
     Supplier,
+    SupplierInvoice,
     Tenant,
     TenantEtaProfile,
 )
 from app.services.eta import profile as profile_service
-from tests_eta_seal import seal_pems
 
 TAX_ID = "113317713"
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _clean_up_eta_rows():
+    """Remove this module's orders, invoices and suppliers after each test.
+
+    The demo tenant is shared with every other test in the suite, and the analytics breakdown ranks
+    suppliers by value: leaving a few million pounds of ETA test orders behind pushes another test's
+    supplier out of the top rows and fails a check that has nothing to do with ETA.
+    """
+    yield
+    async with bound_session(slug="nile") as session:
+        supplier_ids = list((await session.execute(
+            select(Supplier.id).where(Supplier.name.like("ETA Supplier%")))).scalars())
+        if not supplier_ids:
+            return
+        invoice_ids = list((await session.execute(
+            select(SupplierInvoice.id).where(SupplierInvoice.supplier_id.in_(supplier_ids)))).scalars())
+        if invoice_ids:
+            await session.execute(delete(EtaSubmission).where(EtaSubmission.invoice_id.in_(invoice_ids)))
+            await session.execute(delete(SupplierInvoice).where(SupplierInvoice.id.in_(invoice_ids)))
+        await session.execute(delete(PurchaseOrder).where(PurchaseOrder.supplier_id.in_(supplier_ids)))
+        await session.execute(delete(Supplier).where(Supplier.id.in_(supplier_ids)))
+        await session.commit()
 
 
 async def _clear_profile() -> None:
