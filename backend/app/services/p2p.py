@@ -138,6 +138,11 @@ def derive_stage(data: dict, po: PurchaseOrder | None = None) -> str:
         if pending and not all_approved:
             reached = "under_approval"
     if po is not None:
+        if po.status == "cancelled":
+            # Terminal, and not a stage on the delivery axis: a cancelled order is not "in progress"
+            # again because a receipt arrived before it was cancelled. The stage the flow reached is
+            # kept in `history`; the rail's current label says cancelled (see `lifecycle`).
+            return reached if reached in {"under_approval"} else "po_issued"
         reached = "po_issued"
         if po.status in {"in_transit", "partially_received", "received", "confirmed", "closed"}:
             # Dispatched by the buyer: the flow is now waiting on the warehouse.
@@ -166,6 +171,7 @@ async def lifecycle(session: AsyncSession, tenant_id: str, po: PurchaseOrder, *,
         select(P2PStageEvent).where(P2PStageEvent.tenant_id == tenant_id, P2PStageEvent.po_id == po.id)
     )).scalars().all()}
     visible = stages()
+    cancelled = po.status == "cancelled"
     current_index = stage_index(current)
     if current_index < 0:
         # A stage recorded by an earlier deployment that the rail no longer shows: clamp to the last
@@ -176,17 +182,33 @@ async def lifecycle(session: AsyncSession, tenant_id: str, po: PurchaseOrder, *,
     for code, label_en, label_ar in visible:
         index = stage_index(code)
         event = events.get(code)
+        if cancelled:
+            # Cancelled is terminal: a stage is done because it was recorded, not because its index is
+            # below whichever stage the evidence happened to reach. No row is "current" - the current
+            # state is the cancellation, and the label above says so.
+            state = "done" if event is not None else "pending"
+        else:
+            state = "done" if index < current_index else (
+                "current" if index == current_index else "pending")
         rows.append({
             "code": code, "label_en": label_en, "label_ar": label_ar,
             "order": index,
-            "state": "done" if index < current_index else ("current" if index == current_index else "pending"),
+            "state": state,
             "reached_at": event.reached_at if event else None,
             "actor_id": event.actor_id if event else None,
         })
     action_en, action_ar = NEXT_ACTION.get(current, ("", ""))
+    if cancelled:
+        # The stages are how far the process got, and they are true. What the rail must not do is read
+        # as "still in progress": the current label and the next action say cancelled and name what is
+        # actually outstanding (the returns and the credits the cancellation created).
+        action_en = "Nothing: the order is cancelled. Settle the returns and the supplier credits"
+        action_ar = "لا شيء: الأمر ملغى. سوِّ المرتجعات والإشعارات الدائنة من المورد"
     return {
         "po_id": po.id, "current": current,
-        "current_label_en": STAGE_LABELS[current][0], "current_label_ar": STAGE_LABELS[current][1],
+        "cancelled": cancelled,
+        "current_label_en": "Cancelled" if cancelled else STAGE_LABELS[current][0],
+        "current_label_ar": "ملغى" if cancelled else STAGE_LABELS[current][1],
         "next_action_en": action_en, "next_action_ar": action_ar,
         "stages": rows,
         "history": [{"stage": row.stage, "reached_at": row.reached_at, "actor_id": row.actor_id,

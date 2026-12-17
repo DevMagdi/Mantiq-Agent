@@ -304,11 +304,13 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
                          approver_role="procurement_manager", approver_id=users["procurement_manager"].id,
                          status="approved", amount=best.subtotal, currency="EGP", decision="approve",
                          comment="Approved per budget", decided_at=datetime.now(UTC) - timedelta(days=12)))
-    session.add(Approval(tenant_id=tenant.id, rfq_id=rfq1.id, offer_id=best.id,
+    finance_approval = Approval(tenant_id=tenant.id, rfq_id=rfq1.id, offer_id=best.id,
                          chain_id=chain.id if chain else None, step_no=2,
                          approver_role="finance_approver", approver_id=users["finance_approver"].id,
                          status="approved", amount=best.subtotal, currency="EGP", decision="approve",
-                         comment="Cash flow confirmed", decided_at=datetime.now(UTC) - timedelta(days=11)))
+                         comment="Cash flow confirmed", decided_at=datetime.now(UTC) - timedelta(days=11))
+    session.add(finance_approval)
+    await session.flush()
     rfq1.status = "closed"
     rfq1.closed_at = datetime.now(UTC) - timedelta(days=11)
     rfq1.stage_history = [
@@ -317,7 +319,8 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
         {"stage": "replied", "at": (datetime.now(UTC) - timedelta(days=17)).isoformat(), "actor": "system"},
         {"stage": "closed", "at": (datetime.now(UTC) - timedelta(days=11)).isoformat(), "actor": "buyer"},
     ]
-    po1 = await create_po_for_offer(session, tenant, rfq1, best, created_by=users["buyer"].id)
+    po1 = await create_po_for_offer(session, tenant, rfq1, best, created_by=users["buyer"].id,
+                                    award_approval=finance_approval)
     session.add(Comment(tenant_id=tenant.id, rfq_id=rfq1.id, author_id=users["buyer"].id,
                         author_name="Omar Khaled", body="Approved and PO issued to the lowest TCO offer.",
                         mentions=[]))

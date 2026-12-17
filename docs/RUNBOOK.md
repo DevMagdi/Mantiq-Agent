@@ -122,13 +122,43 @@ Without Redis the API still serves traffic; run the same jobs from cron with
 ## 4. Upgrades
 
 ```bash
-git pull
+ git pull
 pip install -e ".[dev]"          # new deps
 alembic upgrade head             # forward-only migrations 0001..0012
 alembic check                    # must report "No new upgrade operations detected"
 cd ../frontend && npm ci && npm run build
 # then restart api + worker + web
 ```
+
+### 4a. After upgrading past migration 0035: link existing purchase orders to their award
+
+Migration 0035 adds `purchase_order.award_approval_id`, the approval step that authorised the order.
+Cancelling an order is allowed to the authority that committed its award, and the order now carries
+that authority rather than guessing it from the RFQ's approvals - an RFQ can hold more than one
+approval chain, and picking the wrong one handed the cancelling authority to the wrong person.
+
+Orders created after the upgrade record the link automatically. Orders that already exist have none,
+so the migration backfills them from what the database records and prints how it went:
+
+```
+award approval backfill: N order(s) linked to the approval that authorised them,
+M ambiguous and left unlinked, K with no approved award on their RFQ
+```
+
+Run the same rule again as part of every upgrade, because a linked order is what makes "an issued
+order can be cancelled in any circumstance" true for data that predates the column:
+
+```bash
+python -m app.cli link-award-approvals --dry-run   # what it would link, and what it cannot
+python -m app.cli link-award-approvals             # link them
+```
+
+Anything the command reports as **ambiguous** is a human decision: the order's RFQ carries more than
+one approval chain decided at the same moment, so nothing in the data says which one produced the
+order. Those orders refuse cancellation, with a reason naming the missing approval, until somebody
+records the approving step on them. Refusing is deliberate - a wrong link lets the wrong person give
+the money back. Orders with no approved award on their RFQ at all are unaffected: they are held to
+the approval limit, as before.
 
 Rollback: Alembic revisions are reversible (`alembic downgrade -1`), but a downgrade deletes data.
 Prefer a forward fix; take a backup first (§6).
