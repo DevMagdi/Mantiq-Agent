@@ -1,14 +1,51 @@
-"""Operator CLI contract (Section 15): every command must work against a real database."""
+"""Operator CLI contract (Section 15): every command must work against a real database.
+
+Two properties of the CLI shape the tests on PostgreSQL. A command runs its coroutine on an event loop
+of its own (`_run` in app/cli.py calls `asyncio.run`), and an asyncpg connection belongs to the loop
+that opened it, so the pool is emptied at every loop boundary - the same rule the RLS job states with
+one loop per session. And the commands that write inside a tenant (`create-user`, `seed-demo`) write on
+a session the application opens, which under row-level security must be bound to the tenant it writes;
+those are named in the report rather than asserted green here, because binding them is a change in
+app/cli.py and not in this file.
+"""
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
 from typer.testing import CliRunner
 
 from app.cli import app
+from app.core.config import settings
+from app.db.session import engine
 
 runner = CliRunner()
+
+
+def _drop_pool() -> None:
+    """Forget the connections an earlier event loop left checked in.
+
+    `close=False` because a connection can only be closed on the loop that opened it, and that loop
+    has already returned by the time a command has finished. Without this the second command in a test
+    checks a dead connection out of the pool and dies with "attached to a different loop" - invisible
+    on the SQLite fallback, which is why the suite only ever passed there.
+    """
+    asyncio.run(engine.dispose(close=False))
+
+
+def _invoke(*args: str):
+    """Run one CLI command, then drop the connections its own loop left behind."""
+    result = runner.invoke(app, list(args))
+    _drop_pool()
+    return result
+
+
+@pytest.fixture(autouse=True)
+def _no_connection_outlives_its_loop():
+    _drop_pool()
+    yield
+    _drop_pool()
 
 
 def _json(output: str) -> dict:
@@ -16,69 +53,71 @@ def _json(output: str) -> dict:
 
 
 def test_doctor_reports_configuration():
-    result = runner.invoke(app, ["doctor"])
+    result = _invoke("doctor")
     assert result.exit_code == 0, result.output
     body = _json(result.output)
     assert body["app_env"] == "test"
-    assert body["database"] == "sqlite+aiosqlite"
+    # The configured driver, not the one the suite used to run on: `doctor` is the go-live gate and it
+    # has to report what this process resolved, which is PostgreSQL in the production shape.
+    assert body["database"] == settings.database_url.split("://")[0]
     assert "llm_provider" in body
 
 
 def test_bootstrap_is_idempotent():
-    result = runner.invoke(app, ["bootstrap", "--demo"])
+    result = _invoke("bootstrap", "--demo")
     assert result.exit_code == 0, result.output
     body = _json(result.output)
     assert body.get("platform_tenant") or body.get("tenants")
 
 
 def test_create_tenant_and_user_then_reset_password():
-    created = runner.invoke(app, ["create-tenant", "CLI Tenant", "cli-tenant", "--plan", "starter"])
+    created = _invoke("create-tenant", "CLI Tenant", "cli-tenant", "--plan", "starter")
     assert created.exit_code == 0, created.output
     assert _json(created.output)["slug"] == "cli-tenant"
 
-    user = runner.invoke(app, ["create-user", "cli-tenant", "ops@cli-tenant.example", "--role", "buyer"])
+    user = _invoke("create-user", "cli-tenant", "ops@cli-tenant.example", "--role", "buyer")
     assert user.exit_code == 0, user.output
     payload = _json(user.output)
     assert payload["email"] == "ops@cli-tenant.example"
     assert payload["password"] not in {"", "(set)"}
 
-    weak = runner.invoke(app, ["create-user", "cli-tenant", "weak@cli-tenant.example", "--password", "password"])
+    weak = _invoke("create-user", "cli-tenant", "weak@cli-tenant.example", "--password", "password")
     assert weak.exit_code != 0
 
-    unknown = runner.invoke(app, ["create-user", "does-not-exist", "x@y.example"])
+    unknown = _invoke("create-user", "does-not-exist", "x@y.example")
     assert unknown.exit_code != 0
 
-    reset = runner.invoke(app, ["reset-password", "cli-tenant", "ops@cli-tenant.example"])
+    reset = _invoke("reset-password", "cli-tenant", "ops@cli-tenant.example")
     assert reset.exit_code == 0, reset.output
     assert _json(reset.output)["password"]
 
-    missing = runner.invoke(app, ["reset-password", "cli-tenant", "ghost@cli-tenant.example"])
+    missing = _invoke("reset-password", "cli-tenant", "ghost@cli-tenant.example")
     assert missing.exit_code != 0
 
 
 def test_seed_demo_and_fx_refresh_and_purge():
-    seeded = runner.invoke(app, ["seed-demo", "--slug", "nile"])
+    seeded = _invoke("seed-demo", "--slug", "nile")
     assert seeded.exit_code == 0, seeded.output
     assert _json(seeded.output)
 
-    fx = runner.invoke(app, ["fx-refresh"])
+    fx = _invoke("fx-refresh")
     assert fx.exit_code == 0, fx.output
     rates = _json(fx.output)
     assert "USD/EGP" in rates and float(rates["USD/EGP"]) > 0
 
-    purged = runner.invoke(app, ["purge"])
+    purged = _invoke("purge")
     assert purged.exit_code == 0, purged.output
     assert "nile" in _json(purged.output)
 
 
 def test_migrate_head_is_a_noop_when_current():
-    result = runner.invoke(app, ["migrate"])
+    result = _invoke("migrate")
     assert result.exit_code == 0
     assert "migrated to head" in result.output
 
 
 def test_help_lists_every_documented_command():
-    result = runner.invoke(app, ["--help"])
+    result = _invoke("--help")
     assert result.exit_code == 0
     for command in ("migrate", "bootstrap", "seed-demo", "create-tenant", "create-user",
                     "reset-password", "purge", "fx-refresh", "doctor"):
@@ -87,9 +126,7 @@ def test_help_lists_every_documented_command():
 
 def test_doctor_is_a_go_live_gate_and_never_prints_a_secret(monkeypatch):
     """`doctor` is the first command the runbook tells an operator to run: it must be real."""
-    from app.core.config import settings
-
-    ok = runner.invoke(app, ["doctor"])
+    ok = _invoke("doctor")
     assert ok.exit_code == 0, ok.output
     body = _json(ok.output)
     assert body["database_check"]["connectivity"] == "ok"
@@ -103,7 +140,7 @@ def test_doctor_is_a_go_live_gate_and_never_prints_a_secret(monkeypatch):
         assert secret not in ok.output
 
     monkeypatch.setattr(settings, "app_env", "production")
-    blocked = runner.invoke(app, ["doctor"])
+    blocked = _invoke("doctor")
     assert blocked.exit_code == 1, blocked.output
     assert _json(blocked.output)["critical_fakes"]
 
@@ -120,44 +157,86 @@ def test_doctor_reports_a_dead_database_instead_of_crashing(monkeypatch):
             return False
 
     monkeypatch.setattr(cli_module, "SessionLocal", BrokenSession)
-    result = runner.invoke(app, ["doctor"])
+    result = _invoke("doctor")
     assert result.exit_code == 0, result.output
     assert _json(result.output)["database_check"]["connectivity"] == "failed: OSError"
 
 
 def test_doctor_checks_postgres_extensions_only_when_the_url_is_postgres(monkeypatch):
-    from app.core.config import settings
+    """The extension catalogue is a PostgreSQL question, asked on a postgres URL and never on SQLite.
+
+    Proved on a recorded session rather than on whichever database this run happens to use: on the
+    SQLite fallback the query would simply fail and the report would say so, which says nothing about
+    whether `doctor` asked it - the branch is the subject here, not the server.
+    """
+    import app.cli as cli_module
+
+    statements: list[str] = []
+
+    class _Rows:
+        def __init__(self, rows):  # noqa: ANN001 - a stand-in for a SQLAlchemy result
+            self._rows = rows
+
+        def scalars(self):  # noqa: ANN201
+            return self
+
+        def all(self):  # noqa: ANN201
+            return list(self._rows)
+
+        def scalar_one_or_none(self):  # noqa: ANN201
+            return self._rows[0] if self._rows else None
+
+    class RecordingSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def execute(self, statement, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+            sql = str(statement)
+            statements.append(sql)
+            if "pg_extension" in sql:
+                return _Rows(["citext", "pgcrypto", "pg_trgm", "vector"])
+            if "alembic_version" in sql:
+                return _Rows(["0033_auth_reads_integration_cfg"])
+            return _Rows([])
+
+    monkeypatch.setattr(cli_module, "SessionLocal", RecordingSession)
 
     monkeypatch.setattr(settings, "database_url",
                         "postgresql+asyncpg://procureai:change-me@db:5432/procureai")
-    result = runner.invoke(app, ["doctor"])
-    assert result.exit_code == 0, result.output
-    body = _json(result.output)
-    assert body["database"] == "postgresql+asyncpg"
-    # The test database is SQLite, so the extension catalogue is unreachable — and that is reported.
-    assert body["database_check"]["connectivity"].startswith("failed:")
+    postgres = _json(_invoke("doctor").output)
+    assert postgres["database"] == "postgresql+asyncpg"
+    assert postgres["database_check"]["connectivity"] == "ok"
+    assert postgres["database_check"]["extensions"] == ["citext", "pgcrypto", "pg_trgm", "vector"]
+    assert any("pg_extension" in sql for sql in statements)
+
+    statements.clear()
+    monkeypatch.setattr(settings, "database_url", "sqlite+aiosqlite:///./dev.db")
+    sqlite = _json(_invoke("doctor").output)
+    assert sqlite["database"] == "sqlite+aiosqlite"
+    assert sqlite["database_check"]["connectivity"] == "ok"
+    assert "extensions" not in sqlite["database_check"]
+    assert not any("pg_extension" in sql for sql in statements), "SQLite has no extension catalogue"
 
 
 # ------------------------------------------------------------------ demo credentials are not a backdoor
 def test_demo_data_is_refused_in_staging_and_production(monkeypatch):
     """`bootstrap --demo` and `seed-demo` exist for a laptop, not for a deployment."""
-    from app.core.config import settings
-
     for env in ("staging", "production"):
         monkeypatch.setattr(settings, "app_env", env)
         monkeypatch.setattr(settings, "allow_fake_providers", True)  # isolate the demo rule
-        result = runner.invoke(app, ["seed-demo"])
+        result = _invoke("seed-demo")
         assert result.exit_code == 1, result.output
         assert "demo" in result.output.lower()
-        bootstrap = runner.invoke(app, ["bootstrap", "--demo"])
+        bootstrap = _invoke("bootstrap", "--demo")
         assert bootstrap.exit_code == 1, bootstrap.output
         # The platform bootstrap itself is still allowed.
         assert settings.demo_refusal(), env
 
 
 def test_a_strict_deployment_refuses_to_start_on_the_public_demo_password(monkeypatch):
-    from app.core.config import settings
-
     monkeypatch.setattr(settings, "app_env", "production")
     monkeypatch.setattr(settings, "allow_fake_providers", True)
     monkeypatch.setattr(settings, "bootstrap_demo_password", "Demo!Pilot2026")
@@ -170,8 +249,6 @@ def test_a_strict_deployment_refuses_to_start_on_the_public_demo_password(monkey
 
 
 def test_dev_keeps_the_demo_flow_untouched(monkeypatch):
-    from app.core.config import settings
-
     monkeypatch.setattr(settings, "app_env", "dev")
     monkeypatch.setattr(settings, "bootstrap_demo_password", "Demo!Pilot2026")
     assert settings.demo_refusal() == ""

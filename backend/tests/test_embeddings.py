@@ -10,19 +10,25 @@ import socket
 import pytest
 from fastapi import FastAPI, Request
 from sqlalchemy import select
+from tenant_db import bound_session, tenant_id_for
 
 from app.core.config import settings
 from app.db.models.entities import Supplier, Tenant
-from app.db.session import SessionLocal
 from app.services.suppliers import create_supplier, search_suppliers
+
+#: The width PostgreSQL stores in `supplier.embedding_vec` (migration 0011). A provider that returns
+#: any other length is accepted by the JSON column and silently dropped from the vector column, so
+#: the fake provider has to speak the same width as the real one.
+DIMENSIONS = 1536
 
 
 def _vector_for(text: str) -> list[float]:
     # The query token is not a substring of any supplier name, so the lexical filter misses
-    # and only the stored vector can find the row. Two axes are enough to prove cosine.
+    # and only the stored vector can find the row. Two axes are enough to prove cosine; the rest of
+    # the vector is padding, because a 4-wide vector never reaches embedding_vec at all.
     if "rebar" in text.lower() or text.strip() == "semantic-query-token":
-        return [1.0, 0.0, 0.0, 0.0]
-    return [0.0, 1.0, 0.0, 0.0]
+        return [1.0] + [0.0] * (DIMENSIONS - 1)
+    return [0.0, 1.0] + [0.0] * (DIMENSIONS - 2)
 
 
 class Embeddings:
@@ -80,10 +86,11 @@ def _enable(monkeypatch, vendor: Embeddings) -> None:
 @pytest.mark.asyncio
 async def test_a_query_with_no_lexical_hit_still_returns_the_embedded_supplier(monkeypatch):
     vendor = Embeddings()
+    tenant_id = await tenant_id_for("nile")
     async with embed_server(vendor):
         _enable(monkeypatch, vendor)
-        async with SessionLocal() as session:
-            tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
+        async with bound_session(tenant_id) as session:
+            tenant = await session.get(Tenant, tenant_id)
             steel = await create_supplier(
                 session, tenant, name="Nile Steel Works", categories=["rebar"], status="approved",
             )
@@ -106,8 +113,9 @@ async def test_a_query_with_no_lexical_hit_still_returns_the_embedded_supplier(m
 async def test_embeddings_off_does_not_call_out_and_keeps_the_lexical_order(monkeypatch):
     monkeypatch.setattr(settings, "embedding_provider", "off")
     monkeypatch.setattr(settings, "embedding_base_url", "http://127.0.0.1:1/v1")
-    async with SessionLocal() as session:
-        tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
+    tenant_id = await tenant_id_for("nile")
+    async with bound_session(tenant_id) as session:
+        tenant = await session.get(Tenant, tenant_id)
         await create_supplier(session, tenant, name="Lexical Only Steel", categories=["steel"])
         rows, _total = await search_suppliers(session, tenant.id, "Lexical Only")
         assert rows and rows[0].name == "Lexical Only Steel"

@@ -23,8 +23,19 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 
 def _run_alembic(url: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run one alembic command against `url`, in an environment this test states in full.
+
+    The environment is built here instead of inherited. By the time this module runs, `os.environ`
+    carries whatever the suite has accumulated - the prepared database's URL and flags, and anything a
+    fixture left behind - and this test's subject is the migration chain, not the shape the suite
+    happens to run in. Inheriting it is the only way the same file could pass on its own and fail
+    inside the suite, which is exactly the report this rewrite answers: the run below is identical
+    whichever shape the rest of the suite is using.
+    """
     env = {
-        **os.environ,
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", ""),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
         "DATABASE_URL": url,
         "APP_ENV": "test",
         "ALLOW_SQLITE_FALLBACK": "true",

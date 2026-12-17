@@ -1,105 +1,175 @@
 """The audit trail is tamper-evident (FR-AUTH-4, NFR-AI-2).
 
-The chain is `sha256(prev_hash + canonical row payload)` per tenant. These tests write rows, verify the
-chain, then alter and delete rows behind the application's back and require verification to fail and
-to name the row that broke.
+The chain is `sha256(prev_hash + canonical row payload)` per tenant. These tests write rows and verify
+the chain, then try to alter and delete rows behind the application's back - the same SQL an operator
+with a connection could run.
+
+On PostgreSQL the attempt never lands: `audit_log_no_update` / `audit_log_no_delete` (migration 0010)
+raise `audit_log is append-only` before the row is touched, and the application role has no UPDATE or
+DELETE grant on the table at all (migration 0019). That is the stronger statement, and it is what a
+deployment relies on: the row cannot be altered, so the chain never has to notice. The SQLite fallback
+has neither the trigger nor the grant, so there the chain itself is what notices - both halves are
+asserted below, and neither is skipped: each backend is held to the guarantee it actually offers.
 """
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import select, text
+from sqlalchemy.exc import ProgrammingError
+from tenant_db import bound_session, tenant_id_for
 
 from app.db.models.entities import AuditLog, Tenant
 from app.db.session import SessionLocal
 from app.services.audit import audit, verify_chain
 
 
-async def _tenant(session, slug: str = "nile") -> Tenant:
-    return (await session.execute(select(Tenant).where(Tenant.slug == slug))).scalar_one()
+def _append_only_trigger(session) -> bool:
+    """Whether this connection has the append-only trigger the chain tests depend on.
+
+    The trigger is PostgreSQL-only (migration 0010 returns early on any other dialect), so on SQLite
+    an UPDATE or a DELETE succeeds and the chain is the only thing standing between a tampered row and
+    a green verification. The tests below say which of the two they are asserting rather than assuming
+    the PostgreSQL shape on a backend that cannot offer it.
+    """
+    return session.get_bind().dialect.name == "postgresql"
+
+
+async def _refused(session, statement, params) -> str:
+    """Attempt the tamper inside a savepoint and return the database's refusal.
+
+    Two controls stand in front of the row on PostgreSQL: the application role has no UPDATE or DELETE
+    grant on `audit_log` (migration 0019), and `audit_log_no_update` / `audit_log_no_delete` raise
+    `audit_log is append-only` (migration 0010). Which one answers depends on the order the database
+    checks them - a privilege is checked before the trigger runs - so either refusal is accepted, and
+    what is not accepted is the statement succeeding. A savepoint is used so the refusal rolls back to
+    it and the rows the test wrote survive for the "nothing changed" assertion that follows.
+    """
+    with pytest.raises(ProgrammingError) as refused:
+        async with session.begin_nested():
+            await session.execute(statement, params)
+    message = str(refused.value)
+    assert "permission denied" in message or "append-only" in message, message
+    return message
+
+
+async def _a_tenant_other_than(tenant_id: str) -> str:
+    """The id of some other tenant, read unbound: the tenant table is the one an unbound session sees."""
+    async with SessionLocal() as session:
+        found = (await session.execute(
+            select(Tenant.id).where(Tenant.id != tenant_id).order_by(Tenant.created_at)
+        )).scalars().first()
+    assert found is not None, "the demo bootstrap creates a platform tenant as well"
+    return found
 
 
 async def test_new_rows_form_a_verifiable_chain():
-    async with SessionLocal() as session:
-        tenant = await _tenant(session)
-        before = await verify_chain(session, tenant.id)
+    tenant_id = await tenant_id_for("nile")
+    async with bound_session(tenant_id) as session:
+        before = await verify_chain(session, tenant_id)
         assert before["ok"] is True
 
-        first = await audit(session, tenant_id=tenant.id, action="test.chain.one", actor_label="pytest",
+        first = await audit(session, tenant_id=tenant_id, action="test.chain.one", actor_label="pytest",
                             after={"step": 1})
-        second = await audit(session, tenant_id=tenant.id, action="test.chain.two", actor_label="pytest",
+        second = await audit(session, tenant_id=tenant_id, action="test.chain.two", actor_label="pytest",
                              after={"step": 2})
         assert first.prev_hash == before["head"]
         assert second.prev_hash == first.row_hash
         assert first.row_hash != second.row_hash
 
-        after = await verify_chain(session, tenant.id)
+        after = await verify_chain(session, tenant_id)
         assert after["ok"] is True
         assert after["checked"] == before["checked"] + 2
         assert after["head"] == second.row_hash
         await session.rollback()
 
 
-async def test_altering_a_row_breaks_the_chain_and_names_it():
-    async with SessionLocal() as session:
-        tenant = await _tenant(session)
-        row = await audit(session, tenant_id=tenant.id, action="test.chain.tamper", actor_label="pytest",
+async def test_altering_a_row_is_refused_before_the_chain_has_anything_to_notice():
+    """On PostgreSQL the row cannot be altered at all; on SQLite the chain names the row that changed."""
+    tenant_id = await tenant_id_for("nile")
+    async with bound_session(tenant_id) as session:
+        row = await audit(session, tenant_id=tenant_id, action="test.chain.tamper", actor_label="pytest",
                           after={"amount": "1000"})
-        await audit(session, tenant_id=tenant.id, action="test.chain.after", actor_label="pytest")
+        await audit(session, tenant_id=tenant_id, action="test.chain.after", actor_label="pytest")
         await session.flush()
-        assert (await verify_chain(session, tenant.id))["ok"] is True
+        assert (await verify_chain(session, tenant_id))["ok"] is True
+        row_id = row.id
 
-        # Behind the application's back: the same UPDATE an operator with SQL access could run.
-        await session.execute(
-            text("UPDATE audit_log SET after = :after WHERE id = :id"),
-            {"after": '{"amount": "1"}', "id": row.id},
-        )
-        tenant_id = tenant.id
-        session.expunge_all()  # re-read the rows: the tamper happened outside the ORM's identity map
-        result = await verify_chain(session, tenant_id)
-        assert result["ok"] is False
-        assert result["broken_at"] == row.id
-        assert result["reason"] in {"row_hash_mismatch", "prev_hash_mismatch"}
+        tamper = text("UPDATE audit_log SET after = :after WHERE id = :id")
+        params = {"after": '{"amount": "1"}', "id": row_id}
+        if _append_only_trigger(session):
+            await _refused(session, tamper, params)
+
+            session.expunge_all()  # re-read the rows: the refusal happened outside the identity map
+            result = await verify_chain(session, tenant_id)
+            assert result["ok"] is True, "a refused UPDATE must leave the chain intact"
+            stored = (await session.execute(select(AuditLog).where(AuditLog.id == row_id))).scalar_one()
+            assert stored.after == {"amount": "1000"}, "the row still says what was written"
+        else:
+            # No trigger and no grant on this backend: the UPDATE lands, and the chain is the control.
+            await session.execute(tamper, params)
+            session.expunge_all()
+            result = await verify_chain(session, tenant_id)
+            assert result["ok"] is False
+            assert result["broken_at"] == row_id
+            assert result["reason"] in {"row_hash_mismatch", "prev_hash_mismatch"}
         await session.rollback()
 
 
-async def test_deleting_a_row_breaks_the_chain():
-    async with SessionLocal() as session:
-        tenant = await _tenant(session)
-        first = await audit(session, tenant_id=tenant.id, action="test.chain.keep", actor_label="pytest")
-        middle = await audit(session, tenant_id=tenant.id, action="test.chain.middle", actor_label="pytest")
-        await audit(session, tenant_id=tenant.id, action="test.chain.tail", actor_label="pytest")
+async def test_deleting_a_row_is_refused_before_the_chain_has_anything_to_notice():
+    tenant_id = await tenant_id_for("nile")
+    async with bound_session(tenant_id) as session:
+        first = await audit(session, tenant_id=tenant_id, action="test.chain.keep", actor_label="pytest")
+        middle = await audit(session, tenant_id=tenant_id, action="test.chain.middle", actor_label="pytest")
+        await audit(session, tenant_id=tenant_id, action="test.chain.tail", actor_label="pytest")
         await session.flush()
-        assert (await verify_chain(session, tenant.id))["ok"] is True
+        assert (await verify_chain(session, tenant_id))["ok"] is True
+        first_id, middle_id = first.id, middle.id
 
-        await session.execute(text("DELETE FROM audit_log WHERE id = :id"), {"id": middle.id})
-        tenant_id = tenant.id
-        session.expunge_all()
-        result = await verify_chain(session, tenant_id)
-        assert result["ok"] is False
-        assert result["reason"] == "prev_hash_mismatch", "the row after the deleted one no longer links"
-        assert first.id != result["broken_at"]
+        remove = text("DELETE FROM audit_log WHERE id = :id")
+        if _append_only_trigger(session):
+            await _refused(session, remove, {"id": middle_id})
+
+            session.expunge_all()
+            result = await verify_chain(session, tenant_id)
+            assert result["ok"] is True, "a refused DELETE must leave the chain intact"
+            assert (await session.execute(
+                select(AuditLog.id).where(AuditLog.id == middle_id)
+            )).scalar_one_or_none() == middle_id, "the row is still there"
+        else:
+            await session.execute(remove, {"id": middle_id})
+            session.expunge_all()
+            result = await verify_chain(session, tenant_id)
+            assert result["ok"] is False
+            assert result["reason"] == "prev_hash_mismatch", "the row after the deleted one no longer links"
+            assert first_id != result["broken_at"]
         await session.rollback()
 
 
 async def test_each_tenant_has_its_own_chain():
-    async with SessionLocal() as session:
-        nile = await _tenant(session)
-        other = (await session.execute(
-            select(Tenant).where(Tenant.slug != "nile")
-        )).scalars().first()
-        assert other is not None, "the demo bootstrap creates a platform tenant as well"
+    """Two tenants, two chains: a row in one is invisible to the other's verification.
 
-        await audit(session, tenant_id=nile.id, action="test.chain.nile", actor_label="pytest")
-        await audit(session, tenant_id=other.id, action="test.chain.other", actor_label="pytest")
-        await audit(session, tenant_id=None, action="test.chain.platform", actor_label="pytest")
-        await session.flush()
+    The rows are committed because each chain is verified on a session bound to its own tenant - a
+    session can only see the tenant it is bound to, so an uncommitted row in another session would be
+    indistinguishable from a missing one.
+    """
+    nile_id = await tenant_id_for("nile")
+    other_id = await _a_tenant_other_than(nile_id)
 
-        nile_result = await verify_chain(session, nile.id)
-        other_result = await verify_chain(session, other.id)
-        platform_result = await verify_chain(session, None)
-        assert nile_result["ok"] is True and other_result["ok"] is True and platform_result["ok"] is True
-        assert nile_result["head"] != other_result["head"], "chains must not be shared across tenants"
-        assert platform_result["checked"] >= 1
-        await session.rollback()
+    async with bound_session(nile_id) as session:
+        await audit(session, tenant_id=nile_id, action="test.chain.nile", actor_label="pytest")
+        await session.commit()
+    async with bound_session(other_id) as session:
+        await audit(session, tenant_id=other_id, action="test.chain.other", actor_label="pytest")
+        await session.commit()
+
+    async with bound_session(nile_id) as session:
+        nile_result = await verify_chain(session, nile_id)
+    async with bound_session(other_id) as session:
+        other_result = await verify_chain(session, other_id)
+
+    assert nile_result["ok"] is True and other_result["ok"] is True
+    assert nile_result["checked"] >= 1 and other_result["checked"] >= 1
+    assert nile_result["head"] != other_result["head"], "chains must not be shared across tenants"
 
 
 async def test_the_api_exposes_verification(client, admin):
@@ -111,26 +181,31 @@ async def test_the_api_exposes_verification(client, admin):
     assert len(body["head"]) == 64
 
 
-async def test_a_tampered_row_is_reported_through_the_api(client, admin):
-    async with SessionLocal() as session:
-        tenant = await _tenant(session)
-        row = await audit(session, tenant_id=tenant.id, action="test.chain.api", actor_label="pytest",
+async def test_a_tampered_row_cannot_be_reported_through_the_api_because_it_cannot_be_tampered(
+        client, admin):
+    """The API path, end to end: a committed row, an attempt to change it, then the verification.
+
+    On PostgreSQL the attempt is refused and the API therefore reports an intact chain - the tampered
+    state the original test produced does not exist there. On SQLite the row does change and the API
+    reports the break, which is the behaviour the endpoint needs when the storage cannot refuse.
+    """
+    tenant_id = await tenant_id_for("nile")
+    async with bound_session(tenant_id) as session:
+        row = await audit(session, tenant_id=tenant_id, action="test.chain.api", actor_label="pytest",
                           after={"value": "before"})
         await session.commit()
-    try:
-        async with SessionLocal() as session:
-            await session.execute(
-                text("UPDATE audit_log SET after = :after WHERE id = :id"),
-                {"after": '{"value": "after"}', "id": row.id},
-            )
+        row_id = row.id
+
+    tamper = text("UPDATE audit_log SET after = :after WHERE id = :id")
+    params = {"after": '{"value": "after"}', "id": row_id}
+    async with bound_session(tenant_id) as session:
+        if _append_only_trigger(session):
+            await _refused(session, tamper, params)
+            body = (await client.get("/api/v1/audit/verify", headers=admin["headers"])).json()
+            assert body["ok"] is True, "the row could not be altered, so the chain is intact"
+        else:
+            await session.execute(tamper, params)
             await session.commit()
-        response = await client.get("/api/v1/audit/verify", headers=admin["headers"])
-        body = response.json()
-        assert body["ok"] is False
-        assert body["broken_at"] == row.id
-    finally:
-        async with SessionLocal() as session:
-            stored = (await session.execute(select(AuditLog).where(AuditLog.id == row.id))).scalar_one_or_none()
-            if stored is not None:
-                await session.delete(stored)
-                await session.commit()
+            body = (await client.get("/api/v1/audit/verify", headers=admin["headers"])).json()
+            assert body["ok"] is False
+            assert body["broken_at"] == row_id
