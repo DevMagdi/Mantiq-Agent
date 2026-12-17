@@ -32,8 +32,12 @@ async def test_next_code_never_repeats_an_existing_code():
         year = datetime.now(UTC).year
         count = (await session.execute(select(func.count()).select_from(RFQ).where(RFQ.tenant_id == tenant.id))).scalar_one()
         taken = f"RFQ-{year}-{count + 1:05d}"
-        clone = RFQ(**{c.name: getattr(existing, c.name) for c in RFQ.__table__.columns
-                       if c.name not in {"id", "code", "created_at", "updated_at"}}, code=taken)
+        # Cancelled on purpose: one requisition may hold only one *open* RFQ (uq_rfq_one_open_per_pr),
+        # and this row exists to occupy a code, not to be live. The code index covers every status, so
+        # the collision it creates is the same one the trial produced.
+        fields = {c.name: getattr(existing, c.name) for c in RFQ.__table__.columns
+                  if c.name not in {"id", "code", "status", "created_at", "updated_at"}}
+        clone = RFQ(**fields, code=taken, status="cancelled")
         session.add(clone)
         await session.flush()
         second = await next_code(session, RFQ, tenant.id, "RFQ")
