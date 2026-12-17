@@ -47,11 +47,11 @@ async def test_the_same_requisition_submitted_twice_lands_once(client, requester
     assert after["status"] == "ready"
 
     from sqlalchemy import func, select
+    from tenant_db import bound_session
 
     from app.db.models.entities import BudgetLedgerEntry
-    from app.db.session import SessionLocal
-
-    async with SessionLocal() as session:
+    
+    async with bound_session(slug="nile") as session:
         commitments = (await session.execute(
             select(func.count()).select_from(BudgetLedgerEntry)
             .where(BudgetLedgerEntry.ref_type == "requisition", BudgetLedgerEntry.ref_id == pr_id)
@@ -87,11 +87,11 @@ async def test_the_same_approval_decided_twice_at_once_lands_once(client, manage
     await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
                       json={"supplier_id": suppliers[0]["id"], "unit_price": "20500", "lead_time_days": 14})
     from sqlalchemy import select as _select
+    from tenant_db import bound_session
 
     from app.db.models.entities import Offer
-    from app.db.session import SessionLocal as _Session
-
-    async with _Session() as session:
+    
+    async with bound_session(slug="nile") as session:
         offer_id = (await session.execute(
             _select(Offer.id).where(Offer.rfq_id == rfq_id).limit(1)
         )).scalar_one()

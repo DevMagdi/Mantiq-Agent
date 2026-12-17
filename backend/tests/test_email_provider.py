@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 from smtp_sink import SmtpSink
+from tenant_db import bound_session
 
 from app.services import email_provider
 from app.services.email_provider import EmailCredential, EmailError, NotConfigured, SenderConfig
@@ -92,11 +93,10 @@ async def test_a_tenant_sender_is_stored_encrypted_and_loaded_back():
     from sqlalchemy import select
 
     from app.db.models.entities import Tenant, TenantEmailConfig
-    from app.db.session import SessionLocal
     from app.services import email_config
     from app.services.email_provider import NotConfigured
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         with pytest.raises(NotConfigured):
             await email_config.sender_for(session, tenant)

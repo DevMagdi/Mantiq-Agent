@@ -221,8 +221,12 @@ async def test_record_stage_is_idempotent_and_writes_the_backlog_once():
         await p2p.record_stage(session, tenant.id, po, "pending_receipt", actor_id="u1", source="po.dispatch")
         first = list((await session.execute(
             select(P2PStageEvent).where(P2PStageEvent.po_id == po.id))).scalars().all())
-        assert [row.stage for row in first] == ["requested", "in_procurement", "rfq_sent", "offers_received",
-                                               "under_approval", "po_issued", "pending_receipt"]
+        # The rows come back in whatever order the database chooses, so the expectation is applied
+        # to the stage order rather than to the row order: the same seven stages, each exactly once.
+        order = {code: index for index, (code, _label, _label_ar) in enumerate(p2p.stages())}
+        assert sorted((row.stage for row in first), key=order.__getitem__) == [
+            "requested", "in_procurement", "rfq_sent", "offers_received",
+            "under_approval", "po_issued", "pending_receipt"]
         stamps = {row.stage: row.reached_at for row in first}
         assert all(row.source == "po.dispatch" for row in first)
 
@@ -246,7 +250,11 @@ async def test_touch_returns_and_persists_the_current_stage():
         assert stage == "po_issued"
         stored = list((await session.execute(
             select(P2PStageEvent).where(P2PStageEvent.po_id == po.id))).scalars().all())
-        assert stored and stored[-1].stage == "po_issued"
+        # Furthest stage reached, not the last row returned: record_stage writes every stage up to
+        # the target, and the query has no order of its own.
+        order = {code: index for index, (code, _label, _label_ar) in enumerate(p2p.stages())}
+        assert stored, "touch must persist the stages it derived"
+        assert max((row.stage for row in stored), key=order.__getitem__) == "po_issued"
         await session.rollback()
 
 

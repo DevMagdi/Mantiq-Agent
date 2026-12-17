@@ -420,7 +420,12 @@ async def test_balances_are_listed_per_supplier_with_the_largest_outstanding_fir
         assert {"supplier_id", "supplier_name", "outstanding", "overdue", "open_invoices"} <= set(rows[0])
         mine = [row for row in rows if row["supplier_id"] == invoice.supplier_id]
         assert mine, "the supplier this test invoiced is missing from the list"
-        assert Decimal(mine[0]["outstanding"]) == invoice.total
+        # The row has to agree with the ledger for that supplier, and cover at least this invoice:
+        # the supplier is shared with the rest of the suite, so its outstanding is not this one
+        # invoice's total alone.
+        detail = await invoicing.supplier_balance(session, tenant.id, invoice.supplier_id)
+        assert Decimal(mine[0]["outstanding"]) == Decimal(detail["outstanding"])
+        assert Decimal(mine[0]["outstanding"]) >= invoice.total
         await session.rollback()
 
 

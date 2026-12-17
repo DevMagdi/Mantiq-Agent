@@ -14,9 +14,9 @@ import uuid
 
 import pytest
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import User
-from app.db.session import SessionLocal
 
 pytestmark = pytest.mark.asyncio
 
@@ -26,7 +26,7 @@ async def _supplier_payload(name: str) -> dict:
 
 
 async def _tenant_id_of(user_id: str) -> str:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return (await session.execute(select(User.tenant_id).where(User.id == user_id))).scalar_one()
 
 
@@ -40,7 +40,7 @@ async def _stored_supplier_names(tenant_id: str) -> list[str]:
     """
     from app.db.models.entities import Supplier
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         session.info["tenant_id"] = tenant_id
         rows = (await session.execute(
             select(Supplier.name).where(Supplier.tenant_id == tenant_id))).scalars().all()
@@ -58,7 +58,7 @@ async def test_a_permission_taken_away_mid_flow_is_refused_on_the_next_action(cl
                               json=await _supplier_payload("Midflow Allowed Co"))
     assert first.status_code in {200, 201}, first.text
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         user = (await session.execute(select(User).where(User.id == buyer["user"]["id"]))).scalar_one()
         user.roles = ["auditor"]
         user.primary_role = "auditor"
@@ -71,7 +71,7 @@ async def test_a_permission_taken_away_mid_flow_is_refused_on_the_next_action(cl
         assert "Midflow Refused Co" not in await _stored_supplier_names(await _tenant_id_of(buyer["user"]["id"]))
     finally:
         # The fixtures are session-scoped: leave the buyer able to buy for the tests that follow.
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             user = (await session.execute(select(User).where(User.id == buyer["user"]["id"]))).scalar_one()
             user.roles = ["buyer"]
             user.primary_role = "buyer"
@@ -88,14 +88,14 @@ async def test_a_session_that_stops_being_valid_mid_flow_is_refused(client, requ
     before = await client.get("/api/v1/requests", headers=requester["headers"])
     assert before.status_code == 200, before.text
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         user = (await session.execute(select(User).where(User.id == requester["user"]["id"]))).scalar_one()
         user.is_active = False
         await session.commit()
 
     from app.db.models.entities import PurchaseRequisition
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         session.info["tenant_id"] = await _tenant_id_of(requester["user"]["id"])
         before_rows = len((await session.execute(select(PurchaseRequisition.id))).scalars().all())
 
@@ -105,12 +105,12 @@ async def test_a_session_that_stops_being_valid_mid_flow_is_refused(client, requ
                                                 "needed within two weeks."})
         assert after.status_code == 401, after.text
 
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             session.info["tenant_id"] = await _tenant_id_of(requester["user"]["id"])
             after_rows = len((await session.execute(select(PurchaseRequisition.id))).scalars().all())
         assert after_rows == before_rows, "a deactivated account's request created a requisition anyway"
     finally:
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             user = (await session.execute(select(User).where(User.id == requester["user"]["id"]))).scalar_one()
             user.is_active = True
             await session.commit()
@@ -151,7 +151,10 @@ async def test_the_same_create_fired_twice_at_once_does_not_corrupt_anything(cli
     500, lose one of the writes, or leave a half-built row behind. Both bookings are legitimate; a
     crash or a phantom row is not.
     """
-    payload = await _supplier_payload("Double Fire Co")
+    # A name of its own per run: the suppliers this test creates are committed by the API, so a fixed
+    # name would count the rows left by every earlier run and report a phantom duplicate.
+    name = f"Double Fire Co {uuid.uuid4().hex[:8]}"
+    payload = await _supplier_payload(name)
 
     async def create() -> int:
         response = await client.post("/api/v1/suppliers", headers=buyer["headers"], json=payload)
@@ -162,7 +165,7 @@ async def test_the_same_create_fired_twice_at_once_does_not_corrupt_anything(cli
     assert 201 in statuses, f"neither create was accepted, so this proves nothing: {statuses}"
 
     names = await _stored_supplier_names(await _tenant_id_of(buyer["user"]["id"]))
-    rows = names.count("Double Fire Co")
+    rows = names.count(name)
     assert rows == statuses.count(201), (
         f"{rows} stored rows for {statuses.count(201)} accepted creates: {statuses} - a write was "
         "lost or duplicated beyond what the responses said"

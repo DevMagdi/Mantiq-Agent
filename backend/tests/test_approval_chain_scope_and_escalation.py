@@ -13,9 +13,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, Approval, Notification, Tenant, User
-from app.db.session import SessionLocal
 from app.services import approval as approval_service
 from tests.conftest import unique
 
@@ -31,7 +31,7 @@ async def _rfq(session, tenant) -> RFQ:
 
 async def test_pending_steps_counts_only_its_own_chain():
     """Two chains on one RFQ: only the step's own chain counts as remaining."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq(session, tenant)
 
@@ -58,7 +58,7 @@ async def test_pending_steps_counts_only_its_own_chain():
 
 
 async def test_a_standalone_step_is_matched_with_standalone_steps_only():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq(session, tenant)
         standalone = Approval(tenant_id=tenant.id, rfq_id=rfq.id, chain_id=None, step_no=1,
@@ -75,7 +75,7 @@ async def test_a_standalone_step_is_matched_with_standalone_steps_only():
 
 async def test_an_escalation_is_addressed_to_the_role_that_owes_the_decision():
     """The notice goes to the step's own role, not to a fixed one."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq(session, tenant)
         overdue = Approval(tenant_id=tenant.id, rfq_id=rfq.id, chain_id=None, step_no=1,

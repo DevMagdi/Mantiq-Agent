@@ -15,17 +15,17 @@ import asyncio
 
 import pytest
 from sqlalchemy import select, update
+from tenant_db import bound_session
 from test_outbox_dispatch import _event, _tenant, sink  # noqa: F401  (fixture)
 
 from app.db.models.entities import OutboxEvent
-from app.db.session import SessionLocal
 from app.services import outbox_dispatch
 
 
 async def test_a_delivered_event_is_committed_before_the_next_one_is_attempted(sink):  # noqa: F811
     """The first send must be durable even though the second raises in the same pass."""
     server, host, port = sink
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, user = await _tenant(session, host, port)
         first = _event(tenant, user)
         second = _event(tenant, user)
@@ -53,7 +53,7 @@ async def test_a_delivered_event_is_committed_before_the_next_one_is_attempted(s
 
     # A fresh session sees only what was committed before the pass died: the delivered send must be
     # durable, and the event that was being attempted must still be pending.
-    async with SessionLocal() as fresh:
+    async with bound_session(slug="nile") as fresh:
         rows = {row.id: row.status for row in (await fresh.execute(
             select(OutboxEvent).where(OutboxEvent.id.in_([first_id, second_id]))
         )).scalars().all()}
@@ -66,7 +66,7 @@ async def test_a_pass_that_sends_nothing_still_commits_its_expirations(sink):  #
     """The trailing commit is what persists a pass with no events in it (expired rows)."""
     from datetime import UTC, datetime, timedelta
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, user = await _tenant(session, None)
         stale = _event(tenant, user)
         stale.created_at = datetime.now(UTC) - timedelta(days=30)
@@ -76,6 +76,6 @@ async def test_a_pass_that_sends_nothing_still_commits_its_expirations(sink):  #
         counts = await outbox_dispatch.dispatch(session)
         assert counts["expired"] == 1, counts
 
-    async with SessionLocal() as fresh:
+    async with bound_session(slug="nile") as fresh:
         row = (await fresh.execute(select(OutboxEvent).where(OutboxEvent.id == stale_id))).scalar_one()
         assert row.status == "expired"
