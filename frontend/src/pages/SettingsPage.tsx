@@ -3,7 +3,7 @@ import { Copy, KeyRound, Save } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PageHeading } from "@/components/Shell";
-import { Badge, Card, CardHeader, EmptyState, ErrorState, LoadingBlock, Progress, Spinner, StatusChip, TabList, TabPanel, Tabs, useToast } from "@/components/ui";
+import { Badge, Card, CardHeader, ConfirmDialog, EmptyState, ErrorState, LoadingBlock, Progress, Spinner, StatusChip, TabList, TabPanel, Tabs, useToast } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { NoAccess } from "@/components/Guard";
 import { IntegrationsPanel } from "@/components/IntegrationsPanel";
@@ -82,6 +82,7 @@ function ApiKeys({ lang }: { lang: AppLang }) {
   const [scopes, setScopes] = useState("read");
   const [created, setCreated] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null);
 
   const { can } = useAuth();
   const keys = useQuery({
@@ -111,7 +112,7 @@ function ApiKeys({ lang }: { lang: AppLang }) {
     try {
       await api.delete(`/api/v1/api-keys/${id}`);
       await queryClient.invalidateQueries({ queryKey: ["api-keys"] });
-      toast.push(t("common.confirm"), "ok");
+      toast.push(t("settings.keyRevoked"), "ok");
     } catch (error) {
       toast.push(errorMessage(error), "danger");
     }
@@ -128,12 +129,12 @@ function ApiKeys({ lang }: { lang: AppLang }) {
             {t("settings.keyOnce")}
           </p>
           <div>
-            <label className="label" htmlFor="key-name">{t("common.details")}</label>
-            <input id="key-name" className="input" value={name} onChange={(event) => setName(event.target.value)} placeholder="ERP integration" />
+            <label className="label" htmlFor="key-name">{t("settings.keyName")}</label>
+            <input id="key-name" className="input" value={name} onChange={(event) => setName(event.target.value)} placeholder={t("settings.keyNameHint")} />
           </div>
           <div>
-            <label className="label" htmlFor="key-scopes">Scopes</label>
-            <input id="key-scopes" className="input" dir="ltr" value={scopes} onChange={(event) => setScopes(event.target.value)} placeholder="read, write" />
+            <label className="label" htmlFor="key-scopes">{t("settings.scopes")}</label>
+            <input id="key-scopes" className="input" dir="ltr" value={scopes} onChange={(event) => setScopes(event.target.value)} placeholder={t("settings.scopesHint")} />
           </div>
           <button type="button" className="btn-primary" disabled={!name.trim() || busy} onClick={() => void create()}>
             {busy ? <Spinner /> : <KeyRound className="size-4" aria-hidden />}
@@ -147,8 +148,15 @@ function ApiKeys({ lang }: { lang: AppLang }) {
                 <button
                   type="button"
                   className="btn-ghost"
-                  onClick={() => void navigator.clipboard.writeText(created).then(() => toast.push("Copied", "ok"))}
-                  aria-label="Copy API key"
+                  onClick={() =>
+                    void navigator.clipboard
+                      .writeText(created)
+                      .then(() => toast.push(t("common.copied"), "ok"))
+                      // A refused clipboard (insecure context, permission denied) used to fail
+                      // without a word, leaving the admin to paste something else entirely.
+                      .catch(() => toast.push(t("common.copyFailed"), "danger"))
+                  }
+                  aria-label={`${t("common.copy")} ${t("settings.apiKeys")}`}
                 >
                   <Copy className="size-4" />
                 </button>
@@ -159,15 +167,17 @@ function ApiKeys({ lang }: { lang: AppLang }) {
       </Card>
 
       <Card>
-        <CardHeader title={t("settings.apiKeys")} subtitle={`${keys.data?.items.length ?? 0}`} />
-        {keys.error ? (
+        <CardHeader title={t("settings.apiKeys")} subtitle={keys.data ? `${keys.data.items.length}` : undefined} />
+        {keys.isLoading ? (
+          <LoadingBlock rows={3} />
+        ) : keys.error ? (
           <ErrorState message={errorMessage(keys.error)} onRetry={() => void keys.refetch()} />
         ) : (
           <table className="table-dense">
             <thead>
               <tr>
-                <th>{t("common.details")}</th>
-                <th>Prefix</th>
+                <th>{t("settings.keyName")}</th>
+                <th>{t("settings.prefix")}</th>
                 <th>{t("common.status")}</th>
                 <th>{t("common.date")}</th>
                 <th>{t("common.actions")}</th>
@@ -182,8 +192,12 @@ function ApiKeys({ lang }: { lang: AppLang }) {
                   <td className="text-2xs">{date(key.created_at, lang)}</td>
                   <td>
                     {key.revoked_at ? null : (
-                      <button type="button" className="btn-ghost text-2xs text-[color:var(--danger-ink)]" onClick={() => void revoke(key.id)}>
-                        {t("common.cancel")}
+                      <button
+                        type="button"
+                        className="btn-ghost text-2xs text-[color:var(--danger-ink)]"
+                        onClick={() => setRevokeTarget(key)}
+                      >
+                        {t("settings.revoke")}
                       </button>
                     )}
                   </td>
@@ -200,6 +214,24 @@ function ApiKeys({ lang }: { lang: AppLang }) {
           </table>
         )}
       </Card>
+
+      <ConfirmDialog
+        open={Boolean(revokeTarget)}
+        onClose={() => setRevokeTarget(null)}
+        onConfirm={() => {
+          const target = revokeTarget;
+          setRevokeTarget(null);
+          if (target) void revoke(target.id);
+        }}
+        title={t("settings.revokeConfirmTitle")}
+        body={t("settings.revokeConfirmBody")}
+        confirmLabel={t("settings.revoke")}
+        cancelLabel={t("common.cancel")}
+      >
+        <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 font-mono text-xs text-ink" dir="ltr">
+          {revokeTarget ? `${revokeTarget.name} · ${revokeTarget.prefix}…` : ""}
+        </p>
+      </ConfirmDialog>
     </div>
   );
 }
@@ -229,10 +261,33 @@ function LlmSettings({ lang }: { lang: AppLang }) {
     }));
   }, [config.data]);
 
+  const stored = config.data?.items.find((row) => row.is_default);
+  const storedKey = Boolean(stored?.has_key);
+  const keyTyped = form.api_key.trim().length > 0;
+  // A stored key can never be read back, so the screen cannot resend it. Saving without a new key
+  // must therefore say what happens to it instead of quietly dropping it.
+  const dirty =
+    keyTyped ||
+    !stored ||
+    form.provider !== stored.provider ||
+    form.model !== stored.model ||
+    form.base_url !== (stored.base_url ?? "") ||
+    form.monthly_token_budget !== stored.monthly_token_budget;
+  const canSave = !busy && dirty && form.monthly_token_budget > 0;
+
   const save = async () => {
     setBusy(true);
     try {
-      await api.put("/api/v1/llm-config", { ...form, is_self_hosted: form.provider === "self_hosted" });
+      // Omit the key when the admin did not retype it: the stored key is kept, and an empty string
+      // here used to replace a working key with nothing.
+      await api.put("/api/v1/llm-config", {
+        provider: form.provider,
+        model: form.model,
+        base_url: form.base_url,
+        is_self_hosted: form.provider === "self_hosted",
+        monthly_token_budget: form.monthly_token_budget,
+        ...(keyTyped ? { api_key: form.api_key.trim() } : {}),
+      });
       await queryClient.invalidateQueries({ queryKey: ["llm-config"] });
       await queryClient.invalidateQueries({ queryKey: ["capabilities"] });
       toast.push(t("common.save"), "ok");
@@ -254,7 +309,7 @@ function LlmSettings({ lang }: { lang: AppLang }) {
       />
       <div className="grid gap-3 p-4 sm:grid-cols-2">
         <div>
-          <label className="label" htmlFor="provider">Provider</label>
+          <label className="label" htmlFor="provider">{t("settings.providerLabel")}</label>
           <select id="provider" className="input" value={form.provider} onChange={(event) => setForm({ ...form, provider: event.target.value })}>
             {["fake", "anthropic", "openai_compatible", "self_hosted"].map((value) => (
               <option key={value} value={value}>{value}</option>
@@ -262,15 +317,15 @@ function LlmSettings({ lang }: { lang: AppLang }) {
           </select>
         </div>
         <div>
-          <label className="label" htmlFor="model">Model</label>
+          <label className="label" htmlFor="model">{t("settings.modelLabel")}</label>
           <input id="model" className="input" dir="ltr" value={form.model} onChange={(event) => setForm({ ...form, model: event.target.value })} />
         </div>
         <div>
-          <label className="label" htmlFor="base-url">Base URL</label>
+          <label className="label" htmlFor="base-url">{t("settings.baseUrlLabel")}</label>
           <input id="base-url" className="input" dir="ltr" value={form.base_url} onChange={(event) => setForm({ ...form, base_url: event.target.value })} placeholder="https://api.anthropic.com" />
         </div>
         <div>
-          <label className="label" htmlFor="api-key">API key</label>
+          <label className="label" htmlFor="api-key">{t("settings.apiKeyLabel")}</label>
           <input
             id="api-key"
             type="password"
@@ -279,11 +334,12 @@ function LlmSettings({ lang }: { lang: AppLang }) {
             autoComplete="off"
             value={form.api_key}
             onChange={(event) => setForm({ ...form, api_key: event.target.value })}
-            placeholder={config.data?.items.find((row) => row.is_default)?.has_key ? "••••••••" : ""}
+            placeholder={storedKey ? "••••••••" : ""}
           />
+          {storedKey ? <p className="mt-1 text-2xs text-ink-subtle">{t("settings.apiKeyKept")}</p> : null}
         </div>
         <div>
-          <label className="label" htmlFor="budget">{t("agents.tokens")}</label>
+          <label className="label" htmlFor="budget">{t("settings.tokensBudget")}</label>
           <input
             id="budget"
             className="input tabular"
@@ -293,7 +349,13 @@ function LlmSettings({ lang }: { lang: AppLang }) {
           />
         </div>
         <div className="flex items-end justify-end">
-          <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy}>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => void save()}
+            disabled={!canSave}
+            title={!dirty ? t("common.unchanged") : undefined}
+          >
             {busy ? <Spinner /> : <Save className="size-4" aria-hidden />}
             {t("common.save")}
           </button>
@@ -303,8 +365,8 @@ function LlmSettings({ lang }: { lang: AppLang }) {
         <table className="table-dense">
           <thead>
             <tr>
-              <th>Provider</th>
-              <th>Model</th>
+              <th>{t("settings.providerLabel")}</th>
+              <th>{t("settings.modelLabel")}</th>
               <th className="text-end">{t("agents.tokens")}</th>
               <th className="text-end">{t("common.total")}</th>
               <th>{t("common.status")}</th>
@@ -481,7 +543,7 @@ export function Retention() {
       <table className="table-dense">
         <thead>
           <tr>
-            <th>Entity</th>
+            <th>{t("settings.entity")}</th>
             <th className="text-end">{t("dashboard.days")}</th>
             <th className="text-end">{t("common.actions")}</th>
           </tr>
@@ -520,8 +582,8 @@ export function Retention() {
         </tbody>
       </table>
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-2xs text-ink-subtle">
-        <span>{`${t("dashboard.days")}: ${t("settings.retention")} 30–3650`}</span>
-        <span>{`Purge after erasure: ${retention.data?.defaults.purge_after_request_days ?? 30} ${t("dashboard.days")}`}</span>
+        <span>{`${t("settings.retention")}: 30–3650 ${t("dashboard.days")}`}</span>
+        <span>{`${t("settings.purgeAfter")}: ${retention.data?.defaults.purge_after_request_days ?? 30} ${t("dashboard.days")}`}</span>
       </div>
     </Card>
   );

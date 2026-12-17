@@ -6,7 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { PageHeading } from "@/components/Shell";
 import { DataTable } from "@/components/DataTable";
 import { BudgetCoding } from "@/components/BudgetCoding";
-import { Badge, Card, cn, Drawer, EmptyState, ErrorState, LoadingBlock, Progress, Spinner, StatusChip, useToast } from "@/components/ui";
+import { Badge, Card, cn, Drawer, EmptyState, ErrorState, InlineError, LoadingBlock, Progress, Spinner, StatusChip, useToast } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { date, money, num, percent, relative } from "@/lib/format";
 import type { AppLang } from "@/i18n";
@@ -36,7 +36,7 @@ export default function RequestsPage() {
   const columns: ColumnDef<PurchaseRequest, unknown>[] = [
     {
       accessorKey: "code",
-      header: "Code",
+      header: t("common.code"),
       cell: ({ row }) => <span className="font-mono text-xs text-gold">{row.original.code}</span>,
     },
     {
@@ -241,6 +241,7 @@ function IntakeDrawer({ open, onClose, onCreated }: { open: boolean; onClose: ()
                 </option>
               ))}
             </select>
+            {plants.error ? <InlineError message={errorMessage(plants.error)} /> : null}
           </div>
           <div>
             <label className="label" htmlFor="request-title">
@@ -283,7 +284,7 @@ export function RequestDetail({ request, onChanged }: { request: PurchaseRequest
       });
       if (!waive) setAnswers((current) => ({ ...current, [question.id]: "" }));
       await onChanged();
-      toast.push(waive ? t("requests.clarificationWaived") : t("common.save"), "ok");
+      toast.push(waive ? t("requests.clarificationWaived") : t("requests.clarificationAnswered"), "ok");
     } catch (error) {
       // Surface the API's own words instead of letting the promise reject in the console.
       toast.push(errorMessage(error), "danger");

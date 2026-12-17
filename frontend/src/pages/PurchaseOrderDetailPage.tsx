@@ -22,9 +22,11 @@ import {
   Badge,
   Card,
   CardHeader,
+  ConfirmDialog,
   Drawer,
   EmptyState,
   ErrorState,
+  InlineError,
   LoadingBlock,
   Spinner,
   StatusChip,
@@ -49,6 +51,14 @@ import type {
 
 const STEPS = ["issued", "in_transit", "received", "confirmed", "closed"] as const;
 
+/**
+ * A download that fails is invisible: the browser just does nothing. Every document button goes
+ * through here so a refused export says so instead of looking like a dead button.
+ */
+function downloadOrReport(path: string, filename: string, report: (message: string) => void) {
+  void api.download(path, filename).catch((error) => report(errorMessage(error)));
+}
+
 function stepIndex(status: PurchaseOrderDetail["status"]): number {
   if (status === "partially_received") return 2;
   return STEPS.indexOf(status as (typeof STEPS)[number]);
@@ -67,6 +77,7 @@ export default function PurchaseOrderDetailPage() {
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [approveTarget, setApproveTarget] = useState<SupplierInvoice | null>(null);
   const [payTarget, setPayTarget] = useState<SupplierInvoice | null>(null);
+  const [closeOpen, setCloseOpen] = useState(false);
 
   const query = useQuery({
     queryKey: ["purchase-order", id],
@@ -92,6 +103,8 @@ export default function PurchaseOrderDetailPage() {
     await queryClient.invalidateQueries({ queryKey: ["purchase-orders"] });
     await queryClient.invalidateQueries({ queryKey: ["supplier-balances"] });
   };
+
+  const download = (path: string, filename: string) => downloadOrReport(path, filename, toast.push);
 
   const ship = useMutation({
     mutationFn: () => api.post(`/api/v1/purchase-orders/${id}/ship?carrier=${encodeURIComponent("")}`),
@@ -160,7 +173,7 @@ export default function PurchaseOrderDetailPage() {
               </button>
             ) : null}
             {can(PERM.poUpdate) && po.can_close ? (
-              <button type="button" className="btn-primary btn-sm" onClick={() => close.mutate()} disabled={close.isPending}>
+              <button type="button" className="btn-primary btn-sm" onClick={() => setCloseOpen(true)} disabled={close.isPending}>
                 {close.isPending ? <Spinner /> : <CheckCircle2 className="size-3.5" aria-hidden />}
                 {t("purchaseOrders.actions.close")}
               </button>
@@ -168,11 +181,11 @@ export default function PurchaseOrderDetailPage() {
             {can(PERM.poExport) ? (
               <>
                 <button type="button" className="btn-ghost btn-sm"
-                        onClick={() => void api.download(`/api/v1/purchase-orders/${po.id}/pdf`, `${po.code}.pdf`)}>
+                        onClick={() => void download(`/api/v1/purchase-orders/${po.id}/pdf`, `${po.code}.pdf`)}>
                   {t("purchaseOrders.actions.pdf")}
                 </button>
                 <button type="button" className="btn-ghost btn-sm"
-                        onClick={() => void api.download(`/api/v1/purchase-orders/${po.id}/excel`, `${po.code}.xlsx`)}>
+                        onClick={() => void download(`/api/v1/purchase-orders/${po.id}/excel`, `${po.code}.xlsx`)}>
                   {t("purchaseOrders.actions.excel")}
                 </button>
               </>
@@ -275,8 +288,8 @@ export default function PurchaseOrderDetailPage() {
                           className="btn-ghost btn-sm"
                           title={t("purchaseOrders.documents.receipt")}
                           aria-label={`${t("purchaseOrders.documents.receipt")} · ${receipt.code}`}
-                          onClick={() => void api.download(`/api/v1/receipts/${receipt.id}/document`,
-                                                            `${receipt.code}.pdf`)}
+                          onClick={() => downloadOrReport(`/api/v1/receipts/${receipt.id}/document`,
+                                                          `${receipt.code}.pdf`, toast.push)}
                         >
                           <Download className="size-3.5" aria-hidden />
                         </button>
@@ -396,6 +409,23 @@ export default function PurchaseOrderDetailPage() {
         </div>
       </div>
 
+      <ConfirmDialog
+        open={closeOpen}
+        onClose={() => setCloseOpen(false)}
+        onConfirm={() => {
+          setCloseOpen(false);
+          close.mutate();
+        }}
+        title={t("purchaseOrders.closeConfirmTitle")}
+        body={t("purchaseOrders.closeConfirmBody")}
+        confirmLabel={t("purchaseOrders.closeConfirmAction")}
+        cancelLabel={t("common.cancel")}
+        busy={close.isPending}
+      >
+        <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 text-sm text-ink">
+          {po.code} · {po.supplier?.name ?? ""} · {money(po.amount, po.currency, lang)}
+        </p>
+      </ConfirmDialog>
       <ReceiptDrawer
         open={receiptOpen}
         onClose={() => setReceiptOpen(false)}
@@ -526,6 +556,7 @@ function InvoiceRow({
   payable: boolean;
 }) {
   const { t } = useTranslation();
+  const toast = useToast();
   const match = invoice.match_result as Partial<MatchResult>;
   const suggestion = invoice.payment_suggestion;
   const tone = match.status === "matched" ? "ok" : match.status === "mismatch" ? "danger" : "warn";
@@ -547,8 +578,8 @@ function InvoiceRow({
             className="btn-ghost btn-sm"
             title={t("purchaseOrders.documents.invoice")}
             aria-label={`${t("purchaseOrders.documents.invoice")} · ${invoice.number}`}
-            onClick={() => void api.download(`/api/v1/invoices/${invoice.id}/document`,
-                                              `${invoice.number}.pdf`)}
+            onClick={() => downloadOrReport(`/api/v1/invoices/${invoice.id}/document`,
+                                            `${invoice.number}.pdf`, toast.push)}
           >
             <Download className="size-3.5" aria-hidden />
           </button>
@@ -671,6 +702,25 @@ function ReceiptDrawer({
     return key === "rejected" ? "0" : line.outstanding_qty;
   };
 
+  // The API refuses these quantities, so the drawer says so before the request instead of letting
+  // the user discover the rule from a validation error.
+  const badLines = outstanding
+    .filter((line) => {
+      const received = Number(value(line.line_no, "received") || 0);
+      const accepted = Number(value(line.line_no, "accepted") || 0);
+      const rejected = Number(value(line.line_no, "rejected") || 0);
+      const outstandingQty = Number(line.outstanding_qty);
+      return (
+        ![received, accepted, rejected].every(Number.isFinite) ||
+        received < 0 ||
+        accepted < 0 ||
+        rejected < 0 ||
+        received > outstandingQty ||
+        Math.abs(accepted + rejected - received) > 1e-6
+      );
+    })
+    .map((line) => line.line_no);
+
   const setValue = (lineNo: number, key: "received" | "accepted" | "rejected", next: string) => {
     const line = outstanding.find((item) => item.line_no === lineNo);
     const current = draft[lineNo] ?? {
@@ -715,7 +765,7 @@ function ReceiptDrawer({
             type="button"
             className="btn-primary"
             onClick={() => submit.mutate()}
-            disabled={submit.isPending || outstanding.length === 0}
+            disabled={submit.isPending || outstanding.length === 0 || badLines.length > 0}
           >
             {submit.isPending ? <Spinner /> : <PackageCheck className="size-4" aria-hidden />}
             {t("purchaseOrders.receipt.submit")}
@@ -760,6 +810,10 @@ function ReceiptDrawer({
               ))}
             </tbody>
           </table>
+
+          {badLines.length > 0 ? (
+            <InlineError message={`${t("purchaseOrders.receipt.invalidQuantities")} (#${badLines.join(", #")})`} />
+          ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block">
@@ -1009,7 +1063,8 @@ function ApproveDrawer({
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang = (i18n.language === "ar" ? "ar" : "en") as AppLang;
   const toast = useToast();
   const [comment, setComment] = useState("");
   const [override, setOverride] = useState("");
@@ -1051,7 +1106,8 @@ function ApproveDrawer({
     >
       <div className="space-y-3">
         <p className="text-sm text-ink">
-          {money(invoice?.outstanding ?? "0", invoice?.currency ?? "EGP", "en")} · {invoice?.status}
+          {money(invoice?.outstanding ?? "0", invoice?.currency ?? "EGP", lang)} ·{" "}
+          <StatusChip status={invoice?.status ?? "pending"} />
         </p>
         {needsOverride ? (
           <label className="block">
@@ -1086,7 +1142,8 @@ function PaymentDrawer({
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang = (i18n.language === "ar" ? "ar" : "en") as AppLang;
   const toast = useToast();
   const suggestion = invoice?.payment_suggestion;
   const [amount, setAmount] = useState("");
@@ -1096,6 +1153,17 @@ function PaymentDrawer({
 
   const effectiveAmount = amount || invoice?.outstanding || "0";
   const effectiveMethod = method || suggestion?.method || "bank_transfer";
+  const currency = invoice?.currency ?? "EGP";
+  // What is about to be booked, in the invoice's own currency. A bare number here is a number the
+  // user cannot check.
+  const outstandingAmount = Number(invoice?.outstanding ?? 0);
+  const typedAmount = Number(effectiveAmount);
+  const amountProblem =
+    !Number.isFinite(typedAmount) || typedAmount <= 0
+      ? t("purchaseOrders.payment.amountInvalid")
+      : outstandingAmount > 0 && typedAmount > outstandingAmount
+        ? t("purchaseOrders.payment.amountOverOutstanding")
+        : null;
 
   const pay = useMutation({
     mutationFn: () =>
@@ -1129,7 +1197,7 @@ function PaymentDrawer({
             type="button"
             className="btn-primary"
             onClick={() => pay.mutate()}
-            disabled={pay.isPending || !reference.trim()}
+            disabled={pay.isPending || !reference.trim() || Boolean(amountProblem)}
           >
             {pay.isPending ? <Spinner /> : <Banknote className="size-4" aria-hidden />}
             {t("purchaseOrders.payment.submit")}
@@ -1141,12 +1209,14 @@ function PaymentDrawer({
         {suggestion?.method ? (
           <div className="rounded-md border border-line bg-surface-raised/50 px-3 py-2">
             <p className="text-2xs font-semibold text-ink">
-              {t("purchaseOrders.payment.title")}: {suggestion.method_label_en} · {suggestion.terms}
+              {t("purchaseOrders.payment.title")}:{" "}
+              {(lang === "ar" ? suggestion.method_label_ar : suggestion.method_label_en) ?? suggestion.method} ·{" "}
+              {suggestion.terms}
             </p>
             <ul className="mt-1 space-y-0.5">
               {(suggestion.reasons ?? []).map((reason) => (
                 <li key={reason.code} className="text-2xs text-ink-muted">
-                  {reason.text_en}
+                  {lang === "ar" ? reason.text_ar : reason.text_en}
                 </li>
               ))}
             </ul>
@@ -1154,14 +1224,38 @@ function PaymentDrawer({
         ) : null}
         <label className="block">
           <span className="label">{t("purchaseOrders.payment.amountDue")}</span>
-          <input className="input" inputMode="decimal" value={effectiveAmount} onChange={(event) => setAmount(event.target.value)} />
+          <div className="flex items-center gap-2">
+            <input
+              className="input tabular"
+              inputMode="decimal"
+              value={effectiveAmount}
+              onChange={(event) => setAmount(event.target.value)}
+              /* The label around this field also carries the outstanding hint, so the field needs
+                 its own name rather than a name assembled from both. */
+              aria-label={t("purchaseOrders.payment.amountDue")}
+              aria-invalid={Boolean(amountProblem)}
+              aria-describedby={amountProblem ? "payment-amount-error" : undefined}
+            />
+            <span className="shrink-0 rounded-md border border-line bg-surface-raised px-2 py-1 text-2xs font-semibold text-ink-muted">
+              {currency}
+            </span>
+          </div>
+          {amountProblem ? (
+            <span id="payment-amount-error">
+              <InlineError message={amountProblem} />
+            </span>
+          ) : (
+            <span className="mt-1 block text-2xs text-ink-subtle">
+              {t("purchaseOrders.payment.amountDue")}: {money(invoice?.outstanding ?? "0", currency, lang)}
+            </span>
+          )}
         </label>
         <label className="block">
           <span className="label">{t("purchaseOrders.payment.method")}</span>
           <select className="input" value={effectiveMethod} onChange={(event) => setMethod(event.target.value)}>
             {["bank_transfer", "swift_wire", "letter_of_credit", "cheque"].map((option) => (
               <option key={option} value={option}>
-                {option.replaceAll("_", " ")}
+                {t(`purchaseOrders.payment.methods.${option}`, { defaultValue: option.replaceAll("_", " ") })}
               </option>
             ))}
           </select>

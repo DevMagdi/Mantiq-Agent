@@ -71,6 +71,8 @@ describe("DataTable", () => {
 
   it("exposes an accessible search input", () => {
     render(<DataTable data={rows} columns={[{ accessorKey: "code", header: "Code" }]} searchPlaceholder="Search RFQs" />);
-    expect(screen.getByPlaceholderText("Search RFQs")).toBeTruthy();
+    // By role and name, not by placeholder: a placeholder is not an accessible name, so the old
+    // assertion passed while a screen reader announced an unnamed search box.
+    expect(screen.getByRole("searchbox", { name: "Search RFQs" })).toBeTruthy();
   });
 });

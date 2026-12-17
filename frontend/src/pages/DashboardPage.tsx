@@ -87,19 +87,19 @@ export default function DashboardPage() {
       </PageHeading>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Kpi label={t("dashboard.kpis.rfqs")} value={num(kpis.rfqs_open, lang)} hint={`${num(kpis.rfqs_total, lang)} total`} icon={<FileText className="size-4" />} />
-        <Kpi label={t("dashboard.kpis.offers")} value={num(kpis.offers_total, lang)} hint={`${num(kpis.avg_offers_per_rfq ?? 0, lang, 1)} / RFQ`} icon={<Truck className="size-4" />} />
+        <Kpi label={t("dashboard.kpis.rfqs")} value={num(kpis.rfqs_open, lang)} hint={t("dashboard.kpis.totalHint", { value: num(kpis.rfqs_total, lang) })} icon={<FileText className="size-4" />} />
+        <Kpi label={t("dashboard.kpis.offers")} value={num(kpis.offers_total, lang)} hint={t("dashboard.kpis.perRfq", { value: num(kpis.avg_offers_per_rfq ?? 0, lang, 1) })} icon={<Truck className="size-4" />} />
         <Kpi
           label={t("dashboard.kpis.savings")}
           value={money(kpis.savings.savings_amount, "EGP", lang)}
           trend={{ value: kpis.savings.savings_pct, label: t("dashboard.kpis.savings") }}
-          hint={`${percent(kpis.savings.savings_pct)} vs. budget`}
+          hint={`${percent(kpis.savings.savings_pct)} ${t("dashboard.kpis.vsBudget")}`}
           icon={<HandCoins className="size-4" />}
         />
         <Kpi
           label={t("dashboard.kpis.approvals")}
           value={num(kpis.pending_approvals, lang)}
-          hint={`${num(kpis.purchase_orders, lang)} POs issued`}
+          hint={t("dashboard.kpis.posIssued", { value: num(kpis.purchase_orders, lang) })}
           icon={<ShieldCheck className="size-4" />}
         />
       </div>
@@ -267,6 +267,10 @@ export default function DashboardPage() {
           />
           {!canReadAgents ? (
             <RestrictedPanel title={t("access.auditTitle")} permission={PERM.auditRead} />
+          ) : runs.isLoading ? (
+            <LoadingBlock rows={4} />
+          ) : runs.error ? (
+            <ErrorState message={errorMessage(runs.error)} onRetry={() => void runs.refetch()} />
           ) : (
           <div className="divide-y divide-line/60">
             {(runs.data?.items ?? []).slice(0, 6).map((run) => (
@@ -297,6 +301,10 @@ export default function DashboardPage() {
           />
           {!canReadApprovals ? (
             <RestrictedPanel title={t("access.approvalsTitle")} permission={PERM.approvalRead} />
+          ) : approvals.isLoading ? (
+            <LoadingBlock rows={3} />
+          ) : approvals.error ? (
+            <ErrorState message={errorMessage(approvals.error)} onRetry={() => void approvals.refetch()} />
           ) : (
           <div className="divide-y divide-line/60">
             {(approvals.data?.items ?? []).slice(0, 5).map((approval) => (
