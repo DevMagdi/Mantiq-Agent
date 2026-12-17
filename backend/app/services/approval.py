@@ -144,13 +144,21 @@ async def authority(session: AsyncSession, tenant: Tenant, approval: Approval, r
 
 
 async def pending_steps(session: AsyncSession, tenant: Tenant, approval: Approval) -> list[Approval]:
-    """The other steps of this chain still waiting, in order."""
-    return list((await session.execute(
-        select(Approval).where(Approval.tenant_id == tenant.id, Approval.rfq_id == approval.rfq_id,
-                               Approval.id != approval.id,
-                               Approval.status.in_(["queued", "pending"]))
-        .order_by(Approval.step_no)
-    )).scalars().all())
+    """The other steps of this chain still waiting, in order.
+
+    Scoped to the chain, not to the requisition: two chains can be open on one RFQ (a re-award after a
+    rejection, an approval raised again at a different amount), and counting another chain's steps as
+    "remaining" left a decided step waiting for a chain that had nothing to do with it. A standalone
+    step (no chain row) is matched with the other standalone steps only.
+    """
+    query = select(Approval).where(Approval.tenant_id == tenant.id, Approval.rfq_id == approval.rfq_id,
+                                   Approval.id != approval.id,
+                                   Approval.status.in_(["queued", "pending"]))
+    if approval.chain_id:
+        query = query.where(Approval.chain_id == approval.chain_id)
+    else:
+        query = query.where(Approval.chain_id.is_(None))
+    return list((await session.execute(query.order_by(Approval.step_no))).scalars().all())
 
 
 async def resolve_chain(session: AsyncSession, tenant: Tenant, rfq: RFQ, amount: Decimal,
@@ -389,10 +397,14 @@ async def escalate_overdue(session: AsyncSession, tenant: Tenant) -> int:
                                Approval.due_at < datetime.now(UTC))
     )).scalars().all())
     for approval in overdue:
-        await notify_role(session, tenant_id=tenant.id, role_code="procurement_manager", kind="approval_escalation",
+        # The person who owes the decision, not a fixed role: an overdue finance step escalated to
+        # procurement is a notice to someone who cannot act on it.
+        await notify_role(session, tenant_id=tenant.id, role_code=approval.approver_role,
+                          kind="approval_escalation",
                           title=f"Approval SLA breached (step {approval.step_no})",
                           title_ar=f"تجاوز مهلة الاعتماد (خطوة {approval.step_no})",
-                          body=f"Approval {approval.id} is overdue.", link="/approvals", severity="destructive")
+                          body=f"Approval {approval.id} is overdue.", link="/approvals",
+                          severity="destructive")
         approval.due_at = datetime.now(UTC) + timedelta(hours=12)
     await session.flush()
     return len(overdue)

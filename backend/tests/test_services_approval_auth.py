@@ -345,3 +345,47 @@ def test_generated_passwords_satisfy_the_policy():
     for _ in range(5):
         candidate = auth.generate_password()
         assert password_policy_errors(candidate, "user@example.com") == []
+
+
+async def test_an_overdue_step_escalates_to_the_role_that_owes_the_decision():
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq, offer = await _fresh_rfq(session, tenant)
+        overdue = Approval(
+            tenant_id=tenant.id, rfq_id=rfq.id, approver_role="finance_approver", status="pending",
+            step_no=1, amount=Decimal("1000"), currency=rfq.currency, offer_id=offer.id,
+            due_at=datetime.now(UTC) - timedelta(hours=2),
+        )
+        session.add(overdue)
+        await session.flush()
+        await approval_service.escalate_overdue(session, tenant)
+        await session.flush()
+        from app.db.models.entities import Notification
+
+        notices = list((await session.execute(
+            select(Notification).where(Notification.tenant_id == tenant.id,
+                                       Notification.kind == "approval_escalation"))).scalars().all())
+        finance = await _user(session, "finance@nile.example.com")
+        manager = await _user(session, "manager@nile.example.com")
+        assert any(note.user_id == finance.id for note in notices), \
+            "the step's own approver must be told their decision is overdue"
+        assert not any(note.user_id == manager.id for note in notices), \
+            "escalating a finance step to procurement tells someone who cannot act on it"
+        await session.rollback()
+
+
+async def test_another_chain_on_the_same_rfq_does_not_hold_this_step_open():
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq, offer = await _fresh_rfq(session, tenant)
+        mine = Approval(tenant_id=tenant.id, rfq_id=rfq.id, approver_role="finance_approver",
+                        status="pending", step_no=1, amount=Decimal("1000"), currency=rfq.currency,
+                        offer_id=offer.id, chain_id=None)
+        other = Approval(tenant_id=tenant.id, rfq_id=rfq.id, approver_role="auditor",
+                         status="pending", step_no=2, amount=Decimal("1000"), currency=rfq.currency,
+                         chain_id="a-different-chain")
+        session.add_all([mine, other])
+        await session.flush()
+        remaining = await approval_service.pending_steps(session, tenant, mine)
+        assert remaining == [], "a step in another chain is not a remaining step of this one"
+        await session.rollback()
