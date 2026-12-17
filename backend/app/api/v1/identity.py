@@ -5,7 +5,7 @@ import secrets
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from app.core.rbac import ALL_PERMISSIONS, ROLE_PERMISSIONS, ROLES, permissions_
 from app.core.security import hash_password, password_policy_errors
 from app.db.models.entities import ApprovalLimit, Role, Tenant, User
 from app.services import auth as auth_service
+from app.services import numbers
 from app.services import oidc
 from app.services.common import notify
 
@@ -287,7 +288,9 @@ class UserIn(BaseModel):
     full_name: str
     full_name_ar: str = ""
     job_title: str = ""
-    roles: list[str]
+    #: At least one role: the handler reads roles[0] as the primary role, so an empty list used to be
+    #: an IndexError — a 500 for a payload the API should have refused.
+    roles: list[str] = Field(min_length=1)
     password: str | None = None
     plant_id: str | None = None
 
@@ -388,6 +391,18 @@ class LimitIn(BaseModel):
     category_code: str | None = None
     max_amount: str
     currency: str = "EGP"
+
+    #: `Decimal(payload.max_amount)` raised InvalidOperation on anything unparseable, which reached the
+    #: caller as a 500. A negative ceiling is a limit nobody can approve against, so it is refused too.
+    @field_validator("max_amount")
+    @classmethod
+    def _amount_is_a_number(cls, value: str) -> str:
+        parsed = numbers.parse_decimal(value)
+        if parsed is None:
+            raise ValueError("max_amount must be a decimal number")
+        if parsed < 0:
+            raise ValueError("max_amount must not be negative")
+        return str(parsed)
 
 
 @router.get("/limits", summary="Approval limits per role and category (FR-AUTH-3)")
