@@ -159,3 +159,10 @@ Driven from the running product, so the next person does not rediscover it:
   that hides that would be claiming the supplier answered by clicking.
 - The approval chain is decided per role - the manager cannot decide the finance step, and the API
   refuses with `APPROVAL_WRONG_ROLE` (`tests/test_approval_chain_roles.py` proves it at the API level).
+
+**The money path is gated by a confirmed receipt, not by the order.** Probed from the running
+product: the purchase-order screen offers **Record invoice**, and the drawer that opens says "No
+invoice recorded" with the reason - *a requester confirms the delivery; the warehouse cannot sign off
+on its own receipt*. So the post-RFQ journey continues: warehouse records a goods receipt, the
+requester confirms it, and only then does the invoice drawer enable **Record and match**. A spec that
+tries to invoice straight off the order will find the button disabled and learn nothing about why.
