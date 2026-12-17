@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { DEMO, login, trackConsoleErrors, openLanguage } from "./support/auth";
 
@@ -11,6 +12,13 @@ import { DEMO, login, trackConsoleErrors, openLanguage } from "./support/auth";
  * that is CURRENCY_AMBIGUOUS with no offer. This is an RTL-first product, so every state of the
  * drawer is checked in Arabic as well as English.
  */
+// Screenshots for the review go under Playwright's own output directory. They used to be written to
+// /downloads, which exists on the machine this suite was written on and nowhere else: on a CI runner
+// every one of these calls threw ENOENT and took the test with it.
+const SHOTS = new URL("../test-results/screens/", import.meta.url);
+mkdirSync(SHOTS, { recursive: true });
+const shot = (name: string): string => fileURLToPath(new URL(name, SHOTS));
+
 const SEEDED = new URL("./.seeded-rfq.json", import.meta.url);
 if (!existsSync(SEEDED)) {
   // This file is generated, never committed, and read at module scope: without the check the whole
@@ -75,7 +83,7 @@ test("the drawer renders right-to-left in Arabic with the currency undecided", a
   await expect(drawer).toContainText("أكثر من عملة في نفس الرد");
   await expectNoHorizontalOverflow(page);
 
-  await page.screenshot({ path: "/downloads/drawer-ar.png", fullPage: true });
+  await page.screenshot({ path: shot("drawer-ar.png"), fullPage: true });
   expect(errors, "console errors on the Arabic drawer").toEqual([]);
 });
 
@@ -100,7 +108,7 @@ test("the drawer sets price and currency in one action", async ({ page }) => {
   // And the row cannot be confirmed until the human chooses.
   await expect(priceRow.getByRole("button", { name: /^confirm$/i })).toBeDisabled();
 
-  await page.screenshot({ path: "/downloads/drawer-before.png", fullPage: true });
+  await page.screenshot({ path: shot("drawer-before.png"), fullPage: true });
 
   await currencySelect.selectOption("USD");
   await priceRow.getByLabel("Unit price", { exact: true }).fill("430");
@@ -135,7 +143,7 @@ test("the drawer sets price and currency in one action", async ({ page }) => {
   await expect(drawer).not.toContainText("CURRENCY_AMBIGUOUS");
   await expect(drawer).not.toContainText(SCREAMING_SNAKE);
 
-  await page.screenshot({ path: "/downloads/drawer-after.png", fullPage: true });
+  await page.screenshot({ path: shot("drawer-after.png"), fullPage: true });
   expect(errors, "console errors in the drawer flow").toEqual([]);
 });
 
@@ -154,6 +162,6 @@ test("the settled drawer reads correctly in Arabic too", async ({ page }) => {
   await expect(drawer).not.toContainText(SCREAMING_SNAKE);
   await expectNoHorizontalOverflow(page);
 
-  await page.screenshot({ path: "/downloads/drawer-ar-settled.png", fullPage: true });
+  await page.screenshot({ path: shot("drawer-ar-settled.png"), fullPage: true });
   expect(errors, "console errors on the settled Arabic drawer").toEqual([]);
 });
