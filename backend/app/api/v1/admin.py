@@ -508,13 +508,19 @@ class LlmConfigIn(BaseModel):
 
 @router.put("/llm-config", summary="Set the tenant's LLM provider")
 async def put_llm_config(payload: LlmConfigIn, ctx: Context = Depends(require("admin:llm"))):
+    rows = list((await ctx.session.execute(
+        select(LlmProviderConfig).where(LlmProviderConfig.tenant_id == ctx.tenant_id)
+    )).scalars().all())
+    previous = next((row for row in rows if row.is_default), rows[-1] if rows else None)
     encrypted = ""
     key_id = ""
     if payload.api_key:
         encrypted, key_id = await encrypt_text(ctx.session, ctx.tenant, payload.api_key)
-    rows = list((await ctx.session.execute(
-        select(LlmProviderConfig).where(LlmProviderConfig.tenant_id == ctx.tenant_id)
-    )).scalars().all())
+    elif previous is not None:
+        # An empty or absent api_key means "leave it alone", not "delete it". The screen shows
+        # ******** for a stored key and posts an empty string when nobody retyped it, so treating
+        # empty as a value deleted the tenant's key on a save that only changed the model.
+        encrypted, key_id = previous.api_key_enc, previous.key_id
     for row in rows:
         row.is_default = False
     config = LlmProviderConfig(tenant_id=ctx.tenant_id, provider=payload.provider, model=payload.model,
@@ -530,7 +536,8 @@ async def put_llm_config(payload: LlmConfigIn, ctx: Context = Depends(require("a
                 actor_label=ctx.user.email, entity_type="llm_provider_config", entity_id=config.id,
                 after={"provider": payload.provider, "model": payload.model})
     await ctx.session.commit()
-    return {"id": config.id, "provider": config.provider, "model": config.model}
+    return {"id": config.id, "provider": config.provider, "model": config.model,
+            "has_key": bool(config.api_key_enc)}
 
 
 # ------------------------------------------------------------------ billing
