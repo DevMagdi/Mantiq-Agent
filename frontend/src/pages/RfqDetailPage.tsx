@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Download, Send } from "lucide-react";
+import { ArrowLeft, Download, Send, Trophy } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams } from "react-router-dom";
@@ -69,6 +69,14 @@ export default function RfqDetailPage() {
         subtitle={`${data.pr?.code ?? ""} · ${t("rfqs.fields.mode")}: ${t(`rfqs.modes.${data.mode}`)}`}
         actions={
           <>
+            {offers.length > 0 && !["awarded", "cancelled"].includes(data.status) ? (
+              // The award itself is on the comparison tab, where the offers and their prices are.
+              // This is the signpost: a buyer who lands on Details and looks for "award" used to
+              // conclude the product could not do it.
+              <button type="button" className="btn-primary" onClick={() => setTab("comparison")}>
+                <Trophy className="size-4" aria-hidden /> {t("rfqs.readyToAward")}
+              </button>
+            ) : null}
             <StatusChip status={data.status} />
             {data.status === "draft" ? (
               <button type="button" className="btn-primary" onClick={() => dispatch.mutate()} disabled={dispatch.isPending}>

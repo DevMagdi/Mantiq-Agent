@@ -228,6 +228,9 @@ const en: typeof ar = {
     dispatch: "Dispatch to suppliers",
     preview: "Preview message",
     comparison: "Comparison matrix",
+    // The award lives on the comparison tab. This is the signpost to it, on the screen a buyer
+    // opens first: it says the RFQ is ready and takes them to the offers, it does not award.
+    readyToAward: "Ready to award",
     negotiation: "Negotiation",
     messages: "Messages",
     timeline: "Timeline",

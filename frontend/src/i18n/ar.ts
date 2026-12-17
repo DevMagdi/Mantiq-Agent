@@ -226,6 +226,7 @@ const ar = {
     dispatch: "إرسال للموردين",
     preview: "معاينة الرسالة",
     comparison: "مصفوفة المقارنة",
+    readyToAward: "جاهز للترسية",
     negotiation: "التفاوض",
     messages: "الرسائل",
     timeline: "الخط الزمني",

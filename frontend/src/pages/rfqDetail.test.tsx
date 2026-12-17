@@ -191,6 +191,35 @@ describe("rfq detail", () => {
     expect(within(bar).getByText(/Suez Metal Works/)).toBeTruthy();
   });
 
+  it("offers the award from the details screen, and it opens the comparison", async () => {
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    const award = await screen.findByRole("button", { name: /جاهز للترسية/ });
+    fireEvent.click(award);
+    // It lands on the comparison, where the offers and the approval bar are - and the bar keeps its
+    // own "Request approval", which is still the only thing that asks for anything.
+    expect(await screen.findByText(/مصنع السويس للمعادن/)).toBeTruthy();
+    expect(screen.getByRole("combobox")).toBeTruthy();
+  });
+
+  it("does not offer the award when no offer came back", async () => {
+    mockApi();
+    apiMock.get.mockImplementation((path: string) => {
+      const target = String(path);
+      if (target.endsWith("/comparison")) return Promise.resolve({ ...comparison, columns: [] });
+      if (target.startsWith("/api/v1/extractions")) return Promise.resolve({ items: [], total: 0 });
+      if (target.endsWith("/channels")) return Promise.resolve({ rfq_id: "r1", rfq_code: "RFQ-2026-00007", items: [], channels_in_use: [], mixed_channels: false });
+      if (target.startsWith("/api/v1/templates/library")) return Promise.resolve({ channels: [], items: {}, total: 0 });
+      if (target.endsWith("/policy")) return Promise.resolve({ policy: null });
+      if (target.startsWith("/api/v1/rfqs/r1")) return Promise.resolve(rfq);
+      return Promise.resolve({ items: [] });
+    });
+
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+  });
+
   it("renders the extraction tab and opens the verification drawer for one row", async () => {
     renderPage();
     await screen.findByText(/RFQ-2026-00007/);
