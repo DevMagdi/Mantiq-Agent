@@ -350,8 +350,12 @@ The table below is generated from the live OpenAPI schema of the running applica
 | GET | `/api/v1/accounting/journal-entries/{entry_id}` | Journal entry detail | accounting |
 | POST | `/api/v1/accounting/journal-entries/{entry_id}/post` | Post a draft to the ledger | accounting |
 | POST | `/api/v1/accounting/journal-entries/{entry_id}/reverse` | Reverse a posted entry | accounting |
+| POST | `/api/v1/accounting/provision` | Create the standard chart of accounts and CC-000 if missing | accounting |
 | GET | `/api/v1/accounting/supplier-account/{supplier_id}` | Supplier sub-ledger with journal support | accounting |
 | GET | `/api/v1/accounting/trial-balance` | Trial balance over posted entries | accounting |
+| GET | `/api/v1/admin/email-config` | The tenant's email sender (the secret is never returned) | admin |
+| PUT | `/api/v1/admin/email-config` | Save the tenant's email sender | admin |
+| POST | `/api/v1/admin/email-config/test` | Send a test email and report what the provider answered | admin |
 | GET | `/api/v1/agent-runs` | Agent activity feed (prompt/tool/reasoning audit) | admin |
 | GET | `/api/v1/agent-runs/{run_id}` | Agent run detail with steps and tool calls | admin |
 | POST | `/api/v1/agent/run` | Run the orchestration graph (stops at human-interrupt nodes) | admin |
@@ -375,6 +379,7 @@ The table below is generated from the live OpenAPI schema of the running applica
 | POST | `/api/v1/assistant/transcribe` | Transcribe a spoken question (STT) without trusting it | channels |
 | GET | `/api/v1/audit` | Append-only audit trail | admin |
 | POST | `/api/v1/audit-packages/{package_id}/review` | Auditor accepts the evidence or raises a query | accounting |
+| GET | `/api/v1/audit/verify` | Recompute the audit hash chain and report the first broken row | admin |
 | POST | `/api/v1/auth/change-password` | Change password (enforces the password policy) | identity |
 | POST | `/api/v1/auth/login` | Email + password sign-in (TOTP challenge when enabled) | identity |
 | POST | `/api/v1/auth/logout` | Revoke the current refresh session | identity |
@@ -389,17 +394,29 @@ The table below is generated from the live OpenAPI schema of the running applica
 | POST | `/api/v1/auth/refresh` | Rotate the refresh token (single use, CSRF protected) | identity |
 | GET | `/api/v1/auth/sessions` | List active sessions (devices) | identity |
 | DELETE | `/api/v1/auth/sessions/{session_id}` | Revoke a device session | identity |
+| GET | `/api/v1/auth/sso/callback` | OIDC redirect: exchange the code and open a session | identity |
 | GET | `/api/v1/auth/sso/config` | SSO availability for the tenant (SAML / OIDC) | identity |
+| GET | `/api/v1/auth/sso/{tenant_slug}/login` | Start an OIDC sign-in for one tenant | identity |
 | GET | `/api/v1/benchmark` | Price history and anonymised benchmark for an item | rfq |
 | GET | `/api/v1/billing/invoices` | Invoices | admin |
 | POST | `/api/v1/billing/invoices` | Generate the current period invoice | admin |
 | GET | `/api/v1/billing/plans` | Subscription plans | admin |
 | GET | `/api/v1/billing/usage` | Usage metering against plan limits | admin |
 | GET | `/api/v1/billing/usage-export` | Export usage events (CSV) | admin |
+| GET | `/api/v1/budgets` | List budgets with their derived state | budget |
+| POST | `/api/v1/budgets` | Create a spending envelope | budget |
+| GET | `/api/v1/budgets/scope-options` | Cost centres and categories a requisition can be coded to | budget |
+| GET | `/api/v1/budgets/{budget_id}` | Budget detail with its scope labels and state | budget |
+| PATCH | `/api/v1/budgets/{budget_id}` | Rename, re-cap, close or annotate a budget | budget |
+| GET | `/api/v1/budgets/{budget_id}/ledger` | Ledger drill-down: filtered, paginated, append-only | budget |
+| GET | `/api/v1/budgets/{budget_id}/overrides` | Grants that let a document exceed this cap | budget |
+| POST | `/api/v1/budgets/{budget_id}/overrides` | Grant one document permission to exceed the cap, with a reason | budget |
+| POST | `/api/v1/budgets/{budget_id}/overrides/{override_id}/revoke` | Stop honouring a grant, keeping the record of it | budget |
+| GET | `/api/v1/budgets/{budget_id}/state` | Cap, committed, consumed, available and the ratios | budget |
 | GET | `/api/v1/categories` | List tenant categories | intake |
 | GET | `/api/v1/channels/capabilities` | Available supplier channels and their state | channels |
-| POST | `/api/v1/comments` | Comment on an RFQ/PR with @mentions | admin |
 | GET | `/api/v1/comments` | List comments for an RFQ or PR | admin |
+| POST | `/api/v1/comments` | Comment on an RFQ/PR with @mentions | admin |
 | GET | `/api/v1/dashboard` | Dashboard payload (KPIs, spend, trends, forecast) | admin |
 | GET | `/api/v1/data-export` | Data-subject export (JSON bundle) | admin |
 | GET | `/api/v1/erasure-requests` | List erasure requests | admin |
@@ -426,12 +443,13 @@ The table below is generated from the live OpenAPI schema of the running applica
 | POST | `/api/v1/intake/text` | Create a requisition from free text (AR/EN) | intake |
 | POST | `/api/v1/intake/voice` | Voice request via the STT adapter | intake |
 | GET | `/api/v1/integrations` | Provider statuses, field catalogue and masked secrets | admin |
-| PUT | `/api/v1/integrations/{kind}` | Save credentials (envelope-encrypted) and enable | admin |
-| PATCH | `/api/v1/integrations/{kind}` | Enable / disable one integration | admin |
-| DELETE | `/api/v1/integrations/{kind}` | Remove it and fall back to the platform adapter | admin |
-| POST | `/api/v1/integrations/{kind}/test` | Probe the provider with one real vendor call | admin |
 | POST | `/api/v1/integrations` | Legacy shape kept for existing clients | admin |
+| DELETE | `/api/v1/integrations/{kind}` | Remove it and fall back to the platform adapter | admin |
+| PATCH | `/api/v1/integrations/{kind}` | Enable / disable one integration | admin |
+| PUT | `/api/v1/integrations/{kind}` | Save credentials (envelope-encrypted) and enable | admin |
+| POST | `/api/v1/integrations/{kind}/test` | Probe the provider with one real vendor call | admin |
 | POST | `/api/v1/invoices/{invoice_id}/approve` | Human approval of a matched invoice | orders |
+| GET | `/api/v1/invoices/{invoice_id}/document` | Download the supplier invoice as PDF | documents |
 | POST | `/api/v1/invoices/{invoice_id}/match` | Re-run the three-way match | orders |
 | POST | `/api/v1/invoices/{invoice_id}/payment-posting` | Draft the AP settlement for a recorded payment | accounting |
 | POST | `/api/v1/invoices/{invoice_id}/payments` | Record a payment executed outside the platform | orders |
@@ -472,12 +490,17 @@ The table below is generated from the live OpenAPI schema of the running applica
 | GET | `/api/v1/purchase-orders/{po_id}/pdf` | Download the PO as PDF | orders |
 | GET | `/api/v1/purchase-orders/{po_id}/receipts` | Goods receipts for a purchase order | orders |
 | POST | `/api/v1/purchase-orders/{po_id}/receipts` | Record a goods receipt at the warehouse | orders |
+| POST | `/api/v1/purchase-orders/{po_id}/send` | Send the purchase order to the supplier by email | orders |
+| GET | `/api/v1/purchase-orders/{po_id}/send-status` | Whether the PO email was accepted, and by which provider | orders |
 | POST | `/api/v1/purchase-orders/{po_id}/ship` | Mark the purchase order as shipped by the supplier | orders |
 | POST | `/api/v1/receipts/{receipt_id}/confirm` | Requester confirms the received items match the need | orders |
+| GET | `/api/v1/receipts/{receipt_id}/document` | Download the goods receipt as PDF | documents |
 | GET | `/api/v1/requests` | List purchase requisitions | intake |
 | GET | `/api/v1/requests/{pr_id}` | Requisition detail with lines and open questions | intake |
 | POST | `/api/v1/requests/{pr_id}/assign` | Route a requisition to a procurement owner | intake |
 | POST | `/api/v1/requests/{pr_id}/clarifications/{question_id}/answer` | Answer or waive a clarification | intake |
+| GET | `/api/v1/requests/{pr_id}/coding` | The budget coding of a requisition, with the envelope it resolves to | budget |
+| PATCH | `/api/v1/requests/{pr_id}/coding` | Code a requisition to a cost centre and category | budget |
 | POST | `/api/v1/requests/{pr_id}/lines/{line_id}/normalize` | Confirm/correct item normalization | intake |
 | POST | `/api/v1/requests/{pr_id}/submit` | Mark a requisition ready for RFQ creation | intake |
 | GET | `/api/v1/retention` | Data retention policies | admin |
@@ -485,8 +508,8 @@ The table below is generated from the live OpenAPI schema of the running applica
 | GET | `/api/v1/rfqs` | List RFQs | rfq |
 | POST | `/api/v1/rfqs` | Create an RFQ from a requisition | rfq |
 | GET | `/api/v1/rfqs/board` | Kanban board grouped by stage with deadline chips | rfq |
-| PATCH | `/api/v1/rfqs/{rfq_id}` | Update RFQ settings / move stage on the board | rfq |
 | GET | `/api/v1/rfqs/{rfq_id}` | RFQ detail (lines, invitations, offers, messages, policy) | rfq |
+| PATCH | `/api/v1/rfqs/{rfq_id}` | Update RFQ settings / move stage on the board | rfq |
 | GET | `/api/v1/rfqs/{rfq_id}/channels` | Resolved channel and communication status per supplier | channels |
 | POST | `/api/v1/rfqs/{rfq_id}/close` | Close an RFQ | rfq |
 | GET | `/api/v1/rfqs/{rfq_id}/comparison` | Offer comparison matrix with TCO and weighted scores | rfq |
@@ -495,8 +518,8 @@ The table below is generated from the live OpenAPI schema of the running applica
 | GET | `/api/v1/rfqs/{rfq_id}/messages` | Thread timeline for an RFQ (all suppliers) | rfq |
 | POST | `/api/v1/rfqs/{rfq_id}/messages` | Send a manual message to a supplier | rfq |
 | POST | `/api/v1/rfqs/{rfq_id}/negotiate` | Draft (and optionally send) a policy-checked counter-offer | rfq |
-| PUT | `/api/v1/rfqs/{rfq_id}/policy` | Create a versioned negotiation policy | rfq |
 | GET | `/api/v1/rfqs/{rfq_id}/policy` | Active negotiation policy | rfq |
+| PUT | `/api/v1/rfqs/{rfq_id}/policy` | Create a versioned negotiation policy | rfq |
 | GET | `/api/v1/rfqs/{rfq_id}/preview` | Template preview (AR/EN) before sending | rfq |
 | POST | `/api/v1/rfqs/{rfq_id}/recommend` | Top-3 recommendation with traceable justification | rfq |
 | POST | `/api/v1/rfqs/{rfq_id}/reminders` | Run the reminder cadence for this RFQ | rfq |
@@ -540,8 +563,8 @@ The table below is generated from the live OpenAPI schema of the running applica
 | POST | `/api/v1/users` | Create a tenant user | identity |
 | PATCH | `/api/v1/users/{user_id}` | Update a tenant user | identity |
 | GET | `/api/v1/voice-calls/{call_id}` | Voice call console state | rfq |
-| POST | `/api/v1/voice/calls` | Place an outbound AI call (disclosure + consent) | channels |
 | GET | `/api/v1/voice/calls` | Call log for an RFQ (or the whole tenant) | channels |
+| POST | `/api/v1/voice/calls` | Place an outbound AI call (disclosure + consent) | channels |
 | GET | `/api/v1/voice/calls/{call_id}` | Call console: transcript, policy turns and extraction | channels |
 | GET | `/api/v1/voice/features` | Which voice features are enabled for this tenant | channels |
 | GET | `/health` | Liveness probe | system |
