@@ -60,7 +60,7 @@ async def find_user(session: AsyncSession, email: str, tenant_slug: str | None =
     so nothing else in the request gains cross-tenant access.
     """
     from app.core.config import settings
-    from app.db.session import auth_session_scope
+    from app.db.session import auth_session_scope, bind_tenant
 
     if settings.auth_database_url and session.bind is not None \
             and session.bind.dialect.name == "postgresql":
@@ -69,7 +69,11 @@ async def find_user(session: AsyncSession, email: str, tenant_slug: str | None =
         if ids is None:
             return None
         user_id, tenant_id = ids
-        session.info["tenant_id"] = tenant_id  # bind RLS before loading the row
+        # `bind_tenant`, not `session.info[...]`: the dict is only re-applied by the after_begin hook,
+        # and on a session whose transaction is already open that hook has fired. Setting the dict
+        # alone would leave the GUC unset, hide the user row, and answer "invalid email or password"
+        # with nothing in the log to say why.
+        await bind_tenant(session, tenant_id)
         user = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
         tenant = (await session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
         return (user, tenant) if user and tenant else None
@@ -78,7 +82,7 @@ async def find_user(session: AsyncSession, email: str, tenant_slug: str | None =
     if ids is None:
         return None
     user_id, tenant_id = ids
-    session.info["tenant_id"] = tenant_id
+    await bind_tenant(session, tenant_id)
     user = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     tenant = (await session.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
     return (user, tenant) if user and tenant else None

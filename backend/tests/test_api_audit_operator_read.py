@@ -14,13 +14,22 @@ from GENESIS and reporting the trail as tampered.
 """
 from __future__ import annotations
 
+import os
 import uuid
 
+import pytest
 from sqlalchemy import select
 from tenant_db import bound_session, tenant_id_for
 
 from app.db.models.entities import AuditLog
 from app.services.audit import audit, verify_chain
+
+#: The platform row is invisible to the application role because of a policy; on SQLite there is none,
+#: so that one assertion would be meaningless. The rest skip through the `operator_db` fixture.
+prepared_only = pytest.mark.skipif(
+    os.environ.get("TEST_DATABASE_PREPARED") != "1",
+    reason="the application role cannot read platform rows because of row-level security",
+)
 
 
 async def _platform_row(action: str = "channel.unknown_recipient") -> str:
@@ -64,6 +73,7 @@ async def test_the_operator_cannot_read_a_tenant_row(operator_db):
     assert visible and set(visible) == {None}
 
 
+@prepared_only
 async def test_the_application_role_cannot_read_a_platform_row():
     row_id = await _platform_row()
 

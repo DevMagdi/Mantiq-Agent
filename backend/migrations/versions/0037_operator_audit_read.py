@@ -31,15 +31,15 @@ a number that matches no tenant, a sign-in that failed before anybody was known)
 from __future__ import annotations
 
 from collections.abc import Sequence
-from pathlib import Path
 
 from alembic import op
 
 revision: str = "0037_operator_audit_read"
+# The portal branch owns 0036_portal_token_tenant_lookup and lands in the same rollup as this
+# migration, so this chains onto it and the rollup has one head. On this branch on its own that
+# revision is not present, so `alembic upgrade head` stops until the two are in one tree: that is the
+# cost of not having two heads in the rollup, and it is why this file is verified in the rollup shape.
 
-#: The portal branch owns 0036_portal_token_tenant_lookup and is on this tree now, so this migration
-#: chains onto it and the tree has one head. (While the two lived on separate branches this was a
-#: conditional on whether 0036 was present; the constant is the real answer.)
 down_revision: str | None = "0036_portal_token_tenant_lookup"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

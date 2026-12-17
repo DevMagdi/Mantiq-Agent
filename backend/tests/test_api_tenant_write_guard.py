@@ -15,6 +15,7 @@ wrong quietly, so both are asserted rather than described.
 """
 from __future__ import annotations
 
+import os
 import uuid
 
 import pytest
@@ -23,6 +24,13 @@ from sqlalchemy.exc import ProgrammingError
 from tenant_db import bound_session, tenant_id_for, unbind
 
 from app.db.models.entities import Supplier
+
+#: Everything here is about what the policies do, and SQLite has no policies: the whole module would
+#: be asserting nothing there.
+pytestmark = pytest.mark.skipif(
+    os.environ.get("TEST_DATABASE_PREPARED") != "1",
+    reason="row-level security is what catches a Core statement, and SQLite has none",
+)
 
 
 async def test_a_core_insert_on_an_unbound_session_is_refused_by_the_policies():
