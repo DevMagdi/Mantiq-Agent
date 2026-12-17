@@ -42,6 +42,10 @@ async def send_purchase_order(session: AsyncSession, tenant: Tenant, po: Purchas
                               actor_id: str | None, actor_label: str = "", to: str | None = None,
                               transport=None) -> dict:
     """Email the order's PDF to the supplier. Raises NotConfigured / NoRecipient before touching state."""
+    if po.status == "cancelled":
+        # Sending a cancelled order to its supplier would ask them to deliver something the company
+        # has already given back.
+        return {"ok": False, "error": f"Purchase order {po.code} was cancelled and cannot be sent."}
     sender = await email_config.sender_for(session, tenant)  # NotConfigured if the tenant has no sender
     supplier = (await session.execute(
         select(Supplier).where(Supplier.id == po.supplier_id))).scalar_one_or_none()
@@ -84,6 +88,9 @@ def _now():
 
 async def can_send(session: AsyncSession, tenant: Tenant, po: PurchaseOrder) -> dict:
     """Why the send action is enabled or not, so the screen can disable it with a reason."""
+    if po.status == "cancelled":
+        return {"allowed": False, "reason": (f"Purchase order {po.code} was cancelled and cannot be "
+                                              "sent to the supplier.")}
     try:
         await email_config.sender_for(session, tenant)
     except email_provider.NotConfigured as exc:

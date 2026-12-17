@@ -160,3 +160,45 @@ async def test_a_credit_note_reduces_the_spend_without_reversing_the_invoice():
             session, tenant, invoice, number=f"CN-{uuid.uuid4().hex[:6]}", amount="900",
             reason="too much", actor_id=None)
         assert too_much["ok"] is False and "exceeds" in too_much["error"], too_much
+
+
+async def test_releasing_a_cancelled_document_reads_the_ledger_not_the_requisition():
+    """A cancellation has to work when the requisition behind the order is gone.
+
+    `release_document` finds the budget through the requisition; if that row has been removed or
+    recoded there is nothing to find and the order would keep holding its money for ever. The ledger
+    the order itself wrote is the durable record, so `release_reference` reads that instead — and it
+    gives back only what is still open once the receipts have consumed their share.
+    """
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        budget = await _budget(session, tenant)
+        await session.commit()
+        row = (await session.execute(select(Budget).where(Budget.id == budget.id))).scalar_one()
+        await budget_service.commit(session, tenant, row, amount=Decimal("1000"),
+                                    ref_type="purchase_order", ref_id="po-cancel")
+        await budget_service.consume(session, tenant, row, amount=Decimal("400"),
+                                     ref_type="receipt", ref_id="gr-cancel")
+        await session.commit()
+
+        released = await budget_service.release_reference(
+            session, tenant, ref_type="purchase_order", ref_id="po-cancel",
+            consumed_refs=[("receipt", "gr-cancel")], reason="order cancelled")
+        await session.commit()
+
+        assert released["released"] is True, released
+        assert Decimal(released["amount"]) == Decimal("600"), released
+        assert Decimal(released["consumed_kept"]) == Decimal("400"), released
+        state = await budget_service.budget_state(session, tenant.id, budget.id)
+        assert state["committed"] == Decimal("0"), state
+        assert state["consumed"] == Decimal("400"), state
+        assert state["available"] == state["amount"] - Decimal("400"), state
+
+        # Twice is once: the second call finds nothing open and writes no second release.
+        again = await budget_service.release_reference(
+            session, tenant, ref_type="purchase_order", ref_id="po-cancel",
+            consumed_refs=[("receipt", "gr-cancel")], reason="order cancelled")
+        await session.commit()
+        assert again["released"] is False, again
+        state = await budget_service.budget_state(session, tenant.id, budget.id)
+        assert state["committed"] == Decimal("0"), state

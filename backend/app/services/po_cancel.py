@@ -1,0 +1,416 @@
+"""Cancelling an issued purchase order (FR-PO-5).
+
+The order was not cancellable at all: a wrong award was corrected with money (a credit note plus a
+second order) and the first one stood for ever, holding its budget commitment and its place in every
+total. This module makes the order itself cancellable, without pretending that what already happened
+did not happen.
+
+Three rules shape it.
+
+1. **Any circumstance, never a lie.** An order can be cancelled from any live status, and from
+   ``closed`` too. What changes with the state is not *whether* it can be cancelled but what the
+   cancellation leaves behind: nothing to unwind when the supplier has not delivered, a goods return
+   when the warehouse has the goods, a supplier credit when an invoice was recorded. Goods cannot be
+   un-received and an invoice cannot be un-issued, so the order is marked cancelled and the paper it
+   produced is routed to a return or a credit, never erased.
+2. **The money follows the goods.** The commitment the order still holds goes back to the budget
+   (``release``). What a receipt already consumed stays consumed, because the goods did arrive and
+   the money is spent; it only comes back when the goods go back or the supplier credits them. A
+   cancellation that released the consumed part would report money as free that is already gone.
+3. **The same authority that approved the award, and nobody below it.** The gate is
+   ``approval.authority`` on the step that committed the award, so role, delegation, segregation of
+   duties and the approver's own limit all apply exactly as they did when the order was issued.
+
+The obligations are *derived* from the receipts and invoices every time they are read, never frozen
+into the cancellation row: a credit note recorded later closes its obligation on the same screen
+without anybody editing the cancellation.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services.audit import audit
+from app.db.models.entities import (
+    RFQ,
+    Approval,
+    GoodsReceipt,
+    PurchaseOrder,
+    PurchaseRequisition,
+    SupplierCreditNote,
+    SupplierInvoice,
+    Tenant,
+    User,
+)
+from app.services import approval as approval_service
+from app.services import budget as budget_service
+from app.services import numbers, p2p
+from app.services.common import lock_for_update, notify, notify_role
+
+log = logging.getLogger("procureai.po_cancel")
+
+CANCELLED = "cancelled"
+
+#: The order's own statuses, in the order the delivery passes through them. `cancelled` is not part
+#: of the delivery axis: it is a second, terminal outcome that any of them can end in.
+CANCELLABLE_STATUSES = ("issued", "in_transit", "partially_received", "received", "confirmed", "closed")
+
+#: What the cancellation leaves behind. The screen reads this to tell the truth about the state.
+ROUTE_NOTHING = "nothing_to_unwind"
+ROUTE_RETURN = "return_goods"
+ROUTE_CREDIT = "credit_invoice"
+ROUTE_RETURN_AND_CREDIT = "return_goods_and_credit_invoice"
+
+#: Invoices that still owe the tenant something after the order was cancelled. A void invoice owes
+#: nothing; a paid one owes a refund rather than a credit, which the screen says in words.
+OPEN_INVOICE_STATUSES = ("received", "matched", "mismatched", "incomplete", "disputed",
+                         "approved", "partially_paid", "paid")
+
+
+async def award_approval(session: AsyncSession, tenant: Tenant, po: PurchaseOrder) -> Approval | None:
+    """The approval step that committed the award this order came from.
+
+    The committing step is the last one in the chain, which is why it is the highest ``step_no`` and
+    not the first row: an earlier step reviewed the award, only the last one obliged the company.
+    """
+    if not po.rfq_id:
+        return None
+    return (await session.execute(
+        select(Approval).where(Approval.tenant_id == tenant.id, Approval.rfq_id == po.rfq_id,
+                               Approval.status == "approved")
+        .order_by(Approval.step_no.desc()).limit(1)
+    )).scalars().first()
+
+
+async def _requisition(session: AsyncSession, tenant: Tenant, po: PurchaseOrder):
+    if not po.rfq_id:
+        return None
+    rfq = (await session.execute(
+        select(RFQ).where(RFQ.id == po.rfq_id, RFQ.tenant_id == tenant.id))).scalar_one_or_none()
+    if rfq is None or not rfq.pr_id:
+        return None
+    return (await session.execute(
+        select(PurchaseRequisition).where(PurchaseRequisition.id == rfq.pr_id,
+                                          PurchaseRequisition.tenant_id == tenant.id)
+    )).scalar_one_or_none()
+
+
+async def cancel_authority(session: AsyncSession, tenant: Tenant, po: PurchaseOrder,
+                           user: User) -> dict:
+    """Whether this user may cancel this order, and why not when they may not.
+
+    The authority is the award's own: the committing step's role (or a delegation to this user), the
+    segregation-of-duties rule, and the approver's limit against the order's amount. There is no
+    administrator bypass, for the same reason there is none on the award itself.
+
+    Two things keep that from stranding an order:
+
+    * an order with no approval on record (seeded, imported, or raised before approvals existed) is
+      held to the limit an award of its size would need today;
+    * if the award's authority no longer exists — the step role is held by nobody whose limit still
+      covers this order, which happens when a limit is lowered after the order was issued — the same
+      limit test takes over, and the audit row records that this is the basis. An order the company
+      cannot give back would be worse than the drift it came from.
+    """
+    approval = await award_approval(session, tenant, po)
+    if approval is not None:
+        rfq = (await session.execute(
+            select(RFQ).where(RFQ.id == approval.rfq_id))).scalar_one_or_none()
+        gate = await approval_service.authority(session, tenant, approval, rfq, user, committing=True)
+        if gate["ok"]:
+            return {**gate, "basis": "award_approval", "approval_id": approval.id,
+                    "approver_role": approval.approver_role}
+        holders = await qualified_holders(session, tenant, approval.approver_role,
+                                         Decimal(str(po.amount or 0)), po.currency)
+        if holders:
+            return {**gate, "basis": "award_approval", "approval_id": approval.id,
+                    "approver_role": approval.approver_role,
+                    "reasons": gate["reasons"] + [
+                        f"The order was committed by the {approval.approver_role} step; "
+                        f"{len(holders)} user(s) still hold that authority for this amount."]}
+        # Nobody holds the award's authority any more: fall through to the limit test rather than
+        # leaving the order uncancellable.
+        limit_gate = await _limit_gate(session, tenant, po, user)
+        return {**limit_gate,
+                "basis": "approval_limit_award_authority_gone",
+                "approver_role": approval.approver_role,
+                "reasons": limit_gate["reasons"]}
+
+    return {**(await _limit_gate(session, tenant, po, user)), "basis": "approval_limit"}
+
+
+async def qualified_holders(session: AsyncSession, tenant: Tenant, role_code: str, amount: Decimal,
+                            currency: str) -> list[str]:
+    """Active users who hold a role and an approval limit that still covers this amount."""
+    users = list((await session.execute(
+        select(User).where(User.tenant_id == tenant.id, User.is_active.is_(True))
+    )).scalars().all())
+    holders: list[str] = []
+    for candidate in users:
+        if role_code not in [str(role) for role in (candidate.roles or [])]:
+            continue
+        limit = await approval_service.effective_limit(session, tenant, candidate, None)
+        if limit is not None and limit >= amount:
+            holders.append(candidate.id)
+    return holders
+
+
+async def _limit_gate(session: AsyncSession, tenant: Tenant, po: PurchaseOrder,
+                      user: User) -> dict:
+    """The limit an award of this size would need, applied to a cancellation."""
+    roles = [str(role) for role in (user.roles or [])]
+    limit = await approval_service.effective_limit(session, tenant, user, None)
+    reasons: list[str] = []
+    codes: list[str] = []
+    if not roles:
+        codes.append("NO_ROLE")
+        reasons.append("This user holds no role, so it cannot cancel an order.")
+    if limit is None:
+        codes.append(approval_service.LIMIT_NOT_CONFIGURED)
+        reasons.append("No approval limit is configured for this user's roles, so this order cannot "
+                       "be cancelled until an administrator sets one.")
+    elif Decimal(str(po.amount or 0)) > limit:
+        codes.append(approval_service.ABOVE_LIMIT)
+        reasons.append(f"The order is {numbers.fmt_amount(po.amount, po.currency, 'en')} and this "
+                       f"user's limit is {numbers.fmt_amount(limit, po.currency, 'en')}.")
+    return {"ok": not codes, "codes": codes, "reasons": reasons, "limit": limit,
+            "delegated": False, "committing": True}
+
+
+def receipt_value(po: PurchaseOrder, receipt: GoodsReceipt) -> Decimal:
+    """What the warehouse actually accepted on one receipt, at the order's own prices.
+
+    The same arithmetic the budget consumption used when the goods arrived, so the return figure and
+    the money it has to give back are the same number.
+    """
+    from app.services.receiving import po_lines
+
+    prices = {row["line_no"]: numbers.parse_decimal(row.get("unit_price")) or Decimal("0")
+              for row in po_lines(po)}
+    return numbers.money(sum(
+        ((numbers.parse_decimal(line.get("accepted_qty")) or Decimal("0"))
+         * prices.get(int(line.get("line_no") or 0), Decimal("0"))
+         for line in (receipt.lines or [])), Decimal("0")
+    ))
+
+
+async def obligations(session: AsyncSession, tenant: Tenant, po: PurchaseOrder, *,
+                      receipts: list[GoodsReceipt] | None = None,
+                      invoices: list[SupplierInvoice] | None = None) -> dict:
+    """What the cancelled order still owes the world, read from the documents themselves.
+
+    Two kinds, because two different things already happened and they are undone in two different
+    ways: goods that arrived have to go back (a return), and paper that was issued has to be credited
+    (a supplier credit note). Neither is ever cancelled out of existence.
+    """
+    if receipts is None:
+        receipts = list((await session.execute(
+            select(GoodsReceipt).where(GoodsReceipt.tenant_id == tenant.id,
+                                       GoodsReceipt.po_id == po.id)
+            .order_by(GoodsReceipt.created_at)
+        )).scalars().all())
+    if invoices is None:
+        invoices = list((await session.execute(
+            select(SupplierInvoice).where(SupplierInvoice.tenant_id == tenant.id,
+                                          SupplierInvoice.po_id == po.id)
+            .order_by(SupplierInvoice.created_at)
+        )).scalars().all())
+
+    returns: list[dict] = []
+    returns_value = Decimal("0")
+    for receipt in receipts:
+        if receipt.status not in {"received", "confirmed"}:
+            continue
+        value = receipt_value(po, receipt)
+        if value <= 0:
+            continue
+        returns_value += value
+        returns.append({
+            "receipt_id": receipt.id, "code": receipt.code, "status": receipt.status,
+            "value": str(value), "currency": po.currency,
+            "received_at": receipt.received_at.isoformat() if receipt.received_at else None,
+        })
+
+    credits: list[dict] = []
+    credits_value = Decimal("0")
+    credited_by_invoice = await _credited_by_invoice(session, tenant, [row.id for row in invoices])
+    for invoice in invoices:
+        if invoice.status not in OPEN_INVOICE_STATUSES:
+            continue
+        total = numbers.money(invoice.total)
+        credited = numbers.money(credited_by_invoice.get(invoice.id, Decimal("0")))
+        open_credit = numbers.money(max(total - credited, Decimal("0")))
+        if open_credit <= 0:
+            continue
+        credits_value += open_credit
+        credits.append({
+            "invoice_id": invoice.id, "number": invoice.number, "status": invoice.status,
+            "total": str(total), "credited": str(credited), "open_credit": str(open_credit),
+            "paid_amount": str(numbers.money(invoice.paid_amount)),
+            "currency": invoice.currency,
+            "refund": (numbers.parse_decimal(invoice.paid_amount) or Decimal("0")) > 0,
+        })
+
+    if returns and credits:
+        route = ROUTE_RETURN_AND_CREDIT
+    elif returns:
+        route = ROUTE_RETURN
+    elif credits:
+        route = ROUTE_CREDIT
+    else:
+        route = ROUTE_NOTHING
+    return {
+        "route": route,
+        "goods_returns": returns,
+        "invoice_credits": credits,
+        "goods_return_value": str(numbers.money(returns_value)),
+        "invoice_credit_value": str(numbers.money(credits_value)),
+        "currency": po.currency,
+        "nothing_to_unwind": route == ROUTE_NOTHING,
+    }
+
+
+async def _credited_by_invoice(session: AsyncSession, tenant: Tenant,
+                               invoice_ids: list[str]) -> dict[str, Decimal]:
+    if not invoice_ids:
+        return {}
+    from sqlalchemy import func
+
+    rows = (await session.execute(
+        select(SupplierCreditNote.invoice_id, func.coalesce(func.sum(SupplierCreditNote.amount), 0))
+        .where(SupplierCreditNote.tenant_id == tenant.id,
+               SupplierCreditNote.invoice_id.in_(invoice_ids))
+        .group_by(SupplierCreditNote.invoice_id)
+    )).all()
+    return {invoice_id: numbers.money(total) for invoice_id, total in rows}
+
+
+async def cancel_purchase_order(session: AsyncSession, tenant: Tenant, po: PurchaseOrder, *,
+                                user: User, reason: str, ip: str = "",
+                                request_id: str = "") -> dict:
+    """Cancel the order, give its commitment back and record what the cancellation leaves behind.
+
+    Idempotency and concurrency: the row is locked and the status re-read inside the lock, so two
+    cancellations arriving together produce one cancellation and one clean refusal, and the budget is
+    released once. The reason is mandatory: a cancellation with no reason is a row nobody can audit.
+    """
+    if not (reason or "").strip():
+        return {"ok": False, "code": "reason_required",
+                "error": "Cancelling a purchase order needs a reason: it is what the audit trail keeps."}
+    locked = await lock_for_update(session, PurchaseOrder, po.id, tenant_id=tenant.id)
+    if locked is not None:
+        po = locked
+    if po.status == CANCELLED:
+        return {"ok": False, "code": "already_cancelled",
+                "error": f"Purchase order {po.code} is already cancelled.",
+                "cancelled_at": po.cancelled_at.isoformat() if po.cancelled_at else None}
+    if po.status not in CANCELLABLE_STATUSES:
+        return {"ok": False, "code": "not_cancellable",
+                "error": f"A purchase order in status '{po.status}' cannot be cancelled."}
+
+    gate = await cancel_authority(session, tenant, po, user)
+    if not gate["ok"]:
+        await audit(session, tenant_id=tenant.id, action="po.cancel_refused", actor_id=user.id,
+                    actor_label=user.email, entity_type="purchase_order", entity_id=po.id,
+                    after={"code": po.code, "status": po.status, "codes": gate["codes"],
+                           "reasons": gate["reasons"],
+                           "limit": str(gate["limit"]) if gate["limit"] is not None else None,
+                           "basis": gate.get("basis"), "reason": reason[:300]},
+                    ip=ip, request_id=request_id)
+        await session.flush()
+        return {"ok": False, "code": "not_permitted",
+                "error": "; ".join(gate["reasons"]) or "This user cannot cancel this order.",
+                "codes": gate["codes"], "reasons": gate["reasons"],
+                "limit": str(gate["limit"]) if gate["limit"] is not None else None}
+
+    from_status = po.status
+    # Read what the order produced *before* the status changes, so the obligations describe the paper
+    # that exists rather than the paper the new status would allow.
+    before = await obligations(session, tenant, po)
+
+    po.status = CANCELLED
+    po.cancelled_at = datetime.now(UTC)
+    po.cancelled_by = user.id
+    po.cancel_reason = (reason or "").strip()[:1000]
+    po.cancelled_from_status = from_status
+    po.cancellation = {
+        "cancelled_at": po.cancelled_at.isoformat(),
+        "cancelled_by": user.id,
+        "cancelled_by_label": user.email,
+        "reason": po.cancel_reason,
+        "from_status": from_status,
+        "route": before["route"],
+        "obligations": before,
+        "authority": {"basis": gate.get("basis"), "approver_role": gate.get("approver_role"),
+                      "limit": str(gate["limit"]) if gate["limit"] is not None else None},
+    }
+    await session.flush()
+
+    # The commitment the order still holds goes back. What a receipt consumed does not: the goods are
+    # here, so the money is spent until they go back or the supplier credits them. The receipts are
+    # named because they are what consumed against the budget on this order's behalf.
+    released = await budget_service.release_reference(
+        session, tenant, ref_type="purchase_order", ref_id=po.id,
+        consumed_refs=[("receipt", row["receipt_id"]) for row in before["goods_returns"]],
+        actor_id=user.id, reason=f"order {po.code} cancelled: {po.cancel_reason}"[:400])
+    if released.get("released"):
+        await audit(session, tenant_id=tenant.id, action="budget.released_on_cancel",
+                    actor_id=user.id, actor_label=user.email, entity_type="purchase_order",
+                    entity_id=po.id,
+                    after={"code": po.code, "release": budget_service.jsonable(released)})
+
+    await audit(session, tenant_id=tenant.id, action="po.cancelled", actor_id=user.id,
+                actor_label=user.email, entity_type="purchase_order", entity_id=po.id,
+                after={"code": po.code, "amount": str(po.amount), "currency": po.currency,
+                       "from_status": from_status, "reason": po.cancel_reason,
+                       "route": before["route"],
+                       "goods_returns": [row["code"] for row in before["goods_returns"]],
+                       "invoice_credits": [row["number"] for row in before["invoice_credits"]],
+                       "released": released.get("amount", "0"),
+                       "released_currency": released.get("currency", po.currency),
+                       "consumed_kept": released.get("consumed_kept", "0"),
+                       "authority": po.cancellation["authority"]}, ip=ip, request_id=request_id)
+
+    body = (f"Cancelled by {user.email}: {po.cancel_reason}"
+            + (f" · {released.get('amount')} {released.get('currency') or po.currency} released"
+               if released.get("released") else ""))
+    await notify(session, tenant_id=tenant.id, user_id=po.created_by, kind="po_cancelled",
+                 title=f"PO {po.code} cancelled",
+                 title_ar=f"تم إلغاء أمر الشراء {po.code}",
+                 body=body, link=f"/purchase-orders/{po.id}", severity="warning")
+    if before["invoice_credits"]:
+        # Finance owns the credit: the order is cancelled but the supplier's paper is still out.
+        await notify_role(
+            session, tenant_id=tenant.id, role_code="finance_approver", kind="po_cancelled_credit_due",
+            title=f"PO {po.code} cancelled with invoices to credit",
+            title_ar=f"أُلغي أمر الشراء {po.code} وتوجد فواتير تحتاج إشعاراً دائناً",
+            body=(f"{len(before['invoice_credits'])} invoice(s), "
+                  f"{before['invoice_credit_value']} {before['currency']} open: "
+                  + ", ".join(row["number"] for row in before["invoice_credits"])),
+            link=f"/purchase-orders/{po.id}", severity="warning")
+    if before["goods_returns"]:
+        await notify_role(
+            session, tenant_id=tenant.id, role_code="warehouse", kind="po_cancelled_return_due",
+            title=f"PO {po.code} cancelled with goods to return",
+            title_ar=f"أُلغي أمر الشراء {po.code} وتوجد بضاعة ترد للمورد",
+            body=(f"{len(before['goods_returns'])} receipt(s), "
+                  f"{before['goods_return_value']} {before['currency']}: "
+                  + ", ".join(row["code"] for row in before["goods_returns"])),
+            link=f"/purchase-orders/{po.id}", severity="warning")
+    await p2p.touch(session, tenant.id, po, actor_id=user.id, source="po_cancelled")
+
+    return {
+        "ok": True, "id": po.id, "code": po.code, "status": po.status,
+        "cancelled_at": po.cancelled_at.isoformat(), "cancelled_by": user.id,
+        "cancelled_by_label": user.email, "reason": po.cancel_reason,
+        "from_status": from_status, "route": before["route"],
+        "budget": {"released": released.get("amount", "0"),
+                   "currency": released.get("currency", po.currency),
+                   "consumed_kept": released.get("consumed_kept", "0"),
+                   "movements": released.get("movements", [])},
+        "obligations": before,
+    }

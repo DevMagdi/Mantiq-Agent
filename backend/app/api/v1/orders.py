@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 
 from app.api.deps import Context, require, tenant_row
 from app.api.v1.pagination import Page, paged
-from app.core.errors import Conflict, ValidationFailed
+from app.core.errors import Conflict, Forbidden, ValidationFailed
 from app.db.models.entities import (
     RFQ,
     GoodsReceipt,
@@ -22,7 +22,7 @@ from app.db.models.entities import (
     Supplier,
     SupplierInvoice,
 )
-from app.services import invoicing, numbers, po_send, receiving
+from app.services import invoicing, numbers, po_cancel, po_send, receiving
 from app.services.audit import audit
 from app.services.po import export_to_erp, po_excel, po_pdf
 
@@ -36,6 +36,9 @@ PO_STATUS_LABELS = {
     "received": ("Received by warehouse", "تم استلام المخزن"),
     "confirmed": ("Confirmed by requester", "مؤكد من الطالب"),
     "closed": ("Closed", "مغلق"),
+    # A second terminal outcome, not a step on the delivery axis: the order can be cancelled from any
+    # status, and `cancelled_from_status` says which one it came from.
+    "cancelled": ("Cancelled", "ملغى"),
 }
 
 
@@ -73,6 +76,13 @@ def _po_summary(po: PurchaseOrder) -> dict:
         "status_label": label_en, "status_label_ar": label_ar,
         "issued_at": po.issued_at, "closed_at": po.closed_at, "erp_status": po.erp_status,
         "lines": len(po.lines or []),
+        # The cancellation is part of the order's identity once it happened, so a list row carries it
+        # too: a screen that shows only "cancelled" and not why is a screen people phone each other
+        # about.
+        "cancelled_at": po.cancelled_at, "cancelled_by": po.cancelled_by,
+        "cancelled_from_status": po.cancelled_from_status or "",
+        "cancel_reason": po.cancel_reason or "",
+        "cancellation": po.cancellation or {},
     }
 
 
@@ -119,6 +129,17 @@ async def _timeline(ctx: Context, po: PurchaseOrder, receipts: list[GoodsReceipt
         events.append({"kind": "closed", "at": po.closed_at, "actor": po.created_by,
                        "label_en": "Purchase order closed", "label_ar": "تم إغلاق أمر الشراء",
                        "status": "closed", "done": True})
+    if po.cancelled_at:
+        # The cancellation is the last thing that happened to the order, and the timeline has to say
+        # it in the words that were given rather than only flip a status chip.
+        events.append({
+            "kind": "cancelled", "at": po.cancelled_at, "actor": po.cancelled_by,
+            "label_en": f"Purchase order cancelled from '{po.cancelled_from_status or 'issued'}'"
+                        + (f": {po.cancel_reason}" if po.cancel_reason else ""),
+            "label_ar": f"تم إلغاء أمر الشراء من حالة '{po.cancelled_from_status or 'issued'}'"
+                        + (f": {po.cancel_reason}" if po.cancel_reason else ""),
+            "status": "cancelled", "done": True,
+        })
     events.sort(key=lambda row: (row["at"] is None, row["at"] or datetime.min))
     return events
 
@@ -175,6 +196,18 @@ async def get_po(po_id: str, ctx: Context = Depends(require("po:read"))):
         if "ledger:read" in ctx.permissions
         else None
     )
+    cancelled = po.status == po_cancel.CANCELLED
+    # Whether this caller may cancel, and why not, so the screen can offer the button only when it
+    # would work and say what is missing when it would not. A caller without the permission gets no
+    # explanation, because there is no button for them to wonder about.
+    can_cancel, cancel_blocked_reason = False, ""
+    if "po:cancel" in ctx.permissions:
+        if cancelled:
+            cancel_blocked_reason = "This purchase order is already cancelled."
+        else:
+            gate = await po_cancel.cancel_authority(ctx.session, ctx.tenant, po, ctx.user)
+            can_cancel = bool(gate["ok"])
+            cancel_blocked_reason = "" if can_cancel else "; ".join(gate.get("reasons") or [])
     return {
         **_po_summary(po),
         "amount": str(po.amount), "currency": po.currency,
@@ -189,11 +222,54 @@ async def get_po(po_id: str, ctx: Context = Depends(require("po:read"))):
         "invoices": [invoicing.invoice_view(row) for row in invoices],
         "discrepancy": discrepancy,
         "supplier_balance": balance,
+        "can_cancel": can_cancel,
+        "cancel_blocked_reason": cancel_blocked_reason,
+        # What the cancellation still owes the world, re-derived from the documents themselves so a
+        # credit note or a return recorded later closes its line without editing the cancellation.
+        "cancellation_obligations": (
+            await po_cancel.obligations(ctx.session, ctx.tenant, po, receipts=receipts, invoices=invoices)
+            if cancelled else None
+        ),
         "next_status": {"issued": "in_transit", "in_transit": "partially_received",
                         "partially_received": "received", "received": "confirmed",
-                        "confirmed": "closed", "closed": None}.get(po.status),
+                        "confirmed": "closed", "closed": None,
+                        "cancelled": None}.get(po.status),
         "can_close": po.status == "confirmed",
     }
+
+
+class CancelIn(BaseModel):
+    # An unknown field is a 422, not a silently ignored word: `why` instead of `reason` used to be the
+    # kind of thing a client sends and nobody notices.
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/purchase-orders/{po_id}/cancel",
+             summary="Cancel a purchase order, whatever it has already produced")
+async def cancel_purchase_order(po_id: str, payload: CancelIn,
+                                ctx: Context = Depends(require("po:cancel"))):
+    """Cancel the order. The authority check is inside the service, so every caller meets it."""
+    po = await _tenant_po(ctx, po_id)
+    result = await po_cancel.cancel_purchase_order(
+        ctx.session, ctx.tenant, po, user=ctx.user, reason=payload.reason,
+        ip=ctx.ip, request_id=ctx.request_id,
+    )
+    if not result.get("ok"):
+        code = result.get("code")
+        if code == "not_permitted":
+            # The refusal is committed first: an attempt to cancel an order without the authority that
+            # approved it is exactly what an auditor looks for, and a rollback would erase it.
+            await ctx.session.commit()
+            raise Forbidden(result.get("error") or "This user cannot cancel this purchase order.",
+                            extra={"codes": result.get("codes"), "reasons": result.get("reasons")})
+        if code == "reason_required":
+            raise ValidationFailed(result.get("error", "A reason is required."))
+        raise Conflict(result.get("error", "Cannot cancel this purchase order."),
+                       extra={"code": code, "cancelled_at": result.get("cancelled_at")})
+    await ctx.session.commit()
+    return result
 
 
 @router.post("/purchase-orders/{po_id}/ship", summary="Mark the purchase order as shipped by the supplier")
@@ -508,6 +584,8 @@ async def po_send_status(po_id: str, ctx: Context = Depends(require("po:export")
 @router.post("/purchase-orders/{po_id}/send", summary="Send the purchase order to the supplier by email")
 async def po_send_endpoint(po_id: str, ctx: Context = Depends(require("po:export"))):
     po = await _tenant_po(ctx, po_id)
+    if po.status == po_cancel.CANCELLED:
+        raise Conflict(f"Purchase order {po.code} was cancelled and cannot be sent to its supplier.")
     result = await po_send.send_purchase_order(ctx.session, ctx.tenant, po, actor_id=ctx.user_id)
     await ctx.session.commit()
     if not result["ok"]:

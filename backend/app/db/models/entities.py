@@ -829,6 +829,7 @@ class PurchaseOrder(Base, UUIDMixin, AuditMixin, TenantMixin):
     amount: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
     currency: Mapped[str] = mapped_column(String(3), default="EGP")
     # delivery lifecycle: issued -> in_transit -> partially_received -> received -> confirmed -> closed
+    # (or, from any of them, `cancelled`: see the cancellation columns below)
     status: Mapped[str] = mapped_column(String(20), default="issued")
     issued_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
@@ -842,6 +843,16 @@ class PurchaseOrder(Base, UUIDMixin, AuditMixin, TenantMixin):
     sent_to: Mapped[str] = mapped_column(String(255), default="")
     send_count: Mapped[int] = mapped_column(Integer, default=0)
     last_send_error: Mapped[str] = mapped_column(String(400), default="")
+    # Cancellation is a second, terminal outcome, not a step on the delivery axis: the order can be
+    # cancelled from any status, and `cancelled_from_status` keeps where it came from. These columns
+    # are a projection of the `po.cancelled` audit row so a screen can render the state without
+    # folding the trail; `cancellation` keeps the route and the obligations as they stood that moment,
+    # while the obligations themselves are re-derived from the receipts and invoices on every read.
+    cancelled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    cancelled_by: Mapped[str | None] = mapped_column(String(36))
+    cancel_reason: Mapped[str] = mapped_column(Text, default="")
+    cancelled_from_status: Mapped[str] = mapped_column(String(20), default="")
+    cancellation: Mapped[dict] = mapped_column(JSONVariant, default=dict)
 
 
 # =====================================================================  post-PO lifecycle

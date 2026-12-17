@@ -207,6 +207,12 @@ async def create_invoice(session: AsyncSession, tenant: Tenant, po: PurchaseOrde
     """Record a supplier invoice and immediately run the three-way match."""
     if not number.strip():
         return {"ok": False, "error": "An invoice number is required."}
+    if po.status == "cancelled":
+        # The order was given back; a supplier invoice against it is a commercial dispute, not a
+        # delivery to pay. Recording it here would consume budget the cancellation just released.
+        return {"ok": False, "error": (f"Purchase order {po.code} was cancelled: a supplier invoice "
+                                        "against it is handled as a credit or a dispute, not recorded "
+                                        "as a payable.")}
     if not lines:
         return {"ok": False, "error": "An invoice needs at least one line."}
     duplicate = (await session.execute(
@@ -400,6 +406,13 @@ async def approve_invoice(session: AsyncSession, tenant: Tenant, invoice: Suppli
                 "match": match}
     po = (await session.execute(
         select(PurchaseOrder).where(PurchaseOrder.id == invoice.po_id))).scalar_one_or_none()
+    if po is not None and po.status == "cancelled":
+        # Approving it would put a payable on the ledger for an order that no longer stands. The
+        # invoice stays recorded and matched so the paper is not lost, but the money is released by a
+        # credit note against the cancellation, never by an approval.
+        return {"ok": False, "code": "po_cancelled",
+                "error": (f"Purchase order {po.code} was cancelled, so invoice {invoice.number} cannot "
+                          "be approved for payment. Record a credit note against it instead.")}
     supplier = (await session.execute(select(Supplier).where(Supplier.id == invoice.supplier_id))).scalar_one_or_none()
     rfq = None
     if po:
