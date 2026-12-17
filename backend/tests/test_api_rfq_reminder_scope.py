@@ -8,12 +8,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from conftest import rfq_fixture
 from sqlalchemy import select
 
 from app.db.models.entities import RFQ, RFQSupplier
 from app.db.session import SessionLocal
-
-from conftest import rfq_fixture
 
 
 async def _two_rfqs(client, buyer, requester) -> tuple[str, str]:

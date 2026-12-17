@@ -12,8 +12,8 @@ from sqlalchemy import func, select
 
 from app.db.models.entities import (
     RFQ,
-    Offer,
     DataErasureRequest,
+    Offer,
     Supplier,
     SupplierContact,
     Tenant,

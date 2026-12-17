@@ -33,10 +33,9 @@ from app.db.models.entities import (
     VoiceCall,
 )
 from app.services import comparison, negotiation, numbers, voice
-from app.services.approval import award_commitment, offers_for_award
+from app.services.approval import award_commitment, escalate_overdue, offers_for_award, request_approval
 from app.services.approval import decide as approval_decide
 from app.services.approval import delegate as approval_delegate
-from app.services.approval import escalate_overdue, request_approval
 from app.services.common import notify
 from app.services.extraction import (
     ingest_inbound,

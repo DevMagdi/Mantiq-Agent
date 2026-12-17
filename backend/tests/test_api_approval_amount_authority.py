@@ -15,15 +15,12 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
-
-from app.db.models.entities import Approval, RFQ, RFQSupplier, Tenant
-from app.db.session import SessionLocal
-
 import pytest
-from sqlalchemy import delete
-
 from conftest import rfq_fixture
+from sqlalchemy import delete, func, select
+
+from app.db.models.entities import RFQ, Approval, RFQSupplier, Tenant
+from app.db.session import SessionLocal
 
 _CREATED: list[str] = []
 
