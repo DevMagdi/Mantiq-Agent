@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
-import pytest
 from sqlalchemy import select
 
-from app.db.models.entities import RFQ, WebFormToken
+from app.db.models.entities import RFQ, Supplier, WebFormToken
 from app.db.session import SessionLocal
 
 
@@ -82,13 +82,26 @@ async def test_unknown_and_expired_tokens_are_rejected(client) -> None:
 
 
 async def test_closed_rfq_form_is_refused(client, buyer) -> None:
+    """A link that outlives its RFQ must stop working, not quietly accept a quote.
+
+    The seed binds form tokens to open RFQs only, so this test used to skip whenever that stayed
+    true - which is always. A skipped test proves nothing, so the token is minted here instead: the
+    case under test is exactly a token whose RFQ has closed.
+    """
     async with SessionLocal() as session:
         rfq = (await session.execute(select(RFQ).where(RFQ.status == "closed"))).scalars().first()
-        token = (await session.execute(select(WebFormToken).where(WebFormToken.rfq_id == rfq.id))).scalars().first()
-    if not token:
-        pytest.skip("no token bound to a closed RFQ in the demo data")
-    resp = await client.get(f"/api/v1/public/form/{token.token}")
-    assert resp.status_code in (409, 422)
+        assert rfq is not None, "the demo seed must ship a closed RFQ for this test"
+        supplier = (await session.execute(select(Supplier).where(Supplier.tenant_id == rfq.tenant_id))).scalars().first()
+        assert supplier is not None
+        token = WebFormToken(
+            tenant_id=rfq.tenant_id, rfq_id=rfq.id, supplier_id=supplier.id,
+            token=f"closed-rfq-{uuid4().hex}", expires_at=datetime.now(UTC) + timedelta(days=7),
+        )
+        session.add(token)
+        await session.commit()
+        value = token.token
+    resp = await client.get(f"/api/v1/public/form/{value}")
+    assert resp.status_code in (409, 422), resp.text
 
 
 async def test_supplier_portal_link_and_profile(client, manager) -> None:
