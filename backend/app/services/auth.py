@@ -192,14 +192,25 @@ async def verify_mfa(session: AsyncSession, *, challenge_token: str, code: str, 
 
 
 async def refresh(session: AsyncSession, refresh_token: str, *, user_agent: str = "", ip: str = "") -> dict:
+    from app.db.session import bind_tenant
+
     try:
         payload = decode_token(refresh_token, "refresh")
     except ValueError as exc:
         raise Unauthorized("Session expired. Please sign in again.") from exc
+    # `refresh_session` is tenant-scoped and this route runs before anything has bound a tenant. With
+    # row-level security in force the read below matches nothing, so every refresh answered "Session
+    # revoked" and a session could never outlive its access token. The token carries the tenant it was
+    # issued for, so bind that first and then hold the row to it: a token cannot reach another
+    # tenant's session, and one that names a different user than its own row is refused outright.
+    tenant_id = payload.get("tenant_id") or ""
+    if not tenant_id:
+        raise Unauthorized("Session expired. Please sign in again.")
+    await bind_tenant(session, tenant_id)
     row = (await session.execute(
         select(RefreshSession).where(RefreshSession.jti == payload.get("jti"))
     )).scalar_one_or_none()
-    if not row or row.revoked_at:
+    if not row or row.revoked_at or row.tenant_id != tenant_id or row.user_id != payload.get("sub"):
         raise Unauthorized("Session revoked. Please sign in again.")
     if row.expires_at < datetime.now(UTC).replace(tzinfo=row.expires_at.tzinfo):
         raise Unauthorized("Session expired. Please sign in again.")
