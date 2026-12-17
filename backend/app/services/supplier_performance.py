@@ -67,6 +67,10 @@ DEFAULT_ON_TIME_GRACE_DAYS = 0
 DEFAULT_LIVE_WINDOW_DAYS = 365
 #: Default reporting period when a caller asks for a scorecard without one.
 DEFAULT_REPORT_WINDOW_DAYS = 180
+#: Evidence floor for the composite. Below these, a period holds too little to be scored: one receipt
+#: of one unit is not a 100% supplier, and the number would be quoted as if it were.
+DEFAULT_MIN_ORDERS = 3
+DEFAULT_MIN_RECEIPTS = 2
 
 DECISIONS = ("approved", "watch", "probation", "suspended", "no_change")
 COMPONENTS = ("quality", "otif", "invoice_accuracy")
@@ -81,6 +85,8 @@ class PerformanceConfig:
     on_time_grace_days: int
     live_window_days: int
     report_window_days: int
+    min_orders: int
+    min_receipts: int
 
 
 def _positive_float(raw: object) -> float | None:
@@ -109,6 +115,8 @@ def config(tenant: Tenant) -> PerformanceConfig:
         on_time_grace_days=grace_days,
         live_window_days=int(stored.get("live_window_days") or DEFAULT_LIVE_WINDOW_DAYS),
         report_window_days=int(stored.get("report_window_days") or DEFAULT_REPORT_WINDOW_DAYS),
+        min_orders=int(stored.get("min_orders") or DEFAULT_MIN_ORDERS),
+        min_receipts=int(stored.get("min_receipts") or DEFAULT_MIN_RECEIPTS),
     )
 
 
@@ -304,6 +312,10 @@ async def otif_metrics(session: AsyncSession, tenant_id: str, supplier_id: str, 
         "on_time_orders": on_time,
         "in_full_orders": in_full,
         "orders_without_promised_date": unmeasured,
+        # Orders in the period that exist but could not be measured: a missing promise is data the
+        # buyer can fix, not an absence of activity, and the scorecard says so instead of quietly
+        # renormalising it away.
+        "orders_in_period": len(measured) + unmeasured,
         "orders": measured,
     }
 
@@ -322,9 +334,17 @@ async def invoice_accuracy_metrics(session: AsyncSession, tenant_id: str, suppli
     matched = 0
     issue_counts: dict[str, int] = {}
     measured = 0
+    voided = 0
     for invoice in invoices:
+        if invoice.status == "void":
+            # A voided invoice is not a supplier failure: cancelling a wrong invoice and reissuing it
+            # is the behaviour we want, and a buyer's own wrong order must not follow them for ever.
+            voided += 1
+            continue
         result = invoice.match_result or {}
-        status = result.get("status")
+        # The first match, not the latest run: approval re-runs the match, and a "billing before
+        # anything was received" error is exactly what a later clean run would hide.
+        status = invoice.first_match_status or result.get("status")
         if status not in {MATCHED, "mismatch", "incomplete"}:
             continue  # never checked: not evidence either way
         measured += 1
@@ -342,7 +362,8 @@ async def invoice_accuracy_metrics(session: AsyncSession, tenant_id: str, suppli
         "score": round(score, 2) if score is not None else None,
         "invoices_measured": measured,
         "invoices_matched": matched,
-        "invoices_unchecked": len(invoices) - measured,
+        "invoices_unchecked": len(invoices) - measured - voided,
+        "invoices_voided": voided,
         "issue_counts": issue_counts,
     }
 
@@ -373,7 +394,46 @@ async def scorecard(session: AsyncSession, tenant: Tenant, supplier: Supplier, *
         weight = Decimal(str(cfg.weights[name]))
         weighted += Decimal(str(value)) * weight
         total_weight += weight
-    composite = float((weighted / total_weight).quantize(Decimal("0.01"))) if total_weight > 0 else None
+    provisional = float((weighted / total_weight).quantize(Decimal("0.01"))) if total_weight > 0 else None
+
+    # A number is only presented when the period supports it. One receipt of one unit, or one order,
+    # used to read as a confident 100; a new supplier is exactly the supplier with one receipt, so that
+    # was not an edge case but the common one. Below the floor the score is null and the counts are the
+    # answer.
+    orders_measured = metrics["otif"]["orders_measured"]
+    receipts = metrics["quality"]["receipts"]
+    invoices = metrics["invoice_accuracy"]["invoices_measured"]
+    enough = receipts >= cfg.min_receipts and orders_measured >= cfg.min_orders
+    composite = provisional if enough else None
+
+    days = max(1, round((end - start).total_seconds() / 86400))
+    sentence = (f"Based on {orders_measured} order(s), {receipts} receipt(s) and {invoices} invoice(s) "
+                f"over {days} days.")
+    gaps: list[str] = []
+    if metrics["otif"]["orders_without_promised_date"]:
+        gaps.append(f"{metrics['otif']['orders_without_promised_date']} order(s) in the period have no "
+                    "promised date, so on-time delivery is not measured for them")
+    if metrics["quality"]["receipts"] and metrics["quality"]["delivered_qty"] in {"0", "0.0000"}:
+        gaps.append("no delivered quantity is recorded, so quality has no denominator")
+    if not enough:
+        gaps.append(f"not enough evidence to score: at least {cfg.min_orders} measured orders and "
+                    f"{cfg.min_receipts} receipts are required")
+    if gaps:
+        sentence = sentence + " " + "; ".join(gaps).capitalize() + "."
+
+    evidence = {
+        "period_days": days,
+        "orders_measured": orders_measured,
+        "orders_in_period": metrics["otif"]["orders_in_period"],
+        "orders_without_promised_date": metrics["otif"]["orders_without_promised_date"],
+        "receipts": receipts,
+        "invoices_measured": invoices,
+        "meets_floor": enough,
+        "min_orders": cfg.min_orders,
+        "min_receipts": cfg.min_receipts,
+        "sentence": sentence,
+        "gaps": gaps,
+    }
 
     return {
         "supplier_id": supplier.id,
@@ -381,10 +441,12 @@ async def scorecard(session: AsyncSession, tenant: Tenant, supplier: Supplier, *
         "period": {"start": start.isoformat(), "end": end.isoformat()},
         "metrics": metrics,
         "score": composite,
+        "score_withheld": provisional is not None and not enough,
         "weights": {name: cfg.weights[name] for name in COMPONENTS},
         "weights_applied": {
             name: (cfg.weights[name] if metrics[name]["score"] is not None else None) for name in COMPONENTS
         },
+        "evidence": evidence,
         "on_time_grace_days": cfg.on_time_grace_days,
         "definitions": definitions(),
         "quality_in_force": quality_view(supplier),
@@ -485,6 +547,11 @@ async def record_review(session: AsyncSession, tenant: Tenant, supplier: Supplie
                 "review_id": existing.id}
 
     card = await scorecard(session, tenant, supplier, period_start=period_start, period_end=period_end)
+    if card["score"] is None:
+        # A verdict over a period with nothing in it is a judgement about nothing, and it would be the
+        # cheapest way to bury a bad quarter. Refused rather than recorded as advisory.
+        return {"ok": False, "error": ("This period holds no evidence to review: no measured order, "
+                                       "receipt or invoice falls inside it.")}
     review = SupplierPerformanceReview(
         tenant_id=tenant.id, supplier_id=supplier.id, period_start=period_start, period_end=period_end,
         decision=decision, score=(Decimal(str(card["score"])) if card["score"] is not None else None),
@@ -494,16 +561,16 @@ async def record_review(session: AsyncSession, tenant: Tenant, supplier: Supplie
     session.add(review)
     await session.flush()
 
-    applied = await recompute_quality(
-        session, tenant, supplier, reason=f"periodic review {period_start.date()} to {period_end.date()}",
-        actor_id=reviewer_id, actor_label=reviewer_label or "reviewer", actor_type="user",
-        period_start=period_start, period_end=period_end,
-    )
+    # The review records the period's figure; it does not replace the live measured rating. Overwriting
+    # it made a review a weaker gate than the override it bypassed: no reason required, no attribution,
+    # overlapping periods allowed, and the evidence it displaced no longer visible. Applying a period
+    # figure to the live rating goes through the override, which needs a name and a reason.
     await audit(session, tenant_id=tenant.id, action="supplier.review.recorded", actor_id=reviewer_id,
                 actor_label=reviewer_label, entity_type="supplier", entity_id=supplier.id,
                 after={"review_id": review.id, "decision": decision, "score": card["score"],
                        "period": card["period"], "notes": notes[:500]})
-    return {"ok": True, "review": review_view(review), "scorecard": card, "quality": applied["quality"]}
+    return {"ok": True, "review": review_view(review), "scorecard": card,
+            "quality_in_force": quality_view(supplier)}
 
 
 def review_view(review: SupplierPerformanceReview) -> dict:
@@ -560,6 +627,18 @@ async def clear_quality_override(session: AsyncSession, tenant: Tenant, supplier
     supplier.rating_quality_override_at = None
     if supplier.rating_quality_derived is not None:
         supplier.rating_quality = supplier.rating_quality_derived
+    else:
+        # No measured figure to go back to: fall back to the last rating that was not an override, and
+        # to zero when there is none. Leaving the cleared override in `rating_quality` was the defect:
+        # the number left the override columns but stayed in the score, under the wrong provenance.
+        previous = (await session.execute(
+            select(SupplierRatingHistory)
+            .where(SupplierRatingHistory.tenant_id == tenant.id,
+                   SupplierRatingHistory.supplier_id == supplier.id,
+                   SupplierRatingHistory.source != "manual_override")
+            .order_by(SupplierRatingHistory.created_at.desc()).limit(1)
+        )).scalar_one_or_none()
+        supplier.rating_quality = (previous.quality if previous is not None else Decimal("0"))
     from app.services.suppliers import recompute_score
 
     supplier.overall_score = recompute_score(supplier)

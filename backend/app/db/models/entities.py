@@ -954,6 +954,10 @@ class SupplierInvoice(Base, UUIDMixin, AuditMixin, TenantMixin):
     status: Mapped[str] = mapped_column(String(24), default="received")
     lines: Mapped[list] = mapped_column(JSONVariant, default=list)
     match_result: Mapped[dict] = mapped_column(JSONVariant, default=dict)
+    # The outcome of the *first* three-way match, written once in the same transaction that produced
+    # it and never overwritten. Approval re-runs the match and a rematch route exists, so reading the
+    # latest run lets the normal flow erase the very error class invoice accuracy exists to count.
+    first_match_status: Mapped[str] = mapped_column(String(24), default="")
     payment_suggestion: Mapped[dict] = mapped_column(JSONVariant, default=dict)
     approved_by: Mapped[str | None] = mapped_column(String(36))
     approved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

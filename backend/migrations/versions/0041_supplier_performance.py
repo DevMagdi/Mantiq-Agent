@@ -24,6 +24,8 @@ were all stored, and nothing joined them up. This revision adds the storage that
 * `supplier.rating_quality_override*` — a manual judgement kept beside the measured one, with its
   actor, reason and timestamp, so a screen can say which number is in force and who put it there
   instead of showing a field nobody can explain. The audit chain carries the same facts.
+* `supplier_invoice.first_match_status` — the outcome of the first three-way match, kept because the
+  approval flow re-runs the match and the latest run is not the evidence invoice accuracy is about.
 * `supplier_performance_review` — one row per period reviewed, with the metric snapshot the reviewer
   saw, so performance is judged over a period rather than as a lifetime average.
 
@@ -52,6 +54,8 @@ def upgrade() -> None:
     op.add_column("purchase_order", sa.Column("promised_at", sa.DateTime(timezone=True)))
     op.add_column("purchase_order", sa.Column("promised_source", sa.String(24), nullable=False,
                                                server_default=""))
+    op.add_column("supplier_invoice", sa.Column("first_match_status", sa.String(24), nullable=False,
+                                                 server_default=""))
     op.add_column("supplier", sa.Column("rating_quality_derived", sa.Numeric(5, 2)))
     op.add_column("supplier", sa.Column("rating_quality_override", sa.Numeric(5, 2)))
     op.add_column("supplier", sa.Column("rating_quality_override_by", sa.String(36)))
@@ -109,5 +113,6 @@ def downgrade() -> None:
     op.drop_column("supplier", "rating_quality_override_by")
     op.drop_column("supplier", "rating_quality_override")
     op.drop_column("supplier", "rating_quality_derived")
+    op.drop_column("supplier_invoice", "first_match_status")
     op.drop_column("purchase_order", "promised_source")
     op.drop_column("purchase_order", "promised_at")

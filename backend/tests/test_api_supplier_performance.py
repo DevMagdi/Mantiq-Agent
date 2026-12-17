@@ -59,28 +59,30 @@ async def _tenant(session) -> Tenant:
 
 
 async def _supplier_with_delivery(session) -> Supplier:
+    """A supplier with three delivered orders, so the scorecard clears its evidence floor."""
     tenant = await _tenant(session)
     supplier = Supplier(tenant_id=tenant.id, name=unique("API Perf Supplier"), country="EG",
                         rating_quality=Decimal("60"), overall_score=Decimal("60"))
     session.add(supplier)
     await session.flush()
-    po = PurchaseOrder(
-        tenant_id=tenant.id, code=unique("PO-API"), rfq_id="", supplier_id=supplier.id,
-        amount=Decimal("10000"), currency="EGP", status="received",
-        issued_at=datetime.now(UTC) - timedelta(days=20),
-        promised_at=datetime.now(UTC) - timedelta(days=8), promised_source="offer_lead_time",
-        lines=[{"description": "Rebar 12mm", "quantity": "90", "uom": "t", "unit_price": "100",
-                "line_total": "9000"}],
-    )
-    session.add(po)
-    await session.flush()
-    session.add(GoodsReceipt(
-        tenant_id=tenant.id, code=unique("GR-API"), po_id=po.id, supplier_id=supplier.id,
-        status="confirmed", received_at=datetime.now(UTC) - timedelta(days=9),
-        lines=[{"line_no": 1, "description": "Rebar 12mm", "uom": "t", "ordered_qty": "90",
-                "received_qty": "100", "accepted_qty": "90", "rejected_qty": "10", "condition": "ok"}],
-    ))
-    await session.flush()
+    for _ in range(3):
+        po = PurchaseOrder(
+            tenant_id=tenant.id, code=unique("PO-API"), rfq_id="", supplier_id=supplier.id,
+            amount=Decimal("9000"), currency="EGP", status="received",
+            issued_at=datetime.now(UTC) - timedelta(days=20),
+            promised_at=datetime.now(UTC) - timedelta(days=8), promised_source="offer_lead_time",
+            lines=[{"description": "Rebar 12mm", "quantity": "90", "uom": "t", "unit_price": "100",
+                    "line_total": "9000"}],
+        )
+        session.add(po)
+        await session.flush()
+        session.add(GoodsReceipt(
+            tenant_id=tenant.id, code=unique("GR-API"), po_id=po.id, supplier_id=supplier.id,
+            status="confirmed", received_at=datetime.now(UTC) - timedelta(days=9),
+            lines=[{"line_no": 1, "description": "Rebar 12mm", "uom": "t", "ordered_qty": "90",
+                    "received_qty": "100", "accepted_qty": "90", "rejected_qty": "10", "condition": "ok"}],
+        ))
+        await session.flush()
     return supplier
 
 
@@ -97,6 +99,8 @@ async def test_the_scorecard_returns_measured_metrics_with_their_definitions(cli
     assert body["metrics"]["invoice_accuracy"]["score"] is None
     # 90 quality and 100 OTIF, renormalised over their two weights: (90x0.4 + 100x0.4)/0.8 = 95.
     assert body["score"] == 95.0
+    assert body["evidence"]["meets_floor"] is True
+    assert "Based on 3 order(s)" in body["evidence"]["sentence"]
     assert body["definitions"]["quality"].startswith("Accepted quantity divided by delivered")
     # Nothing has recomputed the stored rating yet in this fixture: the scorecard's own quality is
     # measured live, while `quality_in_force` reports the rating currently on the supplier record.

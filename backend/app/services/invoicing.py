@@ -193,6 +193,10 @@ async def compute_match(session: AsyncSession, tenant: Tenant, invoice: Supplier
     }
     if persist:
         invoice.match_result = result
+        if not invoice.first_match_status:
+            # Written here, in the same flush as the match that produced it: a follow-up call would let
+            # the approval flow race this and leave the column empty for ever.
+            invoice.first_match_status = status
         if invoice.status in {"received", "matched", "mismatched", "incomplete", "disputed"}:
             invoice.status = "matched" if status == "matched" else "mismatched"
         await session.flush()
