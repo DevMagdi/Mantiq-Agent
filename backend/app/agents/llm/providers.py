@@ -183,14 +183,5 @@ class OpenAICompatibleProvider:
         )
 
 
-def env_configured_provider(provider: str, model: str, api_key: str, base_url: str,
-                            timeout: float = DEFAULT_TIMEOUT_SECONDS):
-    """Build a real provider from environment values; None when the selection is not real."""
-    if provider == "anthropic" and api_key:
-        # A gateway in front of Anthropic (LiteLLM, Azure-style proxy) is expressed with LLM_BASE_URL.
-        return AnthropicProvider(api_key, model, base_url or ANTHROPIC_DEFAULT_BASE, timeout=timeout)
-    if provider in {"openai", "openai_compatible", "self_hosted"}:
-        return OpenAICompatibleProvider(api_key, model, base_url or OPENAI_DEFAULT_BASE, timeout=timeout)
-    return None
 
 
