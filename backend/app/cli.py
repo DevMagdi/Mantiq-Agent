@@ -21,7 +21,22 @@ app = typer.Typer(help="ProcureAI operations CLI", no_args_is_help=True)
 
 
 def _run(coro):
-    return asyncio.run(coro)
+    """Run one command's coroutine on its own event loop and leave no connection behind.
+
+    The same rule `_run` in app/workers/tasks.py follows: an asyncpg connection belongs to the loop
+    that opened it, so the pool is disposed before the loop ends. Without it, a process that runs a
+    second command - a script, the test suite - checks a dead connection out of the pool and fails
+    with "attached to a different loop", which the SQLite fallback never shows.
+    """
+    from app.db.session import engine
+
+    async def _guarded():
+        try:
+            return await coro
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(_guarded())
 
 
 @app.command()
