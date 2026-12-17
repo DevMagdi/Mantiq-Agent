@@ -10,8 +10,8 @@ from sqlalchemy import select
 
 from app.api.deps import Context, require, require_any
 from app.api.v1.pagination import Page, paged
+from app.api.v1.uploads import read_upload
 from app.core.audit import audit
-from app.core.config import settings
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
     Attachment,
@@ -179,12 +179,10 @@ async def get_pr(pr_id: str, ctx: Context = Depends(require("pr:read"))):
 # ------------------------------------------------------------------ Excel intake
 @router.post("/intake/excel/preview", summary="Upload Excel/CSV and preview auto-mapping + validation")
 async def excel_preview(ctx: Context = Depends(require("pr:create")), file: UploadFile = File(...)):
-    data = await file.read()
-    if len(data) > settings.max_upload_mb * 1024 * 1024:
-        raise ValidationFailed(f"File exceeds {settings.max_upload_mb} MB.")
     filename = file.filename or "upload.xlsx"
     if not filename.lower().endswith((".xlsx", ".xls", ".xlsm", ".csv")):
         raise ValidationFailed("Only .xlsx, .xls, .xlsm and .csv are supported.")
+    data, filename = await read_upload(file, fallback_name=filename)
     payload = await intake.parse_spreadsheet(ctx.session, ctx.tenant, data=data, filename=filename)
     attachment = await intake.store_upload(ctx.session, ctx.tenant, data=data, filename=filename,
                                            payload=payload, uploaded_by=ctx.user_id)
@@ -244,9 +242,9 @@ async def intake_text(payload: TextIntakeIn, ctx: Context = Depends(require("pr:
 
 @router.post("/intake/voice", status_code=201, summary="Voice request via the STT adapter")
 async def intake_voice(ctx: Context = Depends(require("pr:create")), file: UploadFile = File(...)):
-    data = await file.read()
+    data, filename = await read_upload(file, fallback_name="voice.webm")
     pr, transcript = await intake.intake_voice(ctx.session, ctx.tenant, data=data,
-                                               filename=file.filename or "voice.webm",
+                                               filename=filename,
                                                requested_by=ctx.user_id)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="intake.voice", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="purchase_requisition", entity_id=pr.id,
@@ -257,11 +255,9 @@ async def intake_voice(ctx: Context = Depends(require("pr:create")), file: Uploa
 
 @router.post("/intake/scan", status_code=201, summary="Scanned / photographed request via OCR")
 async def intake_scan(ctx: Context = Depends(require("pr:create")), file: UploadFile = File(...)):
-    data = await file.read()
-    if len(data) > settings.max_upload_mb * 1024 * 1024:
-        raise ValidationFailed(f"File exceeds {settings.max_upload_mb} MB.")
+    data, filename = await read_upload(file, fallback_name="scan.png")
     pr, text = await intake.intake_scan(ctx.session, ctx.tenant, data=data,
-                                        filename=file.filename or "scan.png", requested_by=ctx.user_id)
+                                        filename=filename, requested_by=ctx.user_id)
     await ctx.session.commit()
     return {"id": pr.id, "code": pr.code, "status": pr.status, "ocr_text": text}
 
@@ -578,8 +574,8 @@ async def add_certification(supplier_id: str, payload: CertificationIn,
 
 @router.post("/suppliers/import", summary="Bulk import suppliers from Excel/CSV")
 async def import_suppliers(ctx: Context = Depends(require("supplier:import")), file: UploadFile = File(...)):
-    data = await file.read()
-    filename = (file.filename or "suppliers.xlsx").lower()
+    data, filename = await read_upload(file, fallback_name="suppliers.xlsx")
+    filename = filename.lower()
     if filename.endswith(".csv"):
         import csv
         import io
