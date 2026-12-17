@@ -18,6 +18,7 @@ from app.api.deps import (
     platform_context,
     require,
 )
+from app.api.v1.pagination import Page, paged
 from app.core.audit import audit, list_audit, verify_chain
 from app.core.config import settings
 from app.core.crypto import encrypt_text
@@ -41,7 +42,7 @@ from app.db.models.entities import (
     UsageEvent,
     User,
 )
-from app.services import analytics
+from app.services import analytics, features
 from app.services.billing_helpers import generate_invoice
 from app.services.common import usage_summary
 from app.services.portal import form_view, portal_view, submit_form, submit_portal
@@ -105,33 +106,33 @@ async def audit_verify(ctx: Context = Depends(require("audit:read"))):
 @router.get("/audit", summary="Append-only audit trail")
 async def audit_log(ctx: Context = Depends(require("audit:read")), action: str | None = None,
                     entity_type: str | None = None, entity_id: str | None = None,
-                    actor_type: str | None = None, page: int = 1, page_size: int = 50):
+                    actor_type: str | None = None, pager: Page = Depends(paged(50))):
     rows, total = await list_audit(ctx.session, ctx.tenant_id, action=action, entity_type=entity_type,
                                    entity_id=entity_id, actor_type=actor_type,
-                                   limit=page_size, offset=(page - 1) * page_size)
+                                   limit=pager.size, offset=pager.offset)
     return {"items": [{
         "id": row.id, "created_at": row.created_at, "actor_type": row.actor_type,
         "actor_label": row.actor_label, "action": row.action, "entity_type": row.entity_type,
         "entity_id": row.entity_id, "before": row.before, "after": row.after, "ip": row.ip,
         "request_id": row.request_id,
-    } for row in rows], "total": total, "page": page}
+    } for row in rows], "total": total, "page": pager.number, "page_size": pager.size}
 
 
 @router.get("/agent-runs", summary="Agent activity feed (prompt/tool/reasoning audit)")
 async def agent_runs(ctx: Context = Depends(require("audit:read")), kind: str | None = None,
-                     page: int = 1, page_size: int = 30):
+                     pager: Page = Depends(paged(30))):
     query = select(AgentRun).where(AgentRun.tenant_id == ctx.tenant_id)
     if kind:
         query = query.where(AgentRun.kind == kind)
     rows = list((await ctx.session.execute(
-        query.order_by(AgentRun.created_at.desc()).limit(page_size).offset((page - 1) * page_size)
+        query.order_by(AgentRun.created_at.desc()).limit(pager.size).offset(pager.offset)
     )).scalars().all())
     return {"items": [{
         "id": r.id, "kind": r.kind, "status": r.status, "model": r.model, "ref_type": r.ref_type,
         "ref_id": r.ref_id, "input_summary": r.input_summary, "output_summary": r.output_summary,
         "tokens_in": r.tokens_in, "tokens_out": r.tokens_out, "cost_usd": str(r.cost_usd),
         "latency_ms": r.latency_ms, "policy_decision": r.policy_decision, "created_at": r.created_at,
-    } for r in rows]}
+    } for r in rows], "page": pager.number, "page_size": pager.size}
 
 
 @router.get("/agent-runs/{run_id}", summary="Agent run detail with steps and tool calls")
@@ -182,9 +183,13 @@ async def notifications(ctx: Context = Depends(current_context), unread_only: bo
 
 @router.post("/notifications/{notification_id}/read", summary="Mark one notification read")
 async def mark_read(notification_id: str, ctx: Context = Depends(current_context)):
+    # The caller's own notifications and the tenant-wide ones: without the user filter a colleague's
+    # notification could be marked read by anyone in the tenant who knew its id.
     row = (await ctx.session.execute(
         select(Notification).where(Notification.id == notification_id,
-                                   Notification.tenant_id == ctx.tenant_id)
+                                   Notification.tenant_id == ctx.tenant_id,
+                                   (Notification.user_id == ctx.user_id)
+                                   | Notification.user_id.is_(None))
     )).scalar_one_or_none()
     if not row:
         raise NotFound("Notification not found.")
@@ -247,6 +252,13 @@ async def list_comments(ctx: Context = Depends(current_context), rfq_id: str | N
 
 
 # ------------------------------------------------------------------ tenant settings & admin
+#: Keys inside ``tenant.settings`` that belong to the platform, not to the tenant. They are hidden from
+#: ``GET /settings`` and refused by ``PATCH /settings``. ``wrapped_dek`` is the key that encrypts every
+#: secret this tenant stores (integration credentials, LLM keys, the mail password), so a merge from
+#: this endpoint could replace it and leave the tenant's own credentials undecryptable.
+RESERVED_TENANT_SETTINGS = frozenset({"wrapped_dek", "password_resets"})
+
+
 @router.get("/settings", summary="Tenant settings")
 async def get_settings(ctx: Context = Depends(require("settings:read"))):
     return {"tenant": {"id": ctx.tenant.id, "name": ctx.tenant.name, "slug": ctx.tenant.slug,
@@ -254,7 +266,7 @@ async def get_settings(ctx: Context = Depends(require("settings:read"))):
                        "currency": ctx.tenant.currency, "plan": ctx.tenant.plan_code,
                        "data_region": ctx.tenant.data_region},
             "settings": {k: v for k, v in (ctx.tenant.settings or {}).items()
-                         if k not in {"wrapped_dek", "password_resets"}}}
+                         if k not in RESERVED_TENANT_SETTINGS}}
 
 
 class SettingsIn(BaseModel):
@@ -270,7 +282,15 @@ async def patch_settings(payload: SettingsIn, ctx: Context = Depends(require("se
     changes = payload.model_dump(exclude_none=True)
     tenant_settings = dict(ctx.tenant.settings or {})
     if "settings" in changes:
-        tenant_settings.update(changes.pop("settings"))
+        incoming = changes.pop("settings")
+        reserved = sorted(RESERVED_TENANT_SETTINGS.intersection(incoming))
+        if reserved:
+            raise ValidationFailed(
+                f"{', '.join(reserved)} is managed by the platform and cannot be set as a tenant "
+                "setting.", code="settings_key_reserved",
+                extra={"reserved_keys": reserved},
+            )
+        tenant_settings.update(incoming)
     for key, value in changes.items():
         setattr(ctx.tenant, key, value)
     tenant_settings.setdefault("country", "EG")
@@ -759,7 +779,11 @@ async def capabilities(ctx: Context = Depends(current_context)):
         "features": {
             "sso": bool((ctx.tenant.settings or {}).get("sso", {}).get("enabled")),
             "self_hosted_llm": settings.llm_provider in {"self_hosted", "openai_compatible"},
-            "voice_calling": settings.telephony_provider != "fake" or True,
+            # Both halves matter: the tenant's feature flag and a telephony provider that can place a
+            # call. `settings.telephony_provider != "fake" or True` was always True, which told the
+            # operator that voice was live while every call went to the scripted fake.
+            "voice_calling": features.is_enabled(ctx.tenant, "voice_ai_calls")
+                             and settings.telephony_provider != "fake",
             "discovery_review_gate": bool((ctx.tenant.settings or {}).get("discovery_review_gate", True)),
         },
     }
@@ -850,17 +874,22 @@ async def public_form_submit(token: str, payload: dict = Body(...),
 @router.post("/public/form/{token}/upload", summary="Attach a file to a public quote")
 async def public_form_upload(token: str, file: UploadFile = File(...),
                              session: AsyncSession = Depends(get_session_dep)):
-    data = await file.read()
-    if len(data) > settings.max_upload_mb * 1024 * 1024:
-        raise ValidationFailed(f"File exceeds {settings.max_upload_mb} MB.")
-    view = await form_view(session, token)
-    result = await submit_form(session, token, {
-        "lines": [{"description": line["description"], "unit_price": "1", "quantity": line["quantity"],
-                   "uom": line["uom"]} for line in view["lines"]],
-        "notes": f"Attachment: {file.filename}",
-    })
-    await session.commit()
-    return result
+    """Not offered: the quote form takes prices, and a file on its own carries none.
+
+    This endpoint used to answer 200 and record a quotation with every line priced at 1. The uploaded
+    bytes were read, checked against the size limit and then dropped — never stored — while the line
+    validator downstream requires a positive price, so the route invented one. A quotation nobody
+    quoted then entered the verification queue and the comparison as a real offer.
+
+    Refusing is the honest answer until the file can be stored and parsed. The link is still resolved
+    first, so an unknown or expired token is a 404 like every other public route.
+    """
+    await form_view(session, token)
+    raise ValidationFailed(
+        "This form does not accept attachments. Enter your prices in the form; the buyer can attach "
+        "your file to the quotation.",
+        code="public_form_attachment_unsupported",
+    )
 
 
 @router.get("/public/supplier/{token}", summary="Supplier self-service profile page")

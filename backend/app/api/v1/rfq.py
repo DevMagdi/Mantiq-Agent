@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 from datetime import datetime
 from decimal import Decimal
 
@@ -12,6 +13,7 @@ from sqlalchemy import select
 
 from app.adapters.base import InboundMessage
 from app.api.deps import Context, require
+from app.api.v1.pagination import Page, paged
 from app.core.audit import audit
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
@@ -69,7 +71,7 @@ async def _tenant_rfq(ctx: Context, rfq_id: str) -> RFQ:
 # ------------------------------------------------------------------ RFQ CRUD
 @router.get("/rfqs", summary="List RFQs")
 async def list_rfqs(ctx: Context = Depends(require("rfq:read")), status: str | None = None,
-                    q: str | None = None, page: int = 1, page_size: int = 25):
+                    q: str | None = None, pager: Page = Depends(paged())):
     from sqlalchemy import func
 
     filters = [RFQ.tenant_id == ctx.tenant_id]
@@ -80,13 +82,13 @@ async def list_rfqs(ctx: Context = Depends(require("rfq:read")), status: str | N
     total = (await ctx.session.execute(select(func.count()).select_from(RFQ).where(*filters))).scalar_one()
     rows = list((await ctx.session.execute(
         select(RFQ).where(*filters).order_by(RFQ.created_at.desc())
-        .limit(page_size).offset((page - 1) * page_size)
+        .limit(pager.size).offset(pager.offset)
     )).scalars().all())
     return {"items": [{
         "id": r.id, "code": r.code, "title": r.title, "status": r.status, "mode": r.mode,
         "currency": r.currency, "deadline": r.deadline, "created_at": r.created_at,
         "sent_at": r.sent_at, "incoterm": r.incoterm,
-    } for r in rows], "total": int(total), "page": page, "page_size": page_size}
+    } for r in rows], "total": int(total), "page": pager.number, "page_size": pager.size}
 
 
 @router.get("/rfqs/board", summary="Kanban board grouped by stage with deadline chips")
@@ -436,7 +438,9 @@ async def simulate_reply(rfq_id: str, payload: SimulateReplyIn, ctx: Context = D
     )).scalar_one_or_none()
     if not supplier:
         raise NotFound("Supplier not found.")
-    base_price = Decimal(payload.unit_price) if payload.unit_price else Decimal("21500")
+    base_price = numbers.parse_decimal(payload.unit_price) if payload.unit_price else Decimal("21500")
+    if base_price is None or base_price <= 0:
+        raise ValidationFailed("unit_price must be a positive number.")
     attachments: list[tuple[str, bytes]] = []
     if payload.kind == "pdf":
         attachments.append(("quotation.pdf", _sample_pdf(supplier.name, str(base_price), payload.lead_time_days,
@@ -576,16 +580,28 @@ async def verify_extraction(extraction_id: str, ctx: Context = Depends(require("
     if not extraction:
         raise NotFound("Extraction not found.")
     await mark_extraction_verified(ctx.session, ctx.tenant, extraction, user_id=ctx.user_id)
-    rfq = (await ctx.session.execute(select(RFQ).where(RFQ.id == extraction.rfq_id))).scalar_one()
+    # `scalar_one()` on an extraction whose RFQ or supplier has gone raised NoResultFound, which the
+    # caller saw as a 500 after the extraction had already been marked verified.
+    rfq = (await ctx.session.execute(
+        select(RFQ).where(RFQ.id == extraction.rfq_id, RFQ.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if not rfq:
+        raise NotFound("The requisition for this extraction no longer has an RFQ.")
     from app.services.suppliers import rate_from_outcomes
 
-    supplier = (await ctx.session.execute(select(Supplier).where(Supplier.id == extraction.supplier_id))).scalar_one()
+    supplier = (await ctx.session.execute(
+        select(Supplier).where(Supplier.id == extraction.supplier_id,
+                               Supplier.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if not supplier:
+        raise NotFound("The supplier for this extraction no longer exists.")
     await rate_from_outcomes(ctx.session, ctx.tenant, supplier, responded=True, lead_time_days=None,
                              price_index=None)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="extraction.verified", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="extraction_result", entity_id=extraction.id,
                 ip=ctx.ip, request_id=ctx.request_id)
-    await ctx.session.commit()
+    # One transaction: committing the verification first and notifying afterwards left a verified
+    # offer whose buyer was never told whenever the second commit failed.
     await notify(ctx.session, tenant_id=ctx.tenant_id, user_id=rfq.buyer_id, kind="offer_verified",
                  title=f"Offer verified for {rfq.code}", title_ar=f"تم التحقق من عرض {rfq.code}",
                  link=f"/rfqs/{rfq.id}")
@@ -601,9 +617,24 @@ async def request_missing(extraction_id: str, ctx: Context = Depends(require("ne
     )).scalar_one_or_none()
     if not extraction:
         raise NotFound("Extraction not found.")
-    rfq = (await ctx.session.execute(select(RFQ).where(RFQ.id == extraction.rfq_id))).scalar_one()
-    supplier = (await ctx.session.execute(select(Supplier).where(Supplier.id == extraction.supplier_id))).scalar_one()
+    rfq = (await ctx.session.execute(
+        select(RFQ).where(RFQ.id == extraction.rfq_id, RFQ.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if not rfq:
+        raise NotFound("The requisition for this extraction no longer has an RFQ.")
+    supplier = (await ctx.session.execute(
+        select(Supplier).where(Supplier.id == extraction.supplier_id,
+                               Supplier.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if not supplier:
+        raise NotFound("The supplier for this extraction no longer exists.")
     result = await request_missing_info(ctx.session, ctx.tenant, rfq, supplier, extraction)
+    # This route messages a supplier; every other supplier-facing send in this module leaves a trail.
+    await audit(ctx.session, tenant_id=ctx.tenant_id, action="extraction.missing_info_requested",
+                actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="extraction_result",
+                entity_id=extraction.id,
+                after={"supplier_id": supplier.id, "ok": result.get("ok")}, ip=ctx.ip,
+                request_id=ctx.request_id)
     await ctx.session.commit()
     return result
 
@@ -747,6 +778,12 @@ async def comparison_matrix(rfq_id: str, ctx: Context = Depends(require("compari
 @router.put("/rfqs/{rfq_id}/weights", summary="Set comparison weights for this RFQ")
 async def set_weights(rfq_id: str, weights: dict[str, float], ctx: Context = Depends(require("rfq:update"))):
     rfq = await _tenant_rfq(ctx, rfq_id)
+    if not weights:
+        raise ValidationFailed("Provide at least one comparison weight.")
+    # `{"price": 2.0, "lead_time": -1.0}` sums to 1.0 and passed the sum check while scoring a slower
+    # delivery as better. A weight is a share of the score, so it is non-negative and finite.
+    if any((not math.isfinite(value)) or value < 0 for value in weights.values()):
+        raise ValidationFailed("Every weight must be a non-negative, finite number.")
     if abs(sum(weights.values()) - 1.0) > 0.05:
         raise ValidationFailed("Weights must sum to 1.0 (±0.05).")
     await comparison.update_weights(ctx.session, rfq, weights)

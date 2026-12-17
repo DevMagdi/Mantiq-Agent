@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, EmailStr, Field
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import Context, require
 from app.core.audit import audit
@@ -109,10 +110,14 @@ async def test_email_config(payload: TestEmailIn, ctx: Context = Depends(require
         raise NotConfiguredError(str(exc)) from exc
     sent_at = datetime.now(UTC)
     try:
-        result = email_provider.send(sender, to=[recipient], subject="Test email from MANTIQ",
-                                     body=("This is a test message from your procurement platform. "
-                                           "If you are reading it, the sender is configured correctly."),
-                                     reply_to=sender.reply_to)
+        # smtplib is blocking: an SMTP conversation can take the whole 20-second timeout, and running
+        # it on the event loop stalls every other request on the worker for that long.
+        result = await run_in_threadpool(
+            email_provider.send, sender, to=[recipient], subject="Test email from MANTIQ",
+            body=("This is a test message from your procurement platform. "
+                  "If you are reading it, the sender is configured correctly."),
+            reply_to=sender.reply_to,
+        )
     except email_provider.EmailError as exc:
         await audit(ctx.session, tenant_id=ctx.tenant_id, action="email_config.test_failed",
                     actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="tenant_email_config",

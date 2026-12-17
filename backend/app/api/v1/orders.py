@@ -9,10 +9,11 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 
 from app.api.deps import Context, require
+from app.api.v1.pagination import Page, paged
 from app.core.audit import audit
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
@@ -139,7 +140,7 @@ async def _timeline(ctx: Context, po: PurchaseOrder, receipts: list[GoodsReceipt
 @router.get("/purchase-orders", summary="List purchase orders")
 async def list_pos(ctx: Context = Depends(require("po:read")), status: str | None = None,
                    supplier_id: str | None = None, rfq_id: str | None = None,
-                   page: int = 1, page_size: int = 25):
+                   pager: Page = Depends(paged())):
     filters = [PurchaseOrder.tenant_id == ctx.tenant_id]
     if status:
         filters.append(PurchaseOrder.status == status)
@@ -151,7 +152,7 @@ async def list_pos(ctx: Context = Depends(require("po:read")), status: str | Non
     total = (await ctx.session.execute(
         select(func.count()).select_from(PurchaseOrder).where(*filters)
     )).scalar_one()
-    page_size, offset = 25 if not page_size else min(page_size, 200), (max(page, 1) - 1) * (page_size or 25)
+    page_size, offset = pager.size, pager.offset
     rows = list((await ctx.session.execute(
         select(PurchaseOrder).where(*filters).order_by(PurchaseOrder.created_at.desc())
         .limit(page_size).offset(offset)
@@ -170,7 +171,7 @@ async def list_pos(ctx: Context = Depends(require("po:read")), status: str | Non
         summary["supplier_name"] = supplier.name if supplier else ""
         summary["supplier_name_ar"] = (supplier.name_ar if supplier else "") or ""
         items.append(summary)
-    return {"items": items, "total": total, "page": page, "page_size": page_size}
+    return {"items": items, "total": total, "page": pager.number, "page_size": pager.size}
 
 
 @router.get("/purchase-orders/{po_id}", summary="Purchase order detail with the delivery lifecycle")
@@ -315,6 +316,18 @@ async def confirm_receipt(receipt_id: str, payload: ConfirmationIn,
 
 
 # ------------------------------------------------------------------ invoices & 3-way match
+def _decimal_text(value: str, *, field: str, positive: bool = False) -> str:
+    """A money or quantity field that must be a number the ledger can hold."""
+    parsed = numbers.parse_decimal(value)
+    if parsed is None:
+        raise ValueError(f"{field} must be a decimal number")
+    if parsed < 0:
+        raise ValueError(f"{field} must not be negative")
+    if positive and parsed == 0:
+        raise ValueError(f"{field} must be greater than zero")
+    return str(parsed)
+
+
 class InvoiceLineIn(BaseModel):
     # Same rule as the receipt line: an unknown field is a 422, not a silent zero.
     model_config = ConfigDict(extra="forbid")
@@ -324,6 +337,19 @@ class InvoiceLineIn(BaseModel):
     uom: str = ""
     quantity: str
     unit_price: str
+
+    # The service parses these with `parse_decimal(...) or Decimal("0")`, so a typo used to become a
+    # zero: an invoice line of "10x" quantities and "20 500" prices was recorded as 0 and then
+    # three-way matched as 0. The payload refuses what it cannot read instead.
+    @field_validator("quantity")
+    @classmethod
+    def _quantity_is_a_number(cls, value: str) -> str:
+        return _decimal_text(value, field="quantity", positive=True)
+
+    @field_validator("unit_price")
+    @classmethod
+    def _unit_price_is_a_number(cls, value: str) -> str:
+        return _decimal_text(value, field="unit_price")
 
 
 class InvoiceIn(BaseModel):
@@ -336,6 +362,13 @@ class InvoiceIn(BaseModel):
     invoice_date: datetime | None = None
     due_date: datetime | None = None
     notes: str = ""
+
+    @field_validator("tax_amount", "subtotal", "total")
+    @classmethod
+    def _amounts_are_numbers(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _decimal_text(value, field="amount")
 
 
 @router.get("/purchase-orders/{po_id}/invoices", summary="Supplier invoices for a purchase order")

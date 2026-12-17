@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.adapters.base import registry
 from app.api.deps import Context, require
+from app.api.v1.uploads import read_upload
 from app.core.audit import audit
 from app.core.errors import NotFound, ValidationFailed
 from app.db.models.entities import (
@@ -261,16 +262,16 @@ async def send_whatsapp_document(supplier_id: str, rfq_id: str = Query(...), cap
                                  ctx: Context = Depends(require("rfq:send"))):
     rfq = await _rfq(ctx, rfq_id)
     supplier = await _supplier(ctx, supplier_id)
-    data = await file.read()
+    data, filename = await read_upload(file, fallback_name="document.pdf")
     result = await whatsapp_channel.send_rich(
-        ctx.session, ctx.tenant, rfq=rfq, supplier=supplier, body=caption or file.filename or "",
-        kind="document", attachments=[{"filename": file.filename or "document.pdf", "data": data,
+        ctx.session, ctx.tenant, rfq=rfq, supplier=supplier, body=caption or filename,
+        kind="document", attachments=[{"filename": filename, "data": data,
                                        "mime": file.content_type or "application/pdf"}],
         author_type="user", author_id=ctx.user_id,
     )
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="whatsapp.document_sent",
                 actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="rfq", entity_id=rfq.id,
-                after={"supplier_id": supplier.id, "filename": file.filename,
+                after={"supplier_id": supplier.id, "filename": filename,
                        "ok": result.get("ok")}, ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
     return result
@@ -423,7 +424,12 @@ async def place_call(payload: CallIn, ctx: Context = Depends(require("voice:call
                                              "error": result["error"]}, ip=ctx.ip,
                     request_id=ctx.request_id)
         await ctx.session.commit()
-        return result
+        # The route is declared 201 Created, so returning a refusal here told the client a call
+        # existed when none had been placed. The refusal is a 422 carrying the service's own reason.
+        codes = result.get("codes") or []
+        raise ValidationFailed(result["error"],
+                               code=codes[0].lower() if codes else "voice_call_blocked",
+                               extra={"refusal_codes": codes})
     await ctx.session.commit()
     return result
 
@@ -489,7 +495,7 @@ async def assistant_transcribe(file: UploadFile = File(...), ask: bool = Query(F
     data = await file.read()
     stt = registry.resolve("stt")
     transcript = await stt.transcribe(data=data, filename=file.filename or "question.wav",
-                                      language="ar")
+                                      language=locale)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="assistant.transcribed",
                 actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="assistant_session",
                 after={"filename": file.filename, "chars": len(transcript.text),

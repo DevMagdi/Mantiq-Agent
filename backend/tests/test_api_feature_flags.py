@@ -93,9 +93,10 @@ async def test_a_disabled_voice_flag_stops_an_ai_call(client, buyer, requester, 
         response = await client.post("/api/v1/voice/calls", headers=buyer["headers"], json={
             "rfq_id": rfq_id, "supplier_id": supplier_id, "language": "ar-EG", "mode": "ai",
         })
+        # A refused call is a 422 now, not a 201 carrying ok:false.
+        assert response.status_code == 422, response.text
         body = response.json()
-        assert body["ok"] is False
-        assert "BLOCK_FEATURE_OFF" in body["codes"]
+        assert "BLOCK_FEATURE_OFF" in body["refusal_codes"]
     finally:
         await _set_flags(client, admin["headers"], voice_ai_calls=True)
 
