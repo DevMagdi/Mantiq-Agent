@@ -58,11 +58,10 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0040_contracts"
-# Provisional. Replace this literal with the seven-fixes 0039 revision id when it lands. It is a
-# literal and not a named constant because `tests/test_migrations_graph.py` reads `down_revision`
-# from the syntax tree without importing the module, which is what lets it report a broken graph
-# before anything has been migrated.
-down_revision: str | None = "0038_audit_chain_unique"
+# A literal, not a named constant: `tests/test_migrations_graph.py` reads `down_revision` from the
+# syntax tree without importing the module, which is what lets it report a broken graph before
+# anything has been migrated.
+down_revision: str | None = "0039_sanctions_not_configured"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
