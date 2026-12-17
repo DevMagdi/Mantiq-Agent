@@ -49,6 +49,8 @@ dev = [
   "redislite>=6.2",
   # In-process Redis for the shared rate-limiter tests (same wire semantics as redis-server).
   "fakeredis>=2.23",
+  # Property-based tests for the arithmetic that decides money, quantities and dates.
+  "hypothesis>=6.100",
 ]
 
 [project.scripts]
