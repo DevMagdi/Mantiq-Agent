@@ -80,11 +80,11 @@ jobs:
           LLM_PROVIDER: fake
           RATE_LIMIT_ENABLED: "false"
         # `rls_shape` marks the tests that assert row-level security is actually in force: a policy
-        # refusing an unbound write, and the connection really being the least-privilege role. SQLite
-        # has no policies and no pg_roles, so those tests cannot mean anything here and the job that
-        # can run them is `rls` (and, once the harness moves, `postgres-suite`). Deselecting them is
-        # not skipping a check: nothing else in this job covers that property, and pretending to on a
-        # backend that cannot express it is the failure this marker exists to prevent.
+        # refusing an unbound write, the connection really being the least-privilege role, the tenant
+        # GUC really set on the database. SQLite has no policies, no pg_roles and no GUC, so those
+        # tests cannot mean anything here; the `postgres-suite` job runs them, and runs everything
+        # else, as the role a deployment uses. Deselecting them is not skipping a check: pretending to
+        # on a backend that cannot express the property is the failure this marker exists to prevent.
         run: pytest tests -q -m "not rls_shape" --cov=app --cov-report=term-missing --cov-report=xml
 
       - name: Enforce the coverage floor
@@ -340,6 +340,168 @@ jobs:
                  tests/test_rls_policies.py -q --no-header \
             -o asyncio_default_test_loop_scope=session \
             -o asyncio_default_fixture_loop_scope=session
+
+  postgres-suite:
+    name: Whole suite on PostgreSQL as the least-privilege role (production shape)
+    runs-on: ubuntu-latest
+    # The `backend` job runs on SQLite, which has no row-level security at all: a fixture that writes
+    # without a tenant bound passes there and fails in a deployment, and a read that returns nothing
+    # looks exactly like "there is nothing there". This job is the shape `deploy/` actually runs - the
+    # API connects as `procureai_login`, every policy is forced - and it runs the *whole* suite that
+    # way, `rls_shape` tests included. Without it the production shape exists only as a command in a
+    # commit message and rots.
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: procureai
+          POSTGRES_PASSWORD: change-me
+          POSTGRES_DB: procureai
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U procureai -d procureai"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      # The owner migrates and seeds. The tests never connect as it: an owner connection is exempt
+      # from every policy, so a green run on it would prove nothing about tenant isolation.
+      OWNER_DATABASE_URL: postgresql+asyncpg://procureai:change-me@localhost:5432/procureai
+      # `procureai_login` inherits `procureai_app`: DML only, no DDL, subject to every tenant policy.
+      DATABASE_URL: postgresql+asyncpg://procureai_login:app-change-me@localhost:5432/procureai
+      # Sign-in happens before a tenant is known, so the one cross-tenant lookup runs on its own role.
+      AUTH_DATABASE_URL: postgresql+asyncpg://procureai_auth:auth-change-me@localhost:5432/procureai
+      # Says "the database is already prepared and this process is the least-privilege role"; the
+      # harness fails rather than skips when either half is missing.
+      TEST_DATABASE_PREPARED: "1"
+      TENANT_RLS_ENABLED: "true"
+      APP_ENV: test
+      SECRET_KEY: ci-secret-key-0123456789abcdef0123456789
+      ENCRYPTION_MASTER_KEY: ci-only-master-key-0123456789abcdef0123456789
+      LLM_PROVIDER: fake
+      RATE_LIMIT_ENABLED: "false"
+      ACCOUNTING_ENABLED: "true"
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      # The same three roles `deploy/initdb/10-app-role.sh` creates for a real deployment, and the same
+      # ones the `rls` job creates: `procureai_login` is a member of `procureai_app`, and migration
+      # 0010 only creates the latter when it is missing.
+      - name: Create the least-privilege application roles
+        env:
+          PGPASSWORD: change-me
+        run: |
+          psql -h 127.0.0.1 -U procureai -d procureai -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'procureai_app') THEN
+              CREATE ROLE procureai_app NOLOGIN;
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'procureai_login') THEN
+              CREATE ROLE procureai_login LOGIN PASSWORD 'app-change-me';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'procureai_auth') THEN
+              CREATE ROLE procureai_auth LOGIN PASSWORD 'auth-change-me' BYPASSRLS;
+            END IF;
+          END $$;
+          GRANT procureai_app TO procureai_login;
+          GRANT CONNECT ON DATABASE procureai TO procureai_login, procureai_auth;
+          GRANT USAGE ON SCHEMA public TO procureai_app, procureai_auth;
+          SQL
+
+      - name: Migrate as the owner
+        env:
+          DATABASE_URL: ${{ env.OWNER_DATABASE_URL }}
+        run: alembic upgrade head
+
+      - name: Seed the demo tenants as the owner
+        env:
+          DATABASE_URL: ${{ env.OWNER_DATABASE_URL }}
+        run: |
+          python -m app.cli bootstrap --demo
+          python -m app.cli seed-demo --slug nile
+
+      # A mis-set DATABASE_URL must fail here, never quietly fall back to SQLite: that fallback is how
+      # the gap this job closes stayed invisible for months.
+      - name: Preflight - the connection is the login role, on PostgreSQL 16, with policies in force
+        run: |
+          python - <<'PY'
+          import asyncio
+
+          from sqlalchemy import text
+
+          from app.core.config import settings
+          from app.db.session import SessionLocal
+
+          EXPECTED_TABLES = 79  # tenant-scoped tables with a forced policy as of migration 0031
+
+
+          async def main() -> None:
+              assert settings.database_url.startswith("postgresql"), (
+                  f"DATABASE_URL is {settings.database_url!r}: this job exists to run the production "
+                  f"shape and must never fall back to SQLite")
+              async with SessionLocal() as session:
+                  user, version, row_security = (await session.execute(text(
+                      "SELECT current_user, version(), current_setting('row_security')"
+                  ))).one()
+                  bypass, superuser = (await session.execute(text(
+                      "SELECT rolbypassrls, rolsuper FROM pg_roles WHERE rolname = current_user"
+                  ))).one()
+                  forced = (await session.execute(text(
+                      "SELECT count(*) FROM pg_class c JOIN pg_attribute a "
+                      "ON a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped "
+                      "WHERE c.relkind = 'r' AND c.relrowsecurity AND c.relforcerowsecurity"
+                  ))).scalar_one()
+              assert user == "procureai_login", f"the suite must run as procureai_login, not {user}"
+              assert not bypass and not superuser, f"{user} bypasses row level security"
+              assert version.startswith("PostgreSQL 16"), version
+              assert row_security == "on", f"row_security is {row_security!r}"
+              assert forced >= EXPECTED_TABLES, (
+                  f"only {forced} tenant-scoped tables carry a forced policy; expected at least "
+                  f"{EXPECTED_TABLES}")
+              print(f"{user} on {version.split(',')[0]}: row_security={row_security}, "
+                    f"{forced} tenant-scoped tables forced")
+
+
+          asyncio.run(main())
+          PY
+
+      # The whole suite, `rls_shape` tests included - running those under the application role is the
+      # point of the job. One event loop for the whole run: an asyncpg connection belongs to the loop
+      # that opened it, and pytest-asyncio's default is one loop per test.
+      #
+      # Argon2 is lowered for speed by the harness itself (conftest sets ARGON2_TIME_COST=1 and
+      # ARGON2_MEMORY_COST=8192 in the environment the app reads), the same way the SQLite job does;
+      # the production cost is asserted separately in tests/test_password_hashing.py.
+      - name: The whole suite in the production shape
+        run: |
+          pytest tests -q --no-header --junitxml=report.xml \
+            -o asyncio_default_test_loop_scope=session \
+            -o asyncio_default_fixture_loop_scope=session
+
+      # A total is the wrong gate: one module gaining tests hides another losing them, and a file that
+      # stops being collected leaves a green total behind. This compares every module against the
+      # committed per-file baseline and fails on a shortfall or on any skip.
+      - name: Every module still collects what it collected (per-file gate)
+        if: always()
+        run: python scripts/test_count_gate.py --report report.xml --baseline tests/test-counts.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: postgres-suite-report
+          path: backend/report.xml
 
   e2e:
     name: Browser E2E (Chromium against a real stack)
