@@ -11,8 +11,11 @@
 """
 from __future__ import annotations
 
+import os
+
 from conftest import rfq_fixture
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, P2PStageEvent, Tenant
@@ -105,6 +108,38 @@ async def _awarded_order(client, manager, buyer, requester, finance) -> str:
     return mine[0]["id"]
 
 
+async def _drop_po_issued_stage(po_id: str) -> None:
+    """Remove the order's po_issued stage row: the state the read below has to start from.
+
+    Migration 0015 revokes UPDATE and DELETE on `p2p_stage_event` from `procureai_app`, because the
+    P2P stage history is append-only for the application role. That revoke is a property of the
+    product, not an obstacle to be removed for a test, so this one setup write crosses to the owner
+    DSN where the run has one. Where it has none - the SQLite job - the bound application session
+    does it, and that is safe there and only there: SQLite has no roles, no privileges and no
+    policies to violate, so the same DELETE is an ordinary write.
+    """
+    owner_url = os.environ.get("OWNER_DATABASE_URL", "")
+    if not owner_url:
+        async with bound_session(slug="nile") as session:
+            await _delete_po_issued(session, po_id)
+        return
+    engine = create_async_engine(owner_url)
+    try:
+        async with AsyncSession(engine) as session:
+            await _delete_po_issued(session, po_id)
+    finally:
+        await engine.dispose()
+
+
+async def _delete_po_issued(session, po_id: str) -> None:  # noqa: ANN001 - AsyncSession
+    issued = (await session.execute(
+        select(P2PStageEvent).where(P2PStageEvent.po_id == po_id,
+                                    P2PStageEvent.stage == "po_issued"))).scalars().first()
+    assert issued is not None, "the award records the stage it reached"
+    await session.delete(issued)
+    await session.commit()
+
+
 async def test_reading_a_lifecycle_does_not_write_one(client, manager, buyer, requester, finance):
     po_id = await _awarded_order(client, manager, buyer, requester, finance)
     # The read can only be caught writing if there is something left to write. A healthy order is
@@ -113,13 +148,16 @@ async def test_reading_a_lifecycle_does_not_write_one(client, manager, buyer, re
     # order's current stage leaves the recorded history one step behind its evidence, which is the
     # state an imported order or one recorded by an older deployment is in, and the state in which a
     # read that records does write.
+    await _drop_po_issued_stage(po_id)
+    # The setup has to be proven, not assumed: a silent no-op on either path - the owner DSN that was
+    # not reached, the bound session that deleted nothing - would leave a fully recorded order and a
+    # green test that proves nothing, which is the vacuity this file exists to close.
     async with bound_session(slug="nile") as session:
-        issued = (await session.execute(
-            select(P2PStageEvent).where(P2PStageEvent.po_id == po_id,
-                                        P2PStageEvent.stage == "po_issued"))).scalars().first()
-        assert issued is not None, "the award records the stage it reached"
-        await session.delete(issued)
-        await session.commit()
+        left = int((await session.execute(
+            select(func.count()).select_from(P2PStageEvent)
+            .where(P2PStageEvent.po_id == po_id,
+                   P2PStageEvent.stage == "po_issued"))).scalar_one())
+    assert left == 0, "the setup did not remove the stage row, so the read below would prove nothing"
     async with bound_session(slug="nile") as session:
         before = int((await session.execute(
             select(func.count()).select_from(P2PStageEvent)
