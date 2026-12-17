@@ -4,11 +4,12 @@ from __future__ import annotations
 import logging
 import os
 from decimal import Decimal
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import REPO_DIR, settings
+from app.core.config import settings
 from app.core.rbac import ROLE_PERMISSIONS, role_definitions
 from app.core.security import hash_password, password_policy_errors, random_password
 from app.db.base import utcnow
@@ -301,13 +302,36 @@ async def ensure_user(session: AsyncSession, *, tenant: Tenant, email: str, pass
         await bind_tenant(session, None)
 
 
+def dev_credentials_path() -> Path:
+    """Where the generated development credentials go.
+
+    The working directory by default, never the source tree's parent: in the shipped image the code
+    sits at `/app`, so `REPO_DIR` is `/` and the old path resolved to `/.dev-credentials`, which the
+    container cannot write and which turned a successful bootstrap into a PermissionError. A
+    deployment that wants it elsewhere sets `DEV_CREDENTIALS_PATH`.
+    """
+    configured = (settings.dev_credentials_path or "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return Path.cwd() / ".dev-credentials"
+
+
 def _write_dev_credentials(entries: list[tuple[str, str, str]]) -> None:
-    path = REPO_DIR / ".dev-credentials"
+    path = dev_credentials_path()
     lines = ["# ProcureAI development credentials (generated once) — DO NOT COMMIT", ""]
     for email, password, role in entries:
         lines.append(f"{role}: {email} / {password}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(path, 0o600)
+    try:
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.chmod(path, 0o600)
+    except OSError as exc:
+        # Not fatal: the same passwords are in the report this command prints. A container that
+        # mounts its working directory read-only should still get a working bootstrap.
+        log.warning(
+            "could not save the generated development credentials to %s (%s). They are in the report "
+            "above; set DEV_CREDENTIALS_PATH to a writable file to have them saved.",
+            path, exc,
+        )
 
 
 def _validate_prod_password(password: str, email: str) -> None:
