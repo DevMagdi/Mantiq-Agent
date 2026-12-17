@@ -11,7 +11,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -25,6 +25,7 @@ from app.db.models.entities import (
     SupplierPortalToken,
     WebFormToken,
 )
+from app.db.session import bind_tenant
 from app.services import documents, numbers, text_catalog
 from app.services.suppliers import contact_pii
 
@@ -52,8 +53,39 @@ async def form_token_for(session: AsyncSession, tenant_id: str, rfq_id: str, sup
     return row
 
 
+async def _tenant_for_token(session: AsyncSession, kind: str, token: str) -> str | None:
+    """The tenant that issued this portal token, before any tenant is bound on the session.
+
+    A public route has no signed session to read a tenant from, and the policies on
+    `web_form_token` and `supplier_portal_token` match no row until `app.tenant_id` is set, so the
+    lookup cannot be an ordinary SELECT: it would find nothing and every valid link would answer
+    404. The question goes to `portal_tenant_for_token()` instead (migration 0036), a SECURITY
+    DEFINER function that answers with a tenant id and nothing else, so the role that serves public
+    traffic never gains the ability to read the token tables across tenants.
+
+    Two ways to ask the same question, and which one is correct depends on the database. SQLite has
+    no policies and no such function, and the SQLite harness is a test backend that never ships:
+    there the plain read is both possible and correct.
+    """
+    if session.bind is not None and session.bind.dialect.name == "postgresql":
+        return (await session.execute(
+            select(func.portal_tenant_for_token(kind, token))
+        )).scalar_one_or_none()
+    model = WebFormToken if kind == "form" else SupplierPortalToken
+    return (await session.execute(select(model.tenant_id).where(model.token == token))).scalar_one_or_none()
+
+
 async def _load_form(session: AsyncSession, token: str) -> tuple[WebFormToken, RFQ, Supplier]:
-    row = (await session.execute(select(WebFormToken).where(WebFormToken.token == token))).scalar_one_or_none()
+    tenant_id = await _tenant_for_token(session, "form", token)
+    if not tenant_id:
+        raise NotFound(_msg("portal.link_invalid"), code="portal.link_invalid")
+    # Bind the token's tenant before the row is read: the policy on `web_form_token` answers with
+    # this tenant's row and nothing else, and every read below (the RFQ, its lines, the supplier)
+    # runs on the same binding. Without this the session stays unbound and the row is invisible.
+    await bind_tenant(session, tenant_id)
+    row = (await session.execute(
+        select(WebFormToken).where(WebFormToken.token == token, WebFormToken.tenant_id == tenant_id)
+    )).scalar_one_or_none()
     if not row:
         raise NotFound(_msg("portal.link_invalid"), code="portal.link_invalid")
     if row.expires_at and row.expires_at < datetime.now(UTC):
@@ -174,8 +206,13 @@ async def portal_token(session: AsyncSession, tenant_id: str, supplier_id: str, 
 
 
 async def _load_portal(session: AsyncSession, token: str) -> tuple[SupplierPortalToken, Supplier]:
+    tenant_id = await _tenant_for_token(session, "supplier", token)
+    if not tenant_id:
+        raise NotFound(_msg("portal.profile_invalid"), code="portal.profile_invalid")
+    await bind_tenant(session, tenant_id)
     row = (await session.execute(
-        select(SupplierPortalToken).where(SupplierPortalToken.token == token)
+        select(SupplierPortalToken).where(SupplierPortalToken.token == token,
+                                          SupplierPortalToken.tenant_id == tenant_id)
     )).scalar_one_or_none()
     if not row:
         raise NotFound(_msg("portal.profile_invalid"), code="portal.profile_invalid")
