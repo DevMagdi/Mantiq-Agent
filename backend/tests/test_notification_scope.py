@@ -63,3 +63,34 @@ async def test_one_person_cannot_mark_another_persons_notification_read(client):
         await session.refresh(note)
         assert note.read_at is None
         await session.rollback()
+
+
+async def test_a_role_removed_after_the_notification_was_written_hides_it(client):
+    """The permission is taken away between the write and the read, which is the real sequence: the
+    approval is raised while they hold the role, and the role is removed before they open the inbox."""
+    async with SessionLocal() as session:
+        tenant, finance, _requester = await _ids(session)
+        session.add(Notification(tenant_id=tenant.id, user_id=finance.id, kind="approval_required",
+                                 title="Approval required: RFQ-11", title_ar="",
+                                 body="EGP 1,232,000", link="/approvals", severity="warning"))
+        await session.commit()
+        token = (await client.post("/api/v1/auth/login",
+                                   json={"email": "finance@nile.example.com",
+                                         "password": "Demo!Pilot2026"})).json()["access_token"]
+        headers = {"authorization": f"Bearer {token}"}
+        before = await client.get("/api/v1/notifications", headers=headers)
+        assert any(item["kind"] == "approval_required" for item in before.json()["items"]), \
+            "the person who must decide has to see it while they still hold the role"
+
+        roles = list(finance.roles or [])
+        finance.roles = [role for role in roles if role != "finance_approver"]
+        await session.commit()
+        try:
+            after = await client.get("/api/v1/notifications", headers=headers)
+            assert not any(item["kind"] == "approval_required" for item in after.json()["items"]), \
+                "the role is gone, so the amount and the link it names must be gone from the inbox too"
+        finally:
+            # The suite shares one database, so the role goes back: a rollback would not undo the
+            # commit above, and every later test that needs a finance approver would fail.
+            finance.roles = roles
+            await session.commit()

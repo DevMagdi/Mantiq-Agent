@@ -154,6 +154,9 @@ export default function PurchaseOrderDetailPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <StatusChip status={po.status} label={lang === "ar" ? po.status_label_ar : po.status_label} />
+            {/* A purchase order that has reached a supplier cannot be un-issued, so the screen says so
+                instead of leaving people to look for a cancel button that does not exist. */}
+            <span className="text-xs text-ink-muted">{t("purchaseOrders.finalNote")}</span>
             {can(PERM.poUpdate) && po.status === "issued" ? (
               <button type="button" className="btn-secondary btn-sm" onClick={() => ship.mutate()} disabled={ship.isPending}>
                 {ship.isPending ? <Spinner /> : <Ship className="size-3.5" aria-hidden />}

@@ -474,3 +474,28 @@ async def test_another_chain_on_the_same_rfq_does_not_hold_this_step_open():
         remaining = await approval_service.pending_steps(session, tenant, mine)
         assert remaining == [], "a step in another chain is not a remaining step of this one"
         await session.rollback()
+
+
+# ------------------------------------------------------------------ boundaries on the ceiling
+# The approved amount is a limit, so the interesting values sit on either side of it, not at a round
+# number in the middle. A cent short is a bypass; a cent over is fine.
+async def test_the_commitment_is_the_boundary_on_what_can_be_asked_for():
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq, offer = await _fresh_rfq(session, tenant)
+        commitment = Decimal(str(offer.total_base or 0))
+        assert commitment > Decimal("0.01")
+        # A shortfall bigger than the rounding tolerance is a bypass; a single cent is arithmetic.
+        with pytest.raises(ValidationFailed):
+            await approval_service.request_approval(
+                session, tenant, rfq, offer_ids=[offer.id], amount=commitment - Decimal("0.02"))
+        await session.rollback()
+
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq, offer = await _fresh_rfq(session, tenant)
+        commitment = Decimal(str(offer.total_base or 0))
+        exact = await approval_service.request_approval(
+            session, tenant, rfq, offer_ids=[offer.id], amount=commitment)
+        assert exact and Decimal(str(exact[0].amount)) == commitment
+        await session.rollback()
