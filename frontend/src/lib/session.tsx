@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, api, session as tokenStore, hasCsrfCookie, refreshSession } from "./api";
+import { queryClient } from "./query";
 import type { LoginResult, User } from "./types";
 
 type AuthState = {
@@ -74,6 +75,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { mfa: true };
     }
     tokenStore.set(result.access_token);
+    // A new session must not inherit the previous one's cache. The query keys carry no tenant
+    // (["board"], ["rfqs"], ["requests"], ["suppliers"]), so this identity can reuse cached results
+    // from the previous identity - the API refuses the data, but the screen can show what the
+    // previous user was allowed to see.
+    queryClient.clear();
     setUser(result.user);
     setStatus("authenticated");
     return { mfa: false };
@@ -88,6 +94,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         { skipAuth: true },
       );
       tokenStore.set(result.access_token);
+      queryClient.clear();
       setUser(result.user);
       setStatus("authenticated");
       setChallenge(null);
@@ -100,6 +107,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await api.post("/api/v1/auth/logout");
     } finally {
       tokenStore.set(null);
+      // Signing out ends the session that filled the cache, so the cache goes with it. Keys carry no
+      // tenant, and the next sign-in on this browser is not necessarily the same tenant.
+      queryClient.clear();
       setUser(null);
       setStatus("anonymous");
     }
