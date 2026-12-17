@@ -25,6 +25,7 @@ export const PERM = {
   // post-award
   poRead: "po:read",
   poUpdate: "po:update",
+  poCancel: "po:cancel",
   poExport: "po:export",
   receiptCreate: "receipt:create",
   receiptConfirm: "receipt:confirm",

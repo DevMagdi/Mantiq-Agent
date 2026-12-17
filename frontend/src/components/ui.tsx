@@ -335,6 +335,8 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel,
   tone = "danger",
+  busy = false,
+  confirmDisabled = false,
   children,
 }: {
   open: boolean;
@@ -345,6 +347,10 @@ export function ConfirmDialog({
   confirmLabel: string;
   cancelLabel: string;
   tone?: "danger" | "primary";
+  /** The action is in flight: the dialog stays open and its button says so. */
+  busy?: boolean;
+  /** Hold the action until what it will do is on screen (a money preview, a typed reason). */
+  confirmDisabled?: boolean;
   children?: ReactNode;
 }) {
   return (
@@ -371,7 +377,13 @@ export function ConfirmDialog({
                 {cancelLabel}
               </button>
             </Dialog.Close>
-            <button type="button" className={tone === "danger" ? "btn-danger" : "btn-primary"} onClick={onConfirm}>
+            <button
+              type="button"
+              className={tone === "danger" ? "btn-danger" : "btn-primary"}
+              onClick={onConfirm}
+              disabled={busy || confirmDisabled}
+            >
+              {busy ? <Spinner /> : null}
               {confirmLabel}
             </button>
           </div>

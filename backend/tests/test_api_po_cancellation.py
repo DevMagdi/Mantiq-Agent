@@ -243,10 +243,11 @@ async def test_the_second_cancellation_is_refused_and_releases_nothing_more(clie
 @pytest.mark.skipif(
     settings.database_url.startswith("sqlite"),
     reason=(
-        "row locks are a no-op on SQLite, so 'exactly one winner' can only be proven where the lock "
-        "exists: scripts/concurrency_check.py scenario E fires five identical cancellations at a live "
-        "API on PostgreSQL in the CI job `postgres`. What SQLite can still prove is checked in "
-        "test_two_cancellations_at_once_never_release_the_money_twice"
+        "row locks are a no-op on SQLite, and the suite only ever runs on SQLite: the CI `postgres` "
+        "job runs migrations, RLS, the seed and scripts/concurrency_check.py, not pytest. So 'exactly "
+        "one winner' is proven by scripts/concurrency_check.py scenario E, which that job does run, "
+        "and this test is the same race stated for whoever runs the suite on PostgreSQL. What any "
+        "engine can prove is in test_two_cancellations_at_once_never_release_the_money_twice"
     ),
 )
 async def test_cancellation_twice_at_once_lands_once(client, requester, buyer, manager):

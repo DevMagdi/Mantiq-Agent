@@ -7,7 +7,7 @@ import { AuditPackageCard } from "@/components/AuditPackageCard";
 import { P2PRail } from "@/components/P2PRail";
 import { PostingsCard } from "@/components/PostingsCard";
 import { api, errorMessage } from "@/lib/api";
-import { money } from "@/lib/format";
+import { dateTime, money } from "@/lib/format";
 import { useAuth } from "@/lib/session";
 import { PERM } from "@/lib/permissions";
 import type { AppLang } from "@/i18n";
@@ -42,6 +42,8 @@ export default function PurchaseOrderDetailPage() {
   const [payTarget, setPayTarget] = useState<SupplierInvoice | null>(null);
   const [closeOpen, setCloseOpen] = useState(false);
   const [shipOpen, setShipOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
   const [carrier, setCarrier] = useState("");
 
   const query = useQuery({
@@ -93,6 +95,17 @@ export default function PurchaseOrderDetailPage() {
     onError: (error) => toast.push(errorMessage(error), "danger"),
   });
 
+  const cancel = useMutation({
+    mutationFn: () => api.post(`/api/v1/purchase-orders/${id}/cancel`, { reason: cancelReason.trim() }),
+    onSuccess: async () => {
+      setCancelOpen(false);
+      setCancelReason("");
+      toast.push(t("purchaseOrders.toast.cancelled"), "ok");
+      await invalidate();
+    },
+    onError: (error) => toast.push(errorMessage(error), "danger"),
+  });
+
   const rematch = useMutation({
     mutationFn: (invoiceId: string) => api.post(`/api/v1/invoices/${invoiceId}/match`),
     onSuccess: async () => {
@@ -107,6 +120,8 @@ export default function PurchaseOrderDetailPage() {
   }
 
   const po = query.data;
+  const cancelled = po.status === "cancelled";
+  const obligations = po.cancellation_obligations;
   const activeStep = stepIndex(po.status);
   const payableInvoices = po.invoices.filter((row) => ["matched", "mismatched"].includes(row.status));
 
@@ -118,12 +133,15 @@ export default function PurchaseOrderDetailPage() {
         canReceipt={can(PERM.receiptCreate)}
         canInvoice={can(PERM.invoiceCreate)}
         canExport={can(PERM.poExport)}
+        canCancel={can(PERM.poCancel)}
         shipPending={ship.isPending}
         closePending={close.isPending}
+        cancelPending={cancel.isPending}
         onShip={() => setShipOpen(true)}
         onReceive={() => setReceiptOpen(true)}
         onInvoice={() => setInvoiceOpen(true)}
         onClose={() => setCloseOpen(true)}
+        onCancel={() => setCancelOpen(true)}
         download={download}
       />
 
@@ -140,7 +158,9 @@ export default function PurchaseOrderDetailPage() {
           />
           <P2PRail lifecycle={lifecycleQuery.data} />
         </Card>
-      ) : (
+      ) : cancelled ? null : (
+        /* A cancelled order has no delivery progress to show: the cancellation panel below says what
+           happened and what is outstanding, instead of a stepper frozen at whichever stage it reached. */
         <LifecycleStepper po={po} activeStep={activeStep} />
       )}
 
@@ -150,8 +170,8 @@ export default function PurchaseOrderDetailPage() {
           <ReceiptsCard po={po} canConfirm={can(PERM.receiptConfirm)} onConfirm={setConfirmTarget} />
           <InvoicesCard
             po={po}
-            canApprove={can(PERM.invoiceApprove)}
-            canPay={can(PERM.paymentRecord)}
+            canApprove={can(PERM.invoiceApprove) && !cancelled}
+            canPay={can(PERM.paymentRecord) && !cancelled}
             onApprove={setApproveTarget}
             onPay={setPayTarget}
             onRematch={(invoiceId) => rematch.mutate(invoiceId)}
@@ -170,6 +190,166 @@ export default function PurchaseOrderDetailPage() {
           <OrderTimelineCard po={po} />
         </div>
       </div>
+
+      {cancelled ? (
+        <Card className="overflow-hidden">
+          <CardHeader
+            title={t("purchaseOrders.cancelled.title")}
+            subtitle={`${t("purchaseOrders.cancelled.by")} ${po.cancellation?.cancelled_by_label || po.cancelled_by || ""} · ${dateTime(
+              po.cancelled_at ?? po.cancellation?.cancelled_at ?? null,
+              lang,
+            )}`}
+            action={<Badge tone="danger">{t("purchaseOrders.statuses.cancelled")}</Badge>}
+          />
+          <div className="space-y-3 px-4 pb-4">
+            <p className="text-sm text-ink">
+              {t("purchaseOrders.cancelled.reason")}: <span className="font-semibold">{po.cancel_reason || "-"}</span>
+            </p>
+            <p className="text-2xs text-ink-muted">
+              {t("purchaseOrders.cancelled.fromStatus")}:{" "}
+              {t(`purchaseOrders.statuses.${po.cancelled_from_status || "issued"}`, {
+                defaultValue: po.cancelled_from_status || "issued",
+              })}
+            </p>
+            {/* The route, in words: goods that arrived and paper that was issued are settled by a
+                return or a credit, never by pretending the order never happened. */}
+            <p className="text-sm text-ink">
+              {t("purchaseOrders.cancelled.released")}:{" "}
+              <span className="tabular font-semibold">
+                {money(
+                  String(po.cancellation?.budget?.released ?? "0"),
+                  String(po.cancellation?.budget?.currency ?? po.currency),
+                  lang,
+                )}
+              </span>
+            </p>
+            <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 text-sm text-ink">
+              {obligations?.route === "return_goods_and_credit_invoice"
+                ? t("purchaseOrders.cancelled.routeBoth")
+                : obligations?.route === "return_goods"
+                  ? t("purchaseOrders.cancelled.routeReturn")
+                  : obligations?.route === "credit_invoice"
+                    ? t("purchaseOrders.cancelled.routeCredit")
+                    : t("purchaseOrders.cancelled.routeNothing")}
+            </p>
+            {obligations && obligations.goods_returns.length > 0 ? (
+              <div>
+                <p className="text-2xs font-semibold uppercase tracking-wide text-ink-muted">
+                  {t("purchaseOrders.cancelled.goods")}
+                </p>
+                <ul className="mt-1 space-y-1">
+                  {obligations.goods_returns.map((row) => (
+                    <li key={row.receipt_id} className="flex items-center justify-between gap-2 text-2xs">
+                      <span className="text-ink">
+                        {t("purchaseOrders.cancelled.receipt")} {row.code}
+                      </span>
+                      <span className="tabular text-ink-muted">
+                        {t("purchaseOrders.cancelled.value")} {money(row.value, row.currency, lang)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {obligations && obligations.invoice_credits.length > 0 ? (
+              <div>
+                <p className="text-2xs font-semibold uppercase tracking-wide text-ink-muted">
+                  {t("purchaseOrders.cancelled.credits")}
+                </p>
+                <ul className="mt-1 space-y-1">
+                  {obligations.invoice_credits.map((row) => (
+                    <li key={row.invoice_id} className="text-2xs">
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="text-ink">
+                          {t("purchaseOrders.cancelled.invoice")} {row.number}
+                        </span>
+                        <span className="tabular text-ink-muted">
+                          {t("purchaseOrders.cancelled.openCredit")} {money(row.open_credit, row.currency, lang)}
+                        </span>
+                      </span>
+                      {row.refund ? (
+                        <span className="block text-[color:var(--warn-ink)]">
+                          {t("purchaseOrders.cancelled.refundNote")}
+                        </span>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        </Card>
+      ) : null}
+
+      <ConfirmDialog
+        open={cancelOpen}
+        onClose={() => setCancelOpen(false)}
+        onConfirm={() => cancel.mutate()}
+        title={t("purchaseOrders.cancelTitle")}
+        body={t("purchaseOrders.cancelBody")}
+        confirmLabel={t("purchaseOrders.cancelConfirm")}
+        cancelLabel={t("common.cancel")}
+        busy={cancel.isPending}
+        confirmDisabled={!cancelReason.trim() || !obligations}
+      >
+        <div className="space-y-3">
+          <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 text-sm text-ink">
+            {po.code} · {po.supplier?.name ?? ""} · {money(po.amount, po.currency, lang)} ·{" "}
+            {lang === "ar" ? po.status_label_ar : po.status_label}
+          </p>
+          {/* What cancelling does, in figures, before anyone confirms: what comes back, what stays
+              spent, and the returns and credits the cancellation will create. */}
+          <div className="rounded-md border border-line px-3 py-2">
+            <p className="text-2xs font-semibold uppercase tracking-wide text-ink-muted">
+              {t("purchaseOrders.cancelWhatHappens")}
+            </p>
+            <ul className="mt-1 space-y-1 text-2xs text-ink">
+              <li>
+                {t("purchaseOrders.cancelRelease")}:{" "}
+                <span className="tabular">
+                  {money(
+                    obligations?.open_commitment ?? "0",
+                    obligations?.open_commitment_currency ?? po.currency,
+                    lang,
+                  )}
+                </span>
+              </li>
+              {Number(obligations?.goods_return_value ?? 0) > 0 ? (
+                <li>
+                  {t("purchaseOrders.cancelKeeps")}:{" "}
+                  <span className="tabular">{money(obligations?.goods_return_value ?? "0", po.currency, lang)}</span>
+                </li>
+              ) : null}
+              {obligations?.goods_returns.length ? (
+                <li>
+                  {t("purchaseOrders.cancelGoodsReturn")}: {obligations.goods_returns.map((row) => row.code).join(", ")}
+                </li>
+              ) : null}
+              {obligations?.invoice_credits.length ? (
+                <li>
+                  {t("purchaseOrders.cancelInvoiceCredit")}:{" "}
+                  {obligations.invoice_credits
+                    .map((row) => `${row.number} (${money(row.open_credit, row.currency, lang)})`)
+                    .join(", ")}
+                </li>
+              ) : null}
+              {obligations && obligations.budgeted === false ? (
+                <li className="text-ink-subtle">{t("purchaseOrders.cancelNotBudgeted")}</li>
+              ) : null}
+              {obligations?.nothing_to_unwind ? <li>{t("purchaseOrders.cancelNothing")}</li> : null}
+            </ul>
+          </div>
+          <label className="block">
+            <span className="label">{t("purchaseOrders.cancelReason")}</span>
+            <textarea
+              className="input min-h-20"
+              value={cancelReason}
+              onChange={(event) => setCancelReason(event.target.value)}
+            />
+            <span className="mt-1 block text-2xs text-ink-subtle">{t("purchaseOrders.cancelReasonHint")}</span>
+          </label>
+        </div>
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={shipOpen}

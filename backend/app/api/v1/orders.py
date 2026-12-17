@@ -224,12 +224,13 @@ async def get_po(po_id: str, ctx: Context = Depends(require("po:read"))):
         "supplier_balance": balance,
         "can_cancel": can_cancel,
         "cancel_blocked_reason": cancel_blocked_reason,
-        # What the cancellation still owes the world, re-derived from the documents themselves so a
-        # credit note or a return recorded later closes its line without editing the cancellation.
-        "cancellation_obligations": (
-            await po_cancel.obligations(ctx.session, ctx.tenant, po, receipts=receipts, invoices=invoices)
-            if cancelled else None
-        ),
+        # What cancelling this order means, re-derived from the documents themselves. It is returned
+        # before the order is cancelled as well as after, on purpose: whoever is about to press the
+        # button has to see the returns and the credits it will create *before* confirming, not learn
+        # about them afterwards. A credit note or a return recorded later closes its line without
+        # anybody editing the cancellation.
+        "cancellation_obligations": await po_cancel.obligations(
+            ctx.session, ctx.tenant, po, receipts=receipts, invoices=invoices),
         "next_status": {"issued": "in_transit", "in_transit": "partially_received",
                         "partially_received": "received", "received": "confirmed",
                         "confirmed": "closed", "closed": None,

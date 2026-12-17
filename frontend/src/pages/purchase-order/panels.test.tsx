@@ -72,12 +72,15 @@ const headerProps: HeaderProps = {
   canReceipt: true,
   canInvoice: true,
   canExport: true,
+  canCancel: true,
   shipPending: false,
   closePending: false,
+  cancelPending: false,
   onShip: vi.fn(),
   onReceive: vi.fn(),
   onInvoice: vi.fn(),
   onClose: vi.fn(),
+  onCancel: vi.fn(),
   download: vi.fn(),
 };
 
@@ -87,8 +90,10 @@ describe("OrderHeader", () => {
     expect(screen.getByText("PO-2026-00001")).toBeTruthy();
     expect(screen.getByText(/مصنع السويس للمعادن/)).toBeTruthy();
     // The note is main's, carried into this file by the rebase; losing it in a future merge is the
-    // failure this assertion is here to catch.
-    expect(screen.getByText(/هذا الأمر نهائي/)).toBeTruthy();
+    // failure this assertion is here to catch. The sentence itself changed when cancellation landed
+    // (an issued order is cancellable in any state), so the pin moved with it. The cancelled state
+    // is asserted next door, in OrderHeader.cancel.test.tsx, so neither state can be lost silently.
+    expect(screen.getByText(/في أي حالة، حتى بعد إغلاقه/)).toBeTruthy();
   });
 
   it("renders each action only when its flag is true", () => {
