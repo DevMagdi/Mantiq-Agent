@@ -20,6 +20,7 @@ from app.core.security import (
     generate_backup_codes,
     hash_backup_code,
     hash_password,
+    needs_rehash,
     password_policy_errors,
     provisioning_uri,
     random_password,
@@ -137,6 +138,12 @@ async def login(session: AsyncSession, *, email: str, password: str, tenant_slug
                     actor_id=user.id, actor_label=user.email, entity_type="user", entity_id=user.id, ip=ip)
         await session.flush()
         raise Unauthorized("Invalid email or password.")
+
+    if needs_rehash(user.hashed_password):
+        # Argon2's cost parameters move; a hash made with older ones still verifies, so nothing ever
+        # forced an upgrade and old hashes stayed in the database forever. Rehash here, after a
+        # successful verification only: a wrong password can never rewrite the stored hash.
+        user.hashed_password = hash_password(password)
 
     if user.mfa_enabled:
         challenge = create_access_token(user_id=user.id, tenant_id=tenant.id, roles=["mfa_challenge"])
