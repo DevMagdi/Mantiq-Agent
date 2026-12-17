@@ -382,6 +382,14 @@ def upgrade() -> None:
         op.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON gl_account, cost_center, journal_entry, "
                    "journal_line, cost_allocation, audit_package, p2p_stage_event TO procureai_app")
         # The books are append-only for the application role: no UPDATE/DELETE on postings.
+        #
+        # p2p_stage_event is in this revoke on purpose, and it is why a test that has to remove a stage
+        # row cannot do it through the connection under test: the setup in
+        # tests/test_api_p2_route_hardening.py crosses to OWNER_DATABASE_URL for that one write, and
+        # binds the owner session to the tenant so the harness's own guard accepts it. The owner there
+        # has to bypass the policies as well, since the tables below are FORCE ROW LEVEL SECURITY. Do
+        # not "simplify" that setup back onto the application role, and do not grant DELETE here: the
+        # append-only history is a property of the product, not an obstacle in a test.
         op.execute("REVOKE UPDATE, DELETE ON journal_line, cost_allocation, p2p_stage_event FROM procureai_app")
         for table in TENANT_TABLES:
             op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
