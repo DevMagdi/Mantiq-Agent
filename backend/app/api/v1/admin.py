@@ -43,6 +43,7 @@ from app.db.models.entities import (
     User,
 )
 from app.services import analytics
+from app.services import features
 from app.services.billing_helpers import generate_invoice
 from app.services.common import usage_summary
 from app.services.portal import form_view, portal_view, submit_form, submit_portal
@@ -779,7 +780,11 @@ async def capabilities(ctx: Context = Depends(current_context)):
         "features": {
             "sso": bool((ctx.tenant.settings or {}).get("sso", {}).get("enabled")),
             "self_hosted_llm": settings.llm_provider in {"self_hosted", "openai_compatible"},
-            "voice_calling": settings.telephony_provider != "fake" or True,
+            # Both halves matter: the tenant's feature flag and a telephony provider that can place a
+            # call. `settings.telephony_provider != "fake" or True` was always True, which told the
+            # operator that voice was live while every call went to the scripted fake.
+            "voice_calling": features.is_enabled(ctx.tenant, "voice_ai_calls")
+                             and settings.telephony_provider != "fake",
             "discovery_review_gate": bool((ctx.tenant.settings or {}).get("discovery_review_gate", True)),
         },
     }
