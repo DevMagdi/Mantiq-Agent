@@ -480,8 +480,6 @@ async def test_an_unverified_offer_blocks_the_comparison_and_a_mismatch_blocks_t
     offer_id = next(row["offer_id"] for row in extractions if row.get("offer_id"))
     for row in extractions:
         await client.post(f"/api/v1/extractions/{row['id']}/verify", headers=buyer["headers"])
-    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
-    column = next(col for col in matrix["columns"] if col["offer_id"] == offer_id)
     await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                       json={"offer_ids": [offer_id]})
     await _approve_chain(client, rfq_id, {"procurement_manager": manager,
