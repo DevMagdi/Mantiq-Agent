@@ -87,6 +87,7 @@
     "test_migrations_match_models": 3,
     "test_negotiation_guardrails": 122,
     "test_negotiation_price_floor": 6,
+    "test_no_conflict_markers": 4,
     "test_notification_scope": 3,
     "test_numbers": 24,
     "test_observability": 3,
@@ -147,5 +148,5 @@
     "test_ws_fanout": 6,
     "test_ws_hub": 3
   },
-  "total": 1502
+  "total": 1506
 }
