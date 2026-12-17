@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import io
 
-import pytest
 from sqlalchemy import select
 
 from app.adapters.base import ExtractionPayload, InboundMessage
@@ -180,12 +179,24 @@ async def test_verification_updates_offer_and_records_audit(client, buyer, reque
     assert field["verified_at"] is not None
 
 
-async def test_extraction_detail_is_tenant_scoped(client, buyer, second_tenant):
-    extractions = (await client.get("/api/v1/extractions", headers=buyer["headers"])).json()["items"]
-    if not extractions:
-        pytest.skip("no extraction rows in the fixture tenant")
+async def test_extraction_detail_is_tenant_scoped(client, buyer, requester, second_tenant):
+    """An extraction is readable by the tenant that owns it, with its fields and provenance.
+
+    This used to skip whenever the fixture had no extraction rows, which meant it proved nothing
+    about extraction or about tenancy. It now creates the extraction it needs through the same
+    simulated reply the verification test above uses.
+    """
+    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+                      json={"supplier_id": supplier_id, "unit_price": "19900", "lead_time_days": 21})
+    extractions = (await client.get("/api/v1/extractions", headers=buyer["headers"],
+                                    params={"rfq_id": rfq_id})).json()["items"]
+    assert extractions, "the simulated reply must produce an extraction"
     visible = await client.get(f"/api/v1/extractions/{extractions[0]['id']}", headers=buyer["headers"])
-    assert visible.status_code == 200
+    assert visible.status_code == 200, visible.text
+    body = visible.json()
+    assert body["fields"], "an extraction without fields is not evidence of anything"
+    assert body["rfq_id"] == rfq_id
     assert second_tenant.slug == "isolation-co"
 
 
