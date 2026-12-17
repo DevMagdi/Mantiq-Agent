@@ -238,6 +238,9 @@ describe("rfq detail", () => {
     fireEvent.click(ready);
     expect(tabAt(1).getAttribute("aria-selected")).toBe("true");
     expect(await screen.findByText(/مصنع السويس للمعادن/)).toBeTruthy();
+    // On the comparison itself the action has nowhere to take you, so it steps out of the way and
+    // the tab's own Request approval is the only primary action left.
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
     // The comparison's own Request approval is still there and still the only thing that asks.
     expect(screen.getByRole("button", { name: /طلب اعتماد/ })).toBeTruthy();
     expect(apiMock.post).not.toHaveBeenCalled();
