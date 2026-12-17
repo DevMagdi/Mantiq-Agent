@@ -18,6 +18,7 @@ from app.api.deps import (
     platform_context,
     require,
 )
+from app.api.v1.pagination import Page, paged
 from app.core.audit import audit, list_audit, verify_chain
 from app.core.config import settings
 from app.core.crypto import encrypt_text
@@ -105,33 +106,33 @@ async def audit_verify(ctx: Context = Depends(require("audit:read"))):
 @router.get("/audit", summary="Append-only audit trail")
 async def audit_log(ctx: Context = Depends(require("audit:read")), action: str | None = None,
                     entity_type: str | None = None, entity_id: str | None = None,
-                    actor_type: str | None = None, page: int = 1, page_size: int = 50):
+                    actor_type: str | None = None, pager: Page = Depends(paged(50))):
     rows, total = await list_audit(ctx.session, ctx.tenant_id, action=action, entity_type=entity_type,
                                    entity_id=entity_id, actor_type=actor_type,
-                                   limit=page_size, offset=(page - 1) * page_size)
+                                   limit=pager.size, offset=pager.offset)
     return {"items": [{
         "id": row.id, "created_at": row.created_at, "actor_type": row.actor_type,
         "actor_label": row.actor_label, "action": row.action, "entity_type": row.entity_type,
         "entity_id": row.entity_id, "before": row.before, "after": row.after, "ip": row.ip,
         "request_id": row.request_id,
-    } for row in rows], "total": total, "page": page}
+    } for row in rows], "total": total, "page": pager.number, "page_size": pager.size}
 
 
 @router.get("/agent-runs", summary="Agent activity feed (prompt/tool/reasoning audit)")
 async def agent_runs(ctx: Context = Depends(require("audit:read")), kind: str | None = None,
-                     page: int = 1, page_size: int = 30):
+                     pager: Page = Depends(paged(30))):
     query = select(AgentRun).where(AgentRun.tenant_id == ctx.tenant_id)
     if kind:
         query = query.where(AgentRun.kind == kind)
     rows = list((await ctx.session.execute(
-        query.order_by(AgentRun.created_at.desc()).limit(page_size).offset((page - 1) * page_size)
+        query.order_by(AgentRun.created_at.desc()).limit(pager.size).offset(pager.offset)
     )).scalars().all())
     return {"items": [{
         "id": r.id, "kind": r.kind, "status": r.status, "model": r.model, "ref_type": r.ref_type,
         "ref_id": r.ref_id, "input_summary": r.input_summary, "output_summary": r.output_summary,
         "tokens_in": r.tokens_in, "tokens_out": r.tokens_out, "cost_usd": str(r.cost_usd),
         "latency_ms": r.latency_ms, "policy_decision": r.policy_decision, "created_at": r.created_at,
-    } for r in rows]}
+    } for r in rows], "page": pager.number, "page_size": pager.size}
 
 
 @router.get("/agent-runs/{run_id}", summary="Agent run detail with steps and tool calls")

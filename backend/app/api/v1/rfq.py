@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from app.adapters.base import InboundMessage
 from app.api.deps import Context, require
+from app.api.v1.pagination import Page, paged
 from app.core.audit import audit
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
@@ -69,7 +70,7 @@ async def _tenant_rfq(ctx: Context, rfq_id: str) -> RFQ:
 # ------------------------------------------------------------------ RFQ CRUD
 @router.get("/rfqs", summary="List RFQs")
 async def list_rfqs(ctx: Context = Depends(require("rfq:read")), status: str | None = None,
-                    q: str | None = None, page: int = 1, page_size: int = 25):
+                    q: str | None = None, pager: Page = Depends(paged())):
     from sqlalchemy import func
 
     filters = [RFQ.tenant_id == ctx.tenant_id]
@@ -80,13 +81,13 @@ async def list_rfqs(ctx: Context = Depends(require("rfq:read")), status: str | N
     total = (await ctx.session.execute(select(func.count()).select_from(RFQ).where(*filters))).scalar_one()
     rows = list((await ctx.session.execute(
         select(RFQ).where(*filters).order_by(RFQ.created_at.desc())
-        .limit(page_size).offset((page - 1) * page_size)
+        .limit(pager.size).offset(pager.offset)
     )).scalars().all())
     return {"items": [{
         "id": r.id, "code": r.code, "title": r.title, "status": r.status, "mode": r.mode,
         "currency": r.currency, "deadline": r.deadline, "created_at": r.created_at,
         "sent_at": r.sent_at, "incoterm": r.incoterm,
-    } for r in rows], "total": int(total), "page": page, "page_size": page_size}
+    } for r in rows], "total": int(total), "page": pager.number, "page_size": pager.size}
 
 
 @router.get("/rfqs/board", summary="Kanban board grouped by stage with deadline chips")
