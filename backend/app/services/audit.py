@@ -98,7 +98,14 @@ async def _last_hash(session: AsyncSession, tenant_id: str | None) -> str:
         # back empty for it and every platform entry started from GENESIS: the second one then failed
         # `verify_chain` with prev_hash_mismatch for whoever could read the chain. This function
         # (migration 0037) answers with the head hash and nothing else, which is all an append needs.
-        head = (await session.execute(text("SELECT audit_platform_last_hash()"))).scalar_one_or_none()
+        #
+        # On a connection of its own, opened after the caller holds the chain's advisory lock. The
+        # caller's transaction may have started before the previous writer committed - at REPEATABLE
+        # READ its snapshot then predates that commit, the function answers from the stale snapshot,
+        # and two appends both chain from GENESIS. A fresh connection always starts a fresh snapshot.
+        async with session.bind.connect() as fresh:
+            head = (await fresh.execute(
+                text("SELECT audit_platform_last_hash()"))).scalar_one_or_none()
         return head or GENESIS
     condition = AuditLog.tenant_id.is_(None) if tenant_id is None else AuditLog.tenant_id == tenant_id
     row = (await session.execute(
@@ -123,14 +130,18 @@ async def audit(
     ip: str = "",
     request_id: str = "",
 ) -> AuditLog:
-    created_at = datetime.now(UTC)
     clean_before, clean_after = sanitize(before), sanitize(after)
-    payload = payload_for(tenant_id=tenant_id, created_at=created_at, actor_type=actor_type,
-                          actor_id=actor_id, actor_label=actor_label, action=action,
-                          entity_type=entity_type, entity_id=entity_id, before=clean_before,
-                          after=clean_after, ip=ip, request_id=request_id)
     lock = await _lock_chain(session, chain_key(tenant_id))
     try:
+        # Inside the lock, not before it: `created_at` is what `verify_chain` orders by, so a writer
+        # that waited here must not carry the timestamp it had when it arrived. Otherwise it chains
+        # onto the row that won the lock and then sorts before it, and verification reports a break
+        # with no duplicate head anywhere to explain it.
+        created_at = datetime.now(UTC)
+        payload = payload_for(tenant_id=tenant_id, created_at=created_at, actor_type=actor_type,
+                              actor_id=actor_id, actor_label=actor_label, action=action,
+                              entity_type=entity_type, entity_id=entity_id, before=clean_before,
+                              after=clean_after, ip=ip, request_id=request_id)
         prev_hash = await _last_hash(session, tenant_id)
         entry = AuditLog(
             tenant_id=tenant_id,
