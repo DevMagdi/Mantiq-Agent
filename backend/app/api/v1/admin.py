@@ -79,8 +79,14 @@ async def forecast(ctx: Context = Depends(require("report:read")), item_key: str
 
 
 @router.get("/analytics/savings-by-buyer", summary="Savings / spend by buyer")
-async def savings_buyer(ctx: Context = Depends(require("report:read"))):
-    return {"items": await analytics.savings_by_buyer(ctx.session, ctx.tenant)}
+async def savings_buyer(ctx: Context = Depends(require("report:read")),
+                        days: int | None = Query(None, ge=1, le=730)):
+    """Per buyer, over the same window the screen is showing.
+
+    `days` is the period the page has selected. It was accepted by the screen and ignored here, so the
+    table described a different period than the chart above it.
+    """
+    return {"items": await analytics.savings_by_buyer(ctx.session, ctx.tenant, days=days)}
 
 
 @router.get("/analytics/export", summary="Export the analytics workbook (Excel)")

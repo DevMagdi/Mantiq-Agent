@@ -17,7 +17,7 @@ import {
 import { PageHeading } from "@/components/Shell";
 import { Card, CardHeader, EmptyState, ErrorState, Kpi, LoadingBlock, StatusChip, Progress } from "@/components/ui";
 import { RestrictedPanel } from "@/components/Guard";
-import { useAuth } from "@/lib/session";
+import { useAuth, useTenantCurrency } from "@/lib/session";
 import { PERM } from "@/lib/permissions";
 import { api, errorMessage } from "@/lib/api";
 import { compact, date, formatRange, money, num, percent, relative } from "@/lib/format";
@@ -32,7 +32,21 @@ type DashboardPayload = {
     offers_total: number;
     purchase_orders: number;
     pending_approvals: number;
-    savings: { initial: string; final: string; savings: number; savings_pct: number; savings_amount: string };
+    /**
+     * `basis` is the baseline the figure was measured against, decided by the API: the requisition
+     * estimate today, or `none` when no award has an estimate to compare with. The card prints it
+     * instead of claiming "against budget", which no award in this system is measured against.
+     */
+    savings: {
+      initial: string;
+      final: string;
+      savings: number;
+      savings_pct: number;
+      savings_amount: string;
+      basis?: "requisition_estimate" | "none";
+      rfqs_counted?: number;
+      rfqs_without_baseline?: number;
+    };
     cycle_time_days: number;
     supplier_response_rate?: number;
     avg_offers_per_rfq?: number;
@@ -51,6 +65,7 @@ const CHART_COLORS = ["var(--gold)", "var(--gold-300)", "var(--info)", "var(--na
 export default function DashboardPage() {
   const { t, i18n } = useTranslation();
   const lang = (i18n.language === "ar" ? "ar" : "en") as AppLang;
+  const currency = useTenantCurrency();
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["dashboard"],
     queryFn: () => api.get<DashboardPayload>("/api/v1/dashboard"),
@@ -91,9 +106,13 @@ export default function DashboardPage() {
         <Kpi label={t("dashboard.kpis.offers")} value={num(kpis.offers_total, lang)} hint={t("dashboard.kpis.perRfq", { value: num(kpis.avg_offers_per_rfq ?? 0, lang, 1) })} icon={<Truck className="size-4" />} />
         <Kpi
           label={t("dashboard.kpis.savings")}
-          value={money(kpis.savings.savings_amount, "EGP", lang)}
+          value={money(kpis.savings.savings_amount, currency, lang)}
           trend={{ value: kpis.savings.savings_pct, label: t("dashboard.kpis.savings") }}
-          hint={`${percent(kpis.savings.savings_pct)} ${t("dashboard.kpis.vsBudget")}`}
+          hint={
+            kpis.savings.basis === "requisition_estimate"
+              ? `${percent(kpis.savings.savings_pct)} ${t("dashboard.kpis.vsEstimate")}`
+              : t("dashboard.kpis.noBaseline")
+          }
           icon={<HandCoins className="size-4" />}
         />
         <Kpi
@@ -108,7 +127,7 @@ export default function DashboardPage() {
         <Card accent className="xl:col-span-2">
           <CardHeader title={t("dashboard.spendTitle")} subtitle={t("dashboard.spendPeriod", { days: num(kpis.period_days, lang) })} action={
             <span className="text-xs text-ink-muted">
-              {`${t("dashboard.spendCommitted")} · ${money(data.spend?.total, "EGP", lang)}`}
+              {`${t("dashboard.spendCommitted")} · ${money(data.spend?.total, currency, lang)}`}
             </span>
           } />
           {spendRows.length === 0 ? (
@@ -122,7 +141,7 @@ export default function DashboardPage() {
                   <YAxis stroke="var(--ink-subtle)" fontSize={11} tickFormatter={(value: number) => compact(value, "en")} tickLine={false} />
                   <Tooltip
                     contentStyle={{ background: "var(--surface-raised)", border: "1px solid var(--line)", borderRadius: 8, fontSize: 12 }}
-                    formatter={(value: number) => money(value, "EGP", "en")}
+                    formatter={(value: number) => money(value, currency, "en")}
                   />
                   <Bar dataKey="value" radius={[6, 6, 0, 0]}>
                     {spendRows.map((row, index) => (
@@ -151,12 +170,19 @@ export default function DashboardPage() {
             </div>
             <div className="rounded-md border border-line bg-surface p-3 text-xs text-ink-muted">
               <p className="flex items-center gap-1.5 font-medium text-ink">
-                <CircleDollarSign className="size-4 text-gold" aria-hidden /> {money(kpis.savings.final, "EGP", lang)}
+                <CircleDollarSign className="size-4 text-gold" aria-hidden /> {money(kpis.savings.final, currency, lang)}
               </p>
               <p className="mt-1">
-                {`${money(kpis.savings.initial, "EGP", lang)} → ${money(kpis.savings.final, "EGP", lang)}`}
+                {`${t("dashboard.savingsEstimate")}: ${money(kpis.savings.initial, currency, lang)}`}
               </p>
-              <p className="mt-1 text-[color:var(--ok-ink)]">{`${percent(kpis.savings.savings_pct)} ${t("dashboard.savingsTitle")}`}</p>
+              <p className="mt-1">
+                {`${t("dashboard.savingsAwarded")}: ${money(kpis.savings.final, currency, lang)}`}
+              </p>
+              <p className="mt-1 text-[color:var(--ok-ink)]">
+                {kpis.savings.basis === "requisition_estimate"
+                  ? `${percent(kpis.savings.savings_pct)} ${t("dashboard.kpis.vsEstimate")}`
+                  : t("dashboard.kpis.noBaseline")}
+              </p>
             </div>
           </div>
         </Card>
@@ -230,7 +256,7 @@ export default function DashboardPage() {
                 <tr key={row.name}>
                   <td className="text-sm">{row.name}</td>
                   <td className="text-end tabular text-sm">{num(row.orders, lang)}</td>
-                  <td className="text-end tabular text-sm">{money(row.amount, "EGP", lang)}</td>
+                  <td className="text-end tabular text-sm">{money(row.amount, currency, lang)}</td>
                 </tr>
               ))}
               {(data.savings_by_buyer ?? []).length === 0 ? (

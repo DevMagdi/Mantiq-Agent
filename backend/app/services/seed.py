@@ -380,10 +380,52 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
                         tone="professional", mode="semi_auto", value_threshold=Decimal("500000"),
                         currency="EGP", notes="Steel market softening; hold at or below 20,500 if possible.",
                         created_by=users["procurement_manager"].id)
+    # Offers behind the invitations. This RFQ used to be seeded with three invitations marked
+    # "responded" and no offer behind any of them, so the comparison screen - the main flow of the
+    # demo - opened empty and everything downstream of an award (recommendation, approval, PO) was
+    # unreachable without a buyer hand-building data first. The quotes below are ordinary market
+    # answers to the two lines: two steel houses quoting both lines, and the bearings house quoting
+    # the line it actually sells.
+    rfq_lines3 = list((await session.execute(
+        select(RFQLine).where(RFQLine.rfq_id == rfq3.id).order_by(RFQLine.line_no)
+    )).scalars().all())
+    open_quotes: dict[str, dict] = {
+        chosen[0].id: {"30102400": Decimal("20850"), "31171500": Decimal("392"),
+                       "lead_time_days": 12, "payment_terms": "Net 30", "incoterm": "DAP",
+                       "confidence": Decimal("0.96")},
+        chosen[1].id: {"30102400": Decimal("20400"), "31171500": Decimal("410"),
+                       "lead_time_days": 18, "payment_terms": "Net 45", "incoterm": "DAP",
+                       "confidence": Decimal("0.94")},
+        chosen[2].id: {"31171500": Decimal("385"),
+                       "lead_time_days": 9, "payment_terms": "Net 30", "incoterm": "EXW",
+                       "confidence": Decimal("0.91")},
+    }
     for supplier in chosen:
         invitation = (await session.execute(
             select(RFQSupplier).where(RFQSupplier.rfq_id == rfq3.id, RFQSupplier.supplier_id == supplier.id)
         )).scalar_one()
+        quote = open_quotes[supplier.id]
+        offer = Offer(tenant_id=tenant.id, rfq_id=rfq3.id, supplier_id=supplier.id, currency="EGP",
+                      incoterm=quote["incoterm"], payment_terms=quote["payment_terms"],
+                      lead_time_days=quote["lead_time_days"],
+                      validity_date=datetime.now(UTC) + timedelta(days=14), status="verified",
+                      confidence=quote["confidence"], fx_rate=Decimal("1"))
+        session.add(offer)
+        await session.flush()
+        subtotal = Decimal("0")
+        for line in rfq_lines3:
+            unit = quote.get(line.taxonomy_code or "")
+            if unit is None:
+                continue
+            line_total = unit * line.quantity
+            session.add(OfferLine(tenant_id=tenant.id, offer_id=offer.id, rfq_line_id=line.id,
+                                  description=line.description, quantity=line.quantity, uom=line.uom,
+                                  unit_price=unit, currency="EGP", line_total=line_total,
+                                  confidence=quote["confidence"]))
+            subtotal += line_total
+        offer.subtotal = subtotal
+        offer.total_base = subtotal
+        offer.tco_total = subtotal
         invitation.status = "responded"
         invitation.responded_at = datetime.now(UTC) - timedelta(days=1)
     await session.flush()

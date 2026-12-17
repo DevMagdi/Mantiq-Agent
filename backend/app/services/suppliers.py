@@ -1,14 +1,18 @@
 """Supplier master data: CRUD helpers, import, scoring, dedup and sanctions screening."""
 from __future__ import annotations
 
+import json
+import logging
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import SupplierCandidateData
+from app.core.config import settings
 from app.db.models.entities import (
     Supplier,
     SupplierCertification,
@@ -20,12 +24,14 @@ from app.db.models.entities import (
 from app.services.crypto import decrypt_text, encrypt_text
 from app.services.taxonomy import tokens
 
-# OFAC/EU/UN style list-file entries (shipped sample; production ingests the real lists).
-SANCTIONS_SAMPLE = [
-    {"name": "Suez Canal Trading FZE", "program": "EU", "country": "AE"},
-    {"name": "Delta Industrial Equipment LLC", "program": "OFAC", "country": "RU"},
-    {"name": "North Star Metals", "program": "UN", "country": "IR"},
-]
+log = logging.getLogger("procureai.suppliers")
+
+#: The three answers screening can give. `clear` means a configured list was consulted and the
+#: supplier is not on it; `flagged` means it matched; `not_configured` means no list is loaded, so
+#: nobody has screened this supplier. The third is the honest answer and it is the default.
+SANCTIONS_CLEAR = "clear"
+SANCTIONS_FLAGGED = "flagged"
+SANCTIONS_NOT_CONFIGURED = "not_configured"
 
 WEIGHTS = {"price": 0.30, "lead_time": 0.25, "quality": 0.25, "responsiveness": 0.20}
 
@@ -61,20 +67,57 @@ async def find_duplicates(session: AsyncSession, tenant_id: str, candidate: Supp
     return "novel", None
 
 
+def sanctions_list() -> list[dict]:
+    """The entries of the configured screening list, or an empty list when none is loaded.
+
+    A missing or unreadable list is logged once per call and treated as "not configured": it must
+    never turn into a pass. That is the whole point of this function existing - the previous version
+    matched against three hardcoded names and answered `clear` for every other company in the world.
+    """
+    path = (getattr(settings, "sanctions_list_file", "") or "").strip()
+    if not path:
+        return []
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        log.error("SANCTIONS_LIST_FILE=%s could not be read (%s); screening is not configured",
+                  path, exc)
+        return []
+    entries = data.get("entries", []) if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        log.error("SANCTIONS_LIST_FILE=%s is not a list of entries; screening is not configured", path)
+        return []
+    return [entry for entry in entries if isinstance(entry, dict) and entry.get("name")]
+
+
+def screening_configured() -> bool:
+    return bool(sanctions_list())
+
+
 def screen_sanctions(name: str, country: str = "") -> tuple[str, list[dict]]:
-    """Fuzzy sanctions match (normalised name tokens + country hint)."""
+    """Fuzzy match against the configured list: (status, hits).
+
+    No list configured means `not_configured` with no hits - not `clear`. Reporting clear from a
+    sample that holds three names gave a buyer false assurance about every other supplier, which is
+    worse than having no screening at all, and it is what the supplier screen and the policy engine
+    both read.
+    """
+    entries = sanctions_list()
+    if not entries:
+        return SANCTIONS_NOT_CONFIGURED, []
     name_tokens = tokens(name)
     hits: list[dict] = []
-    for entry in SANCTIONS_SAMPLE:
+    for entry in entries:
         entry_tokens = tokens(entry["name"])
         if not entry_tokens:
             continue
         overlap = len(name_tokens & entry_tokens) / len(name_tokens | entry_tokens)
-        country_match = country.upper() == entry["country"] if country else False
+        entry_country = (entry.get("country") or "").upper()
+        country_match = bool(country) and country.upper() == entry_country
         if overlap >= 0.6 or (country_match and overlap >= 0.34):
-            hits.append({**entry, "similarity": round(overlap, 3)})
-    status = "flagged" if hits else "clear"
-    return status, hits
+            hits.append({"name": entry["name"], "program": entry.get("program", ""),
+                         "country": entry_country, "similarity": round(overlap, 3)})
+    return (SANCTIONS_FLAGGED if hits else SANCTIONS_CLEAR), hits
 
 
 async def upsert_contact(session: AsyncSession, tenant: Tenant, supplier: Supplier, *, name: str,
@@ -118,7 +161,10 @@ async def create_supplier(session: AsyncSession, tenant: Tenant, *, name: str, n
     )
     sanctions_status, hits = screen_sanctions(name, country)
     supplier.sanctions_status = sanctions_status
-    supplier.sanctions_checked_at = datetime.now(UTC)
+    # A check that never happened is not a check that passed: the timestamp only moves when a list
+    # was actually consulted.
+    supplier.sanctions_checked_at = (datetime.now(UTC)
+                                    if sanctions_status != SANCTIONS_NOT_CONFIGURED else None)
     if hits:
         supplier.flags = [{"type": "sanctions", "hits": hits}]
         supplier.status = "blacklisted" if status != "discovered" else status

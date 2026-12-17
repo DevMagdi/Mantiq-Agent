@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 90.0
     search_provider: str = "fake"  # fake | serpapi | brave
     search_api_key: str = ""
+    # Sanctions screening needs a list to screen against. Empty means none is loaded, and the
+    # platform says so ("not configured") instead of reporting every supplier as clear.
+    # A JSON file: [{"name": ..., "program": "OFAC", "country": "RU"}, ...].
+    sanctions_list_file: str = ""
     email_provider: str = "fake"  # fake | smtp
     smtp_host: str = "localhost"
     smtp_port: int = 1025

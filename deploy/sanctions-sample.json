@@ -1,0 +1,8 @@
+{
+  "_note": "A three-entry sample, not a screening list. Point SANCTIONS_LIST_FILE at this file to demo the flagged path; a real deployment loads OFAC/EU/UN list files in this shape.",
+  "entries": [
+    {"name": "Suez Canal Trading FZE", "program": "EU", "country": "AE"},
+    {"name": "Delta Industrial Equipment LLC", "program": "OFAC", "country": "RU"},
+    {"name": "North Star Metals", "program": "UN", "country": "IR"}
+  ]
+}

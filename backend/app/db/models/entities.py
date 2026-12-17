@@ -221,7 +221,7 @@ class Supplier(Base, UUIDMixin, AuditMixin, TenantMixin):
     rating_quality: Mapped[float] = mapped_column(Numeric(5, 2), default=0)
     rating_responsiveness: Mapped[float] = mapped_column(Numeric(5, 2), default=0)
     overall_score: Mapped[float] = mapped_column(Numeric(5, 2), default=0)
-    sanctions_status: Mapped[str] = mapped_column(String(24), default="clear")
+    sanctions_status: Mapped[str] = mapped_column(String(24), default="not_configured")
     sanctions_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     notes: Mapped[str] = mapped_column(Text, default="")
     embedding: Mapped[list | None] = mapped_column(JSONVariant)

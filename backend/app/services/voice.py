@@ -46,7 +46,7 @@ async def start_call(session: AsyncSession, tenant: Tenant, *, rfq: RFQ, supplie
     opted_in = await opt_in_status(session, tenant.id, supplier.id, "voice")
     decision = check_dispatch(policy=None, sent_today=0, daily_cap=999, channel="voice", opt_in=opted_in,
                               blacklisted=(supplier.status or "") == "blacklisted",
-                              sanctioned=(supplier.sanctions_status or "clear") != "clear",
+                              sanctioned=(supplier.sanctions_status or "").lower() == "flagged",
                               working_hours=(policy.allowed_hours_start, policy.allowed_hours_end),
                               now=datetime.now(UTC))
     if not decision.allowed:

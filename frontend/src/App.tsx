@@ -34,6 +34,7 @@ const JournalPage = lazy(() => import("./pages/JournalPage"));
 const AccountingReportsPage = lazy(() => import("./pages/AccountingReportsPage"));
 const AccountingSetupPage = lazy(() => import("./pages/AccountingSetupPage"));
 const AnalyticsPage = lazy(() => import("./pages/AnalyticsPage"));
+const AuditPage = lazy(() => import("./pages/AuditPage"));
 const BudgetDetailPage = lazy(() => import("./pages/BudgetDetailPage"));
 
 function Lazy({ children }: { children: ReactNode }) {
@@ -183,6 +184,11 @@ export default function App() {
         <Route path="/analytics" element={
             <RequirePermission permission={PERM.reportRead}>
               <Lazy><AnalyticsPage /></Lazy>
+            </RequirePermission>
+          } />
+        <Route path="/audit" element={
+            <RequirePermission permission={PERM.auditRead}>
+              <Lazy><AuditPage /></Lazy>
             </RequirePermission>
           } />
         <Route path="/activity" element={

@@ -423,6 +423,15 @@ def build_from(kind: str, provider_key: str, config: dict, secrets: dict) -> Any
         return TwilioTelephonyProvider(value("account_sid"), value("auth_token"),
                                        value("from_number"), base_url=value("base_url"))
     if kind == "search":
+        # An integration row with no key is a half-finished setup, not a licence to invent suppliers:
+        # build_search_provider() answers a missing key with the synthetic generator, so the key is
+        # checked here first and the tenant is told what is missing.
+        if not value("api_key"):
+            raise ProviderNotConfigured(
+                f"search: the {provider_key} integration has no API key, so supplier discovery "
+                "cannot run. Add the key on the integrations screen.",
+                problems=[f"search: {provider_key} integration is missing its API key"],
+            )
         if provider_key == "brave":
             from app.adapters.search import BraveSearchProvider
 

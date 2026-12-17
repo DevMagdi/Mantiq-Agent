@@ -15,6 +15,7 @@ Rules, in order of importance:
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -30,7 +31,7 @@ from app.adapters.erp_fx_payment import (
     StaticFxProvider,
     StripeGateway,
 )
-from app.adapters.search import build_search_provider
+from app.adapters.search import FakeSearchProvider, build_search_provider
 from app.adapters.telephony_ocr_stt import (
     FakeOcrProvider,
     FakeSttProvider,
@@ -43,6 +44,8 @@ from app.adapters.twilio import FakeSmsProvider, TwilioSmsProvider, TwilioWhatsA
 from app.adapters.whatsapp import CloudWhatsAppProvider, FakeWhatsAppProvider
 from app.core.config import settings
 from app.core.providers import FAKE_PROVIDERS, ProviderNotConfigured
+
+log = logging.getLogger("procureai.adapters")
 
 
 def _missing(*names_and_values: tuple[str, str | None]) -> list[str]:
@@ -58,6 +61,9 @@ def _refuse_or_fake(adapter: str, selection: str, missing: list[str], fake: Any)
             "ALLOW_FAKE_PROVIDERS=true for a deliberately fake deployment.",
             problems=[f"{adapter}: missing {', '.join(missing)}"],
         )
+    log.warning("%s: %s is not configured (missing %s); using the fake adapter because "
+                "APP_ENV=%s does not require the real provider", adapter, selection,
+                ", ".join(missing) or "credentials", settings.app_env)
     return fake
 
 
@@ -139,14 +145,32 @@ def _build_stt() -> Any:
 
 
 def _build_search() -> Any:
-    if (settings.search_provider or "fake").lower() in FAKE_PROVIDERS:
+    provider = (settings.search_provider or "fake").lower()
+    if provider in FAKE_PROVIDERS:
         if settings.strict_providers:
             raise ProviderNotConfigured(
                 "search: SEARCH_PROVIDER is a fake; set SEARCH_PROVIDER=serpapi|brave and "
                 "SEARCH_API_KEY, or ALLOW_FAKE_PROVIDERS=true",
                 problems=["search: SEARCH_PROVIDER"],
             )
-    return build_search_provider(settings.search_provider, settings.search_api_key)
+        return build_search_provider(provider, settings.search_api_key)
+    if provider not in {"serpapi", "brave"}:
+        # A misspelt provider name used to reach the synthetic supplier generator, which fills the
+        # discovery screen with invented companies that look like search results. A name this build
+        # cannot call is a configuration error in every environment, so it stops here.
+        raise ProviderNotConfigured(
+            f"search: SEARCH_PROVIDER={settings.search_provider} is not a provider this build can "
+            "call (expected fake, serpapi or brave).",
+            problems=[f"search: unsupported SEARCH_PROVIDER={settings.search_provider}"],
+        )
+    missing = _missing(("SEARCH_API_KEY", settings.search_api_key))
+    if missing:
+        # The hole this closes: SEARCH_PROVIDER=serpapi with no key fell through to the synthetic
+        # generator - in production too - so a buyer saw fabricated suppliers presented as discovery
+        # results. Now the deployment refuses to start in prod/staging, and dev gets a loud log line.
+        return _refuse_or_fake("search", f"SEARCH_PROVIDER={provider}", missing,
+                               FakeSearchProvider())
+    return build_search_provider(provider, settings.search_api_key)
 
 
 def _build_erp() -> Any:

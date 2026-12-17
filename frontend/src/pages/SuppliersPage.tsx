@@ -96,14 +96,28 @@ export default function SuppliersPage() {
     {
       id: "sanctions",
       header: t("suppliers.flags"),
-      cell: ({ row }) =>
-        row.original.sanctions_status && row.original.sanctions_status !== "clear" ? (
-          <Badge tone="danger">
-            <ShieldAlert className="size-3" aria-hidden /> {row.original.sanctions_status}
+      // Three answers, three badges. `clear` means a configured list was consulted; `flagged` means a
+      // match; anything else means no list is loaded and nobody has screened this supplier - which the
+      // old cell rendered as a red flag, the same colour as a real hit. A green tick for "we did not
+      // check" is the failure this replaces.
+      cell: ({ row }) => {
+        const status = row.original.sanctions_status;
+        if (status === "flagged") {
+          return (
+            <Badge tone="danger">
+              <ShieldAlert className="size-3" aria-hidden /> {t("suppliers.sanctionsFlagged")}
+            </Badge>
+          );
+        }
+        if (status === "clear") {
+          return <Badge tone="ok">{t("suppliers.sanctionsClear")}</Badge>;
+        }
+        return (
+          <Badge tone="warn">
+            <ShieldAlert className="size-3" aria-hidden /> {t("suppliers.sanctionsNotConfigured")}
           </Badge>
-        ) : (
-          <Badge tone="ok">{t("common.no")}</Badge>
-        ),
+        );
+      },
     },
   ];
 

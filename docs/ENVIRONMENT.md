@@ -123,7 +123,8 @@ or `response_format=json_object` (OpenAI) and validate the answer against the ta
 
 | Variable | Values | Notes |
 | --- | --- | --- |
-| `SEARCH_PROVIDER` + `SEARCH_API_KEY` | `fake` \| `serpapi` \| `brave` | Supplier discovery. |
+| `SEARCH_PROVIDER` + `SEARCH_API_KEY` | `fake` \| `serpapi` \| `brave` | Supplier discovery. A named real provider with no key is a hard startup error in staging/production and a logged fallback to the fake in dev - it never silently fills the screen with generated suppliers. |
+| `SANCTIONS_LIST_FILE` | empty (dev) \| path to a JSON file | Sanctions screening list: `[{"name": ..., "program": "OFAC", "country": "RU"}, ...]`. Empty means **not configured**, and the platform says so on the supplier screen and in the policy engine rather than reporting every supplier as clear. `deploy/sanctions-sample.json` is a three-entry sample for demos, not a screening list. |
 | `WHATSAPP_APP_SECRET` | Meta app secret | `cloud_api` webhook payload signature. |
 | `WHATSAPP_QUOTE_FLOW_ID` | Flow id | Structured quote form; without it an approved template is used. |
 | `AWS_STORAGE_BUCKET` (+ `AWS_ENDPOINT`, `AWS_ACCESS_KEY`, `AWS_SECRET_KEY`) | empty (dev) \| bucket name | **Critical in staging/production**: empty bucket = local disk = boot failure. S3, Cloudflare R2, GCS (S3-interop) and any S3 gateway - the compose stack runs VersityGW - are supported; `AWS_ENDPOINT` selects a non-AWS gateway (path-style addressing is used). The application never creates the bucket, so the deployment must: the compose stack does it in `minio-init`, and a Kubernetes install needs an equivalent init step. |

@@ -203,7 +203,9 @@ async def send_message(
     email, phone = await contact_pii(session, tenant, contact) if contact else ("", "")
     opted_in = await opt_in_status(session, tenant.id, supplier.id, channel)
     blacklisted = (supplier.status or "") == "blacklisted"
-    sanctioned = (supplier.sanctions_status or "clear") != "clear"
+    # Only a real match is a sanctions block. `not_configured` means nobody screened this supplier,
+    # and treating that as a hit would stop every message in a deployment with no list loaded.
+    sanctioned = (supplier.sanctions_status or "").lower() == "flagged"
 
     sent_today = len((await session.execute(
         select(ChannelMessage).where(ChannelMessage.tenant_id == tenant.id,

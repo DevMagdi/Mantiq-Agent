@@ -23,6 +23,87 @@ from app.services import numbers
 
 log = logging.getLogger("procureai.analytics")
 
+#: What a saving is measured against. Only the requisition estimate can be joined to an award today:
+#: every requisition carries the requester's own `total_estimate`, and every award carries the offer it
+#: was made on. Budget lines, contract prices and last-paid prices are the other honest baselines, and
+#: none of them is attached to an award yet - so they are not silently substituted, and the figure is
+#: labelled with the baseline it actually used.
+SAVINGS_BASIS_ESTIMATE = "requisition_estimate"
+SAVINGS_BASIS_NONE = "none"
+
+
+def _award_offer(rfq: RFQ, offers: list[Offer], po_offer_by_rfq: dict[str, str]) -> Offer | None:
+    """The offer the money went to, or None while the RFQ has not been awarded.
+
+    A selected offer is the award. Failing that, a purchase order names the offer it was issued on.
+    An RFQ that merely has offers is not an award: counting its cheapest offer as "savings realised"
+    reports a saving before anyone bought anything, which is exactly what a seeded offer would have
+    started doing the moment the demo had one to show.
+    """
+    candidates = [o for o in offers if o.rfq_id == rfq.id and o.status != "rejected"]
+    selected = next((o for o in candidates if o.status == "selected"), None)
+    if selected is not None:
+        return selected
+    po_offer_id = po_offer_by_rfq.get(rfq.id)
+    if not po_offer_id:
+        return None
+    return next((o for o in candidates if o.id == po_offer_id), None)
+
+
+def _rfq_saving(
+    rfq: RFQ, offers: list[Offer], estimates: dict[str, Decimal | None],
+    po_offer_by_rfq: dict[str, str],
+) -> tuple[Decimal | None, Decimal] | None:
+    """(baseline, award) for an awarded RFQ, or None when it has not been awarded.
+
+    The baseline is the requisition estimate. An RFQ with no estimate comes back with `None` for the
+    baseline rather than being compared against the highest offer instead: that is a different measure
+    (competitive saving, not budget saving), and adding the two together is what made the dashboard
+    card print a number nobody could reconcile.
+    """
+    award = _award_offer(rfq, offers, po_offer_by_rfq)
+    if award is None:
+        return None
+    estimate = estimates.get(rfq.pr_id) if rfq.pr_id else None
+    return (Decimal(str(estimate)) if estimate is not None else None,
+            Decimal(str(award.tco_total or 0)))
+
+
+def _savings_summary(pairs: list[tuple[Decimal, Decimal]], without_baseline: int) -> dict:
+    initial = sum((baseline for baseline, _award in pairs), Decimal("0"))
+    final = sum((award for _baseline, award in pairs), Decimal("0"))
+    totals = numbers.savings(initial, final)
+    return {
+        **totals,
+        "basis": SAVINGS_BASIS_ESTIMATE if pairs else SAVINGS_BASIS_NONE,
+        "rfqs_counted": len(pairs),
+        "rfqs_without_baseline": without_baseline,
+    }
+
+
+async def _award_inputs(
+    session: AsyncSession, tenant: Tenant, since: datetime | None = None
+) -> tuple[list[RFQ], list[Offer], dict[str, Decimal | None], dict[str, str]]:
+    """Everything a savings figure needs: RFQs, their offers, the PR estimates, and the awards."""
+    rfq_query = select(RFQ).where(RFQ.tenant_id == tenant.id)
+    offer_query = select(Offer).where(Offer.tenant_id == tenant.id)
+    if since is not None:
+        rfq_query = rfq_query.where(RFQ.created_at >= since)
+        offer_query = offer_query.where(Offer.created_at >= since)
+    rfqs = list((await session.execute(rfq_query)).scalars().all())
+    offers = list((await session.execute(offer_query)).scalars().all())
+    pr_ids = {rfq.pr_id for rfq in rfqs if rfq.pr_id}
+    prs = list((await session.execute(
+        select(PurchaseRequisition).where(PurchaseRequisition.id.in_(pr_ids))
+    )).scalars().all()) if pr_ids else []
+    orders = list((await session.execute(
+        select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id)
+    )).scalars().all())
+    # A cancelled order is not an award: the money went back.
+    po_offer_by_rfq = {po.rfq_id: po.offer_id for po in orders
+                       if po.status != "cancelled" and po.offer_id}
+    return rfqs, offers, {pr.id: pr.total_estimate for pr in prs}, po_offer_by_rfq
+
 
 async def kpis(session: AsyncSession, tenant: Tenant, *, days: int = 90) -> dict:
     since = datetime.now(UTC) - timedelta(days=days)
@@ -45,20 +126,22 @@ async def kpis(session: AsyncSession, tenant: Tenant, *, days: int = 90) -> dict
     )).scalar_one()
 
     estimates = {pr.id: pr.total_estimate for pr in prs}
-    initial = Decimal("0")
-    final = Decimal("0")
+    po_offer_by_rfq = {po.rfq_id: po.offer_id for po in pos
+                       if po.status != "cancelled" and po.offer_id}
+    pairs: list[tuple[Decimal, Decimal]] = []
+    without_baseline = 0
     for rfq in rfqs:
-        pr_estimate = estimates.get(rfq.pr_id) if rfq.pr_id else None
-        rfq_offers = [o for o in offers if o.rfq_id == rfq.id and o.status != "rejected"]
-        if not rfq_offers:
+        saving = _rfq_saving(rfq, offers, estimates, po_offer_by_rfq)
+        if saving is None:
             continue
-        first = max(rfq_offers, key=lambda o: Decimal(str(o.total_base or 0)))
-        selected = next((o for o in rfq_offers if o.status == "selected"), None)
-        best = min(rfq_offers, key=lambda o: Decimal(str(o.tco_total or 0)))
-        baseline = Decimal(str(pr_estimate)) if pr_estimate else Decimal(str(first.total_base or 0))
-        initial += baseline
-        final += Decimal(str((selected or best).tco_total or 0))
-    savings = numbers.savings(initial, final)
+        baseline, award = saving
+        if baseline is None:
+            # An award with no estimate is counted, not quietly dropped: the card says how many
+            # awards the figure does not cover.
+            without_baseline += 1
+            continue
+        pairs.append((baseline, award))
+    savings = _savings_summary(pairs, without_baseline)
 
     cycle_days: list[int] = []
     for po in pos:
@@ -237,27 +320,43 @@ def forecast(series: list[float], periods: int = 3, alpha: float = 0.45) -> dict
             "band": round(band, 2), "based_on": len(series)}
 
 
-async def savings_by_buyer(session: AsyncSession, tenant: Tenant) -> list[dict]:
+async def savings_by_buyer(session: AsyncSession, tenant: Tenant, *, days: int | None = None) -> list[dict]:
+    """Per buyer: the RFQs they awarded and what those awards saved against the estimate.
+
+    This used to be purchase-order spend per buyer with the word "savings" on the table and a fixed
+    12.5% in the last column - a percentage that came from nowhere and could not survive one question.
+    Both numbers are computed now, and `savings_pct` is null (not zero, not 12.5) when the buyer's
+    RFQs carry no estimate to compare against.
+    """
     from app.db.models.entities import User
 
-    orders = list((await session.execute(
-        select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id)
-    )).scalars().all())
+    since = datetime.now(UTC) - timedelta(days=days) if days else None
+    rfqs, offers, estimates, po_offer_by_rfq = await _award_inputs(session, tenant, since)
+    buyer_ids = {rfq.buyer_id for rfq in rfqs if rfq.buyer_id}
+    buyers = {row.id: row for row in (await session.execute(
+        select(User).where(User.id.in_(buyer_ids))
+    )).scalars().all()} if buyer_ids else {}
     buckets: dict[str, dict] = {}
-    for po in orders:
-        if po.status == "cancelled":
-            # Neither the order nor its amount is a buyer's result once it was given back.
+    for rfq in rfqs:
+        saving = _rfq_saving(rfq, offers, estimates, po_offer_by_rfq)
+        if saving is None or saving[0] is None:
             continue
-        rfq = (await session.execute(select(RFQ).where(RFQ.id == po.rfq_id))).scalar_one_or_none()
-        if not rfq:
-            continue
-        buyer = (await session.execute(select(User).where(User.id == rfq.buyer_id))).scalar_one_or_none() if rfq.buyer_id else None
+        buyer = buyers.get(rfq.buyer_id)
         key = buyer.full_name if buyer else "Unassigned"
-        bucket = buckets.setdefault(key, {"name": key, "orders": 0, "amount": Decimal("0")})
+        bucket = buckets.setdefault(key, {"name": key, "orders": 0, "awarded": Decimal("0"),
+                                          "baseline": Decimal("0")})
         bucket["orders"] += 1
-        bucket["amount"] += Decimal(str(po.amount or 0))
-    return [{"name": v["name"], "orders": v["orders"], "amount": str(numbers.money(v["amount"]))}
-            for v in sorted(buckets.values(), key=lambda b: b["amount"], reverse=True)]
+        bucket["baseline"] += saving[0]
+        bucket["awarded"] += saving[1]
+    rows: list[dict] = []
+    for bucket in sorted(buckets.values(), key=lambda b: b["awarded"], reverse=True):
+        saved = numbers.money(bucket["baseline"] - bucket["awarded"])
+        pct = round(float(saved / bucket["baseline"] * 100), 2) if bucket["baseline"] > 0 else None
+        rows.append({"name": bucket["name"], "orders": bucket["orders"],
+                     "amount": str(numbers.money(bucket["awarded"])),
+                     "baseline": str(numbers.money(bucket["baseline"])),
+                     "savings": str(saved), "savings_pct": pct})
+    return rows
 
 
 async def report_excel(session: AsyncSession, tenant: Tenant) -> bytes:

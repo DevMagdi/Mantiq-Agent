@@ -131,7 +131,9 @@ def _terms_score(offer: Offer) -> float:
 
 def _risk_score(supplier: Supplier) -> float:
     score = float(supplier.overall_score or 60)
-    if (supplier.sanctions_status or "clear") != "clear":
+    # Only a screening match is a risk hit. "not_configured" means no list was consulted, and scoring
+    # every supplier in the tenant as a sanctions risk would make the whole weighting meaningless.
+    if (supplier.sanctions_status or "").lower() == "flagged":
         return 5.0
     if supplier.status == "blacklisted":
         return 10.0

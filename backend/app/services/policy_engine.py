@@ -33,6 +33,10 @@ AUTO_DISABLED = "BLOCK_AUTO_MODE_DISABLED"
 WARN_ABOVE_TARGET = "WARN_ABOVE_TARGET"
 WARN_APPROVAL_REQUIRED = "WARN_APPROVAL_REQUIRED"
 WARN_DRAFT_ONLY = "WARN_DRAFT_ONLY"
+#: No screening list is loaded, so nobody has screened this supplier. That is a warning, not a block:
+#: the platform must not pretend the supplier passed, and must not stop a buyer working either.
+WARN_SANCTIONS_NOT_SCREENED = "WARN_SANCTIONS_NOT_SCREENED"
+SANCTIONS_UNSCREENED_STATES = {"", "not_configured", "not_screened", "unknown", None}
 
 FORBIDDEN_INTENTS = {
     "accept": ACCEPT_INTENT,
@@ -165,8 +169,12 @@ def evaluate_outgoing(draft: Draft, policy: PolicySpec, ctx: PolicyContext) -> D
     # 2) eligibility of the counterparty
     if (ctx.supplier_status or "").lower() == "blacklisted":
         block(BLACKLISTED, "Supplier is blacklisted; a Procurement Manager override with reason is required.")
-    if (ctx.sanctions_status or "clear").lower() not in {"clear", "not_flagged"}:
+    sanctions = (ctx.sanctions_status or "").lower()
+    if sanctions in {"flagged", "sanctioned"}:
         block(SANCTIONED, "Supplier is flagged by sanctions screening.")
+    elif sanctions in SANCTIONS_UNSCREENED_STATES:
+        warnings.append(WARN_SANCTIONS_NOT_SCREENED)
+        reasons.append("Sanctions screening is not configured: this supplier has not been screened.")
 
     # 3) channel consent and availability (WhatsApp opt-in, unsubscribe, provider availability)
     if not ctx.channel_available:

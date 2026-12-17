@@ -21,6 +21,20 @@ type AuthState = {
 
 const AuthContext = createContext<AuthState | null>(null);
 
+/**
+ * The currency every figure on a screen is denominated in: the tenant's own.
+ *
+ * The dashboards used to print the literal "EGP" at every call site, so a Saudi or Emirati tenant
+ * read Egyptian pounds on every card and chart. The tenant row already carries the code - `/auth/me`
+ * returns `tenant.currency` - so the screens read it instead of assuming. The fallback exists for the
+ * demo tenant and for a caller rendered outside the provider (a component test); it is not a default
+ * a deployment relies on.
+ */
+export function useTenantCurrency(): string {
+  const context = useContext(AuthContext);
+  return (context?.user?.tenant?.currency || "EGP").toUpperCase();
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [status, setStatus] = useState<AuthState["status"]>("loading");

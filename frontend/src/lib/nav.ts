@@ -13,6 +13,7 @@ import {
   Wallet,
   LayoutDashboard,
   PackageCheck,
+  ScrollText,
   Settings,
   Sparkles,
   Truck,
@@ -84,6 +85,9 @@ export const NAV_GROUPS: NavGroup[] = [
     labelKey: "nav.groups.insight",
     items: [
       { to: "/analytics", key: "analytics", icon: BarChart3, permission: PERM.reportRead },
+      // The audit trail and the agent activity feed are two different records: one is what people
+      // changed, the other is what the assistant did. Both are `audit:read`, so both sit here.
+      { to: "/audit", key: "audit", icon: ScrollText, permission: PERM.auditRead },
       { to: "/activity", key: "agents", icon: Activity, permission: PERM.auditRead },
       { to: "/assistant", key: "assistant", icon: Sparkles, permission: PERM.assistantUse },
       { to: "/admin", key: "admin", icon: Users, permission: PERM.adminUsers },
