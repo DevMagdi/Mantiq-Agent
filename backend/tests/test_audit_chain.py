@@ -171,6 +171,33 @@ async def test_each_tenant_has_its_own_chain():
     assert nile_result["checked"] >= 1 and other_result["checked"] >= 1
     assert nile_result["head"] != other_result["head"], "chains must not be shared across tenants"
 
+    # The platform chain - rows with no tenant - is pinned rather than dropped. Platform-level rows are
+    # insertable (policy `audit_platform_insert`) and the tenant policy then hides them from every
+    # session, bound or not, because `tenant_id = NULLIF(current_setting('app.tenant_id', true), '')`
+    # is never true for a NULL tenant_id. So the application role can write that chain and cannot read
+    # it, and `verify_chain(session, None)` answers "ok, 0 rows". That count is asserted on purpose: a
+    # policy change that makes platform rows verifiable has to turn this red rather than quietly
+    # change what verification means.
+    async with bound_session(nile_id) as session:
+        # A platform row is writable from here: the guard ignores a NULL tenant_id and the
+        # `audit_platform_insert` policy accepts it. Note that `audit()` cannot read the previous
+        # platform row to link to (the policy hides it), so each such row starts from GENESIS - which
+        # is the same consequence from the write side.
+        await audit(session, tenant_id=None, action="test.chain.platform", actor_label="pytest")
+        await session.commit()
+    async with bound_session(nile_id) as session:
+        platform = await verify_chain(session, None)
+    assert platform["ok"] is True
+    if _append_only_trigger(session):
+        assert platform["checked"] == 0, (
+            "the prepared PostgreSQL shape cannot see platform-level audit rows; if this is no longer "
+            "true the policies changed and the platform chain became verifiable"
+        )
+    else:
+        # No policies on the SQLite fallback: the platform rows the demo seed writes are readable there
+        # and the chain verifies over them. That difference is what is being pinned, not a weaker claim.
+        assert platform["checked"] >= 1
+
 
 async def test_the_api_exposes_verification(client, admin):
     response = await client.get("/api/v1/audit/verify", headers=admin["headers"])
