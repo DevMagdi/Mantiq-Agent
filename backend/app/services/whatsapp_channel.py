@@ -18,6 +18,7 @@ from app.adapters.base import InboundMessage
 from app.db.models.entities import (
     RFQ,
     ClarificationQuestion,
+    IntegrationConfig,
     RFQSupplier,
     Supplier,
     Tenant,
@@ -78,14 +79,35 @@ async def tenant_for_phone_number_id(session: AsyncSession, number_id: str) -> T
     """
     if not number_id:
         return None
-    tenant_id = (await session.execute(
-        select(func.whatsapp_tenant_for_number(number_id))
-    )).scalar_one_or_none()
-    if not tenant_id:
-        return None
-    return (await session.execute(
-        select(Tenant).where(Tenant.id == tenant_id)
-    )).scalar_one_or_none()
+    # Two ways to ask the same question, and which one is correct depends on the database. On
+    # PostgreSQL the policies on `integration_config` refuse this read before a tenant is bound, so
+    # the question goes to `whatsapp_tenant_for_number()` (migration 0033). SQLite has no policies and
+    # no such function, and the SQLite harness is a test backend that never ships: there the plain
+    # read is both possible and correct.
+    if session.bind is not None and session.bind.dialect.name == "postgresql":
+        tenant_id = (await session.execute(
+            select(func.whatsapp_tenant_for_number(number_id))
+        )).scalar_one_or_none()
+        if not tenant_id:
+            return None
+        return (await session.execute(
+            select(Tenant).where(Tenant.id == tenant_id)
+        )).scalar_one_or_none()
+    rows = list((await session.execute(
+        select(IntegrationConfig).where(IntegrationConfig.kind == "whatsapp")
+    )).scalars().all())
+    for row in rows:
+        config = row.config or {}
+        if str(config.get("phone_number_id") or "").strip() != number_id:
+            continue
+        if not row.enabled:
+            continue
+        tenant = (await session.execute(
+            select(Tenant).where(Tenant.id == row.tenant_id)
+        )).scalar_one_or_none()
+        if tenant is not None:
+            return tenant
+    return None
 
 
 def _quote_variables(tenant: Tenant, rfq: RFQ, supplier: Supplier, lines: list) -> dict[str, str]:
