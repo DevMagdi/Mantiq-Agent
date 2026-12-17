@@ -40,14 +40,15 @@ import httpx
 from sqlalchemy import func, select
 
 from app.db.models.entities import (
-    GLAccount,
+    RFQ,
     Approval,
+    GLAccount,
     JournalEntry,
     JournalLine,
     PurchaseOrder,
-    RFQ,
     Supplier,
     SupplierInvoice,
+    SupplierLedgerEntry,
     Tenant,
 )
 from app.db.session import SessionLocal
@@ -179,39 +180,84 @@ async def scenario_journal_posting(client, headers) -> None:
            f"{successes}/6 posts accepted, {line_count} journal lines, status {stored.status}")
 
 
-async def scenario_payment_recording(client, headers) -> None:
-    """C: five payments for the outstanding amount — one wins, the invoice is never overpaid."""
+async def _seed_invoice(total: str = "10000") -> tuple[str, str]:
+    """A PO and an approved invoice for it, both in the demo tenant."""
     po = await _seed_po("10", "1000")
     tenant, _rfq, _supplier = await _tenant_context()
     async with SessionLocal() as session:
         invoice = SupplierInvoice(
             tenant_id=tenant.id, number=f"INV-RACE-{uuid.uuid4().hex[:6]}", po_id=po.id,
             supplier_id=po.supplier_id, status="approved", currency="EGP",
-            subtotal=Decimal("10000"), tax_amount=Decimal("0"), total=Decimal("10000"),
+            subtotal=Decimal(total), tax_amount=Decimal("0"), total=Decimal(total),
             paid_amount=Decimal("0"), due_date=datetime.now(UTC) + timedelta(days=30),
             lines=[{"line_no": 1, "description": "Race item", "quantity": "10",
-                    "unit_price": "1000", "line_total": "10000"}],
+                    "unit_price": "1000", "line_total": total}],
             match_result={"status": "matched", "issues": []},
         )
         session.add(invoice)
         await session.commit()
-        invoice_id = invoice.id
+        return invoice.id, po.id
 
-    body = {"amount": "10000", "method": "bank_transfer", "reference": f"RACE-{uuid.uuid4().hex[:6]}"}
 
-    async def pay(_index: int) -> int:
-        response = await client.post(f"/api/v1/invoices/{invoice_id}/payments",
-                                     headers=headers["finance"], json=body)
+async def _payment_outcome(invoice_id: str) -> tuple[int, Decimal, int]:
+    """(ledger entries booked against the invoice, paid_amount, sum of those entries) as stored."""
+    async with SessionLocal() as session:
+        stored = (await session.execute(
+            select(SupplierInvoice).where(SupplierInvoice.id == invoice_id))).scalar_one()
+        entries = (await session.execute(
+            select(SupplierLedgerEntry).where(SupplierLedgerEntry.invoice_id == invoice_id,
+                                              SupplierLedgerEntry.kind == "payment")
+        )).scalars().all()
+    return len(entries), Decimal(str(stored.paid_amount)), sum((-Decimal(str(e.amount)) for e in entries), Decimal("0"))
+
+
+async def scenario_payment_overpayment(client, headers) -> None:
+    """C1: five simultaneous payments of the whole outstanding amount, each with its own reference.
+
+    Different references matter: the same reference is the double-click case below, where the
+    platform answers idempotently instead of refusing. This scenario is the one that asks whether
+    two different payments can both be booked against the same outstanding amount.
+    """
+    invoice_id, _po = await _seed_invoice()
+
+    async def pay(index: int) -> int:
+        response = await client.post(
+            f"/api/v1/invoices/{invoice_id}/payments", headers=headers["finance"],
+            json={"amount": "10000", "method": "bank_transfer",
+                  "reference": f"RACE-{index}-{uuid.uuid4().hex[:6]}"})
         return response.status_code
 
     statuses = await asyncio.gather(*(pay(index) for index in range(5)))
     successes = sum(1 for code in statuses if code in {200, 201})
-    async with SessionLocal() as session:
-        stored = (await session.execute(
-            select(SupplierInvoice).where(SupplierInvoice.id == invoice_id))).scalar_one()
-    record("supplier payment: one payment recorded, no overpayment",
-           successes == 1 and Decimal(str(stored.paid_amount)) <= Decimal("10000"),
-           f"{successes}/5 payments accepted, paid {stored.paid_amount} of 10000")
+    entries, paid, booked = await _payment_outcome(invoice_id)
+    record("supplier payment: five distinct payments cannot overpay one invoice",
+           successes == 1 and entries == 1 and paid == Decimal("10000") and booked == Decimal("10000"),
+           f"{successes}/5 accepted, {entries} ledger entries, paid {paid}, booked {booked} of 10000")
+
+
+async def scenario_payment_double_click(client, headers) -> None:
+    """C2: the same payment fired five times - one booking, and the rest answered, not refused.
+
+    A double click, a retry after a timeout and a replayed webhook all carry one reference. The
+    platform must book it once. What it must not do is book it twice, and it must not answer the
+    retry with a 500 from a unique-index violation either: that is what makes a client retry again.
+    """
+    invoice_id, _po = await _seed_invoice()
+    reference = f"CLICK-{uuid.uuid4().hex[:6]}"
+
+    async def pay(_index: int) -> int:
+        response = await client.post(
+            f"/api/v1/invoices/{invoice_id}/payments", headers=headers["finance"],
+            json={"amount": "10000", "method": "bank_transfer", "reference": reference})
+        return response.status_code
+
+    statuses = await asyncio.gather(*(pay(index) for index in range(5)))
+    entries, paid, booked = await _payment_outcome(invoice_id)
+    server_errors = sum(1 for code in statuses if code >= 500)
+    record("supplier payment: one reference books one payment, retries are answered",
+           entries == 1 and paid == Decimal("10000") and booked == Decimal("10000") and server_errors == 0,
+           f"{entries} ledger entries, paid {paid}, booked {booked}, "
+           f"statuses {sorted(statuses)}, {server_errors} server error(s)")
 
 
 async def scenario_approval_decision(client, headers) -> None:
@@ -237,9 +283,12 @@ async def scenario_approval_decision(client, headers) -> None:
     async with SessionLocal() as session:
         stored = (await session.execute(
             select(Approval).where(Approval.id == approval_id))).scalar_one()
+    # The statuses are in the message on purpose: when every decision is refused, the question is
+    # whether the race lost the decision or whether the request was never acceptable, and only the
+    # status codes tell those apart (422/403 is the request, 409/500 is the race).
     record("approval decision: exactly one decision wins",
            successes == 1 and stored.status == "approved",
-           f"{successes}/5 decisions accepted, final status {stored.status}")
+           f"{successes}/5 decisions accepted, statuses {sorted(statuses)}, final status {stored.status}")
 
 
 async def main() -> int:
@@ -255,7 +304,8 @@ async def main() -> int:
         headers = await login(client)
         await scenario_receipt(client, headers)
         await scenario_journal_posting(client, headers)
-        await scenario_payment_recording(client, headers)
+        await scenario_payment_overpayment(client, headers)
+        await scenario_payment_double_click(client, headers)
         await scenario_approval_decision(client, headers)
 
     failures = [name for name, ok, _detail in results if not ok]
