@@ -206,6 +206,11 @@ services:
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.109.0
     command: ["--config=/etc/otel/config.yaml"]
+    environment:
+      # The config references this and the collector validates every exporter it is given, used or
+      # not: unset, it refuses to start at all. Empty by default, pointing at nothing in particular
+      # until an operator sets it to their APM.
+      OTEL_UPSTREAM_ENDPOINT: ${OTEL_UPSTREAM_ENDPOINT:-http://127.0.0.1:4318}
     volumes:
       - ./otel-collector.yaml:/etc/otel/config.yaml:ro
     restart: unless-stopped

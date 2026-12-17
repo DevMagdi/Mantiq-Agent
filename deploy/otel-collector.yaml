@@ -13,13 +13,17 @@ processors:
 exporters:
   debug:
     verbosity: normal
-  # Point this at Tempo/Jaeger/your APM in a real deployment by setting OTEL_UPSTREAM_ENDPOINT (and
-  # adding an `authorization` header if the vendor needs one). It is not in a pipeline below, but the
-  # collector validates every exporter it is given, used or not: with the variable unset it refused to
-  # start with "exporters::otlphttp/upstream: at least one endpoint must be specified" and
-  # crash-looped, which took the whole stack down with it.
+  # Point this at Tempo/Jaeger/your APM by setting OTEL_UPSTREAM_ENDPOINT (and adding an
+  # `authorization` header if the vendor needs one). It is not in a pipeline below, but the collector
+  # validates every exporter it is given, used or not: with the variable unset it refused to start
+  # with "exporters::otlphttp/upstream: at least one endpoint must be specified" and crash-looped,
+  # which took the whole stack's health down with it.
+  #
+  # The default lives in deploy/docker-compose.yml, not here: this collector resolves `${env:NAME}`
+  # only - `${env:NAME:-default}` is not its syntax, and it rejects the whole config with
+  # "environment variable ... has invalid name" instead of falling back.
   otlphttp/upstream:
-    endpoint: ${env:OTEL_UPSTREAM_ENDPOINT:-http://127.0.0.1:4318}
+    endpoint: ${env:OTEL_UPSTREAM_ENDPOINT}
 
 service:
   pipelines:
