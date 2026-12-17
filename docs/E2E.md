@@ -65,9 +65,12 @@ npm run e2e:local                   # unpacks al2023 libs, launches that Chromiu
 
 Both paths are supported by `playwright.config.ts`: where `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` is
 set the config launches that binary; otherwise Playwright uses its own browser download. Status at the
-time of writing: **28 of 28 specs pass** against a real PostgreSQL + Redis + API + Vite stack
-(`npm run e2e:local`), and the `e2e` job in `.github/workflows/ci.yml` runs the same suite on every
-push with browsers installed from the CDN.
+time of writing: **38 of 38 tests pass across the ten spec files**, run with `npm run e2e:local` by the
+`Shipped stack + full browser suite` job in `.github/workflows/stack-e2e.yml`, which reports the count
+it collected and refuses a run that skipped, retried or lost a test. The `e2e` job in
+`.github/workflows/ci.yml` runs four of those specs on every push - `journey`, `sourcing`,
+`cross-tenant` and `post-rfq`, five tests - through the same CDN-less Chromium path, not the whole
+suite.
 
 Prerequisites: the backend running on `http://127.0.0.1:8000` with the demo tenant seeded
 (`procureai bootstrap --demo`), because the suite signs in with the demo accounts. To point it at a
@@ -85,6 +88,12 @@ What the specs cover:
 | `screens.spec.ts` | all 16 navigable routes mount without a console error or an error boundary, per role — plus the in-shell 404 for an unknown URL |
 | `realtime.spec.ts` | the session token opens an authenticated socket, `connected` then `pong`, and an invalid token is closed with `4401` |
 | `integrations.spec.ts` | the Integrations screen renders real per-provider fields (no JSON textarea), an incomplete save reports `Error` with the missing field names, and enable/disable round-trips through the API |
+| `journey.spec.ts` | the requester's leg: a typed need becomes a requisition, budget-coded and clarified until it is ready to source |
+| `sourcing.spec.ts` | a ready requisition becomes an RFQ through the drawer, and the board it lands on |
+| `cross-tenant.spec.ts` | a second tenant cannot open another tenant's RFQ by URL, and its row is absent from the list by row id - in the board payload and in the rendered rows |
+| `post-rfq.spec.ts` | the award from the Details header, the approval chain, the order, a short receipt, the invoice and the payment - and the comparison tab's own **Request approval** as the other entry path |
+| `storage.spec.ts` | an uploaded spreadsheet is written to object storage and parsed back, and a supplier reply with an attachment is stored and read back for extraction |
+| `verification-drawer.spec.ts` | the human-verification drawer sets price and currency in one action, read in Arabic and in English |
 
 `npm run e2e:typecheck` compiles the suite under the project's strict TypeScript settings and runs in
 CI, so the specs cannot rot silently even where browsers are unavailable.
