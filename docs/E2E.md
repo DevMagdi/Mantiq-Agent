@@ -70,7 +70,8 @@ time of writing: **38 of 38 tests pass across the ten spec files**, run with `np
 it collected and refuses a run that skipped, retried or lost a test. The `e2e` job in
 `.github/workflows/ci.yml` runs four of those specs on every push - `journey`, `sourcing`,
 `cross-tenant` and `post-rfq`, five tests - through the same CDN-less Chromium path, not the whole
-suite.
+suite. (Counting `test(` sites gives 23, not 38: `screens.spec.ts` generates one test per row of a
+16-route table plus the 404, so the source has fewer call sites than the run has tests.)
 
 Prerequisites: the backend running on `http://127.0.0.1:8000` with the demo tenant seeded
 (`procureai bootstrap --demo`), because the suite signs in with the demo accounts. To point it at a
