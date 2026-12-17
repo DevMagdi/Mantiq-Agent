@@ -42,9 +42,12 @@ async def _po(session, tenant, *, lines: list[dict] | None = None) -> PurchaseOr
     rfq = (await session.execute(
         select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at)
     )).scalars().first()
-    supplier = (await session.execute(
-        select(Supplier).where(Supplier.tenant_id == tenant.id).order_by(Supplier.created_at)
-    )).scalars().first()
+    # A supplier of this order's own: the ledger this module asserts on is per supplier, and the
+    # seeded ones are shared with every other test that commits an invoice.
+    supplier = Supplier(tenant_id=tenant.id, name=unique("Invoice Supplier"), status="active",
+                        country="EG", city="Cairo")
+    session.add(supplier)
+    await session.flush()
     rows = lines or [
         {"description": "Rebar 12mm B420D", "quantity": "100", "uom": "t", "unit_price": str(PO_PRICE),
          "line_total": str(PO_PRICE * 100), "rfq_line_id": None},
