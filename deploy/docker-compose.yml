@@ -37,10 +37,28 @@ x-api-env: &api-env
   AWS_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-procureai-secret}
   OTEL_ENABLED: ${OTEL_ENABLED:-false}
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+  # Deployment switches that decide which modules exist at all. Forwarded so an operator can turn
+  # them on from .env instead of editing this file; the defaults are the shipped ones. The browser
+  # suite visits /accounting, /accounting/reports and /accounting/setup, so the CI stack sets this
+  # to true - it is the stack's own switch, not a test-only override.
+  ACCOUNTING_ENABLED: ${ACCOUNTING_ENABLED:-false}
+  # Stated rather than left to a default, because the deployment's whole tenant story rests on it:
+  # the API connects as the least-privilege role and the policies must be in force.
+  TENANT_RLS_ENABLED: ${TENANT_RLS_ENABLED:-true}
+  # `memory` is exact for one replica; `redis` shares one sliding window across them.
+  RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-memory}
+  # Forwarded so an operator can raise the sign-in limit without editing this file. The default is
+  # the shipped one and stays on: the limiter is not the problem. A client that signs in 35 times in
+  # three minutes - the browser suite, or a shared office behind one account - meets a shared
+  # 10-per-minute-per-account limit long before anything is wrong, which is why the CI stack raises
+  # it and why a deployment that scripts sign-ins should too.
+  RATE_LIMIT_LOGIN_PER_ACCOUNT: ${RATE_LIMIT_LOGIN_PER_ACCOUNT:-10}
 
 services:
   db:
-    image: pgvector/pgvector:pg16
+    # Pinned to a digest: a floating tag is the class of failure that killed the first run of the
+    # stack job (minio/minio:latest stopped existing).
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     environment:
       POSTGRES_USER: procureai
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
@@ -56,7 +74,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
@@ -67,14 +85,34 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # The object store the API writes documents to. The service keeps the name `minio` because that is
+  # the host the API resolves (AWS_ENDPOINT=http://minio:9000), but the implementation is VersityGW:
+  # an S3 gateway over a POSIX directory.
+  #
+  # Why it is not MinIO any more: `minio/minio:latest` no longer resolves. minio/minio is archived and
+  # distributed as source only ("We will no longer provide pre-compiled binary releases"), Docker Hub
+  # answers 404 for the image and dl.min.io answers 410 for the server, so `docker compose up` from
+  # the README could not bring this stack up at all - which is how the deployed-stack CI job found it
+  # on its first run. VersityGW (Apache-2.0) pulls anonymously and speaks the same S3 API with
+  # path-style addressing, which is what the application's client already uses.
+  #
+  # Pinned to a release and a digest: a client who installs today and a client who installs in six
+  # months get the same bytes, and a registry cannot silently change what a tag means.
   minio:
-    image: minio/minio:latest
-    command: ["server", "/data", "--console-address", ":9001"]
+    image: versity/versitygw:v1.9.0@sha256:eb7f786fcd91e72194e48fcf1ac16302d686bf8e3a71434bdbc067a6efd3fdc7
+    # The gateway's own state (its IAM and object versions) lives outside the POSIX root: VersityGW
+    # refuses to start when the directory it serves contains its own bookkeeping directories.
+    command: ["--port", ":9000", "--iam-dir", "/var/lib/versitygw/iam", "posix", "--versioning-dir", "/var/lib/versitygw/versions", "/data"]
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-procureai}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-procureai-secret}
+      ROOT_ACCESS_KEY: ${MINIO_ROOT_USER:-procureai}
+      ROOT_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-procureai-secret}
     volumes:
       - minio-data:/data
+      # Mount points, not subdirectories of a mount: VersityGW stats its --iam-dir and
+      # --versioning-dir at startup and refuses to start when they do not exist, and a named volume
+      # mounted at each path is what makes Docker create them.
+      - minio-versions:/var/lib/versitygw/versions
+      - minio-iam:/var/lib/versitygw/iam
     restart: unless-stopped
 
   migrate:
@@ -83,7 +121,12 @@ services:
       dockerfile: deploy/Dockerfile.api
     # The only process with DDL rights: the owning role applies the schema, then exits.
     command: ["alembic", "upgrade", "head"]
-    working_dir: /app/backend
+    # `/app`, not `/app/backend`: deploy/Dockerfile.api sets WORKDIR /app and copies
+    # backend/app, backend/migrations and backend/alembic.ini into it. `/app/backend` does not exist
+    # in the image, so the container could not start at all - and `api` waits on this service
+    # completing, so the whole stack never came up. Found by the first run of
+    # .github/workflows/stack-e2e.yml; the file had only ever been YAML-validated (docs/PROGRESS.md).
+    working_dir: /app
     environment:
       <<: *api-env
       DATABASE_URL: postgresql+asyncpg://procureai:${POSTGRES_PASSWORD:-change-me}@db:5432/procureai
@@ -128,6 +171,42 @@ services:
       migrate: {condition: service_completed_successfully}
     restart: unless-stopped
 
+  # The API is handed a bucket name and never creates it (docs/ENVIRONMENT.md: "the bucket must
+  # already exist; the application never creates it"). Without this step the stack comes up green and
+  # the first upload fails with NoSuchBucket, so the bucket is part of the deployment.
+  #
+  # Not a dependency of `api`: a deployment that has no object store (the documented dev mode in
+  # docs/DECISIONS.md #5, `AWS_STORAGE_BUCKET` empty and LocalStorage in use) must be able to start
+  # the rest of the stack. The retry loop covers the race with the gateway's own startup.
+  minio-init:
+    # Pinned like the gateway: an unpinned tag is the exact class that killed the first run of the
+    # stack job (minio/minio:latest stopped existing).
+    image: amazon/aws-cli:2.44.2@sha256:8e55a5c3781f1955396e0192a05385a2f654796a17f77dee5180ea34a7dac315
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-procureai}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-procureai-secret}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_ENDPOINT: http://minio:9000
+      AWS_STORAGE_BUCKET: ${AWS_STORAGE_BUCKET:-procureai}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        attempt=0
+        until aws --endpoint-url "$$AWS_ENDPOINT" s3api head-bucket --bucket "$$AWS_STORAGE_BUCKET" 2>/dev/null; do
+          attempt=$$((attempt + 1))
+          if [ "$$attempt" -gt 30 ]; then
+            echo "the object store never answered at $$AWS_ENDPOINT" >&2
+            exit 1
+          fi
+          aws --endpoint-url "$$AWS_ENDPOINT" s3api create-bucket --bucket "$$AWS_STORAGE_BUCKET" >/dev/null 2>&1 || true
+          sleep 2
+        done
+        echo "bucket $$AWS_STORAGE_BUCKET ready"
+    depends_on:
+      minio: {condition: service_started}
+    restart: "no"
+
   web:
     build:
       context: ..
@@ -139,8 +218,13 @@ services:
     restart: unless-stopped
 
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.109.0
+    image: otel/opentelemetry-collector-contrib:0.109.0@sha256:af0f72b2d2493fc17f06cf3bc136548240cd7ebb2c8b1c8a7be6f3eb03068389
     command: ["--config=/etc/otel/config.yaml"]
+    environment:
+      # The config references this and the collector validates every exporter it is given, used or
+      # not: unset, it refuses to start at all. Empty by default, pointing at nothing in particular
+      # until an operator sets it to their APM.
+      OTEL_UPSTREAM_ENDPOINT: ${OTEL_UPSTREAM_ENDPOINT:-http://127.0.0.1:4318}
     volumes:
       - ./otel-collector.yaml:/etc/otel/config.yaml:ro
     restart: unless-stopped
@@ -149,3 +233,5 @@ volumes:
   db-data:
   redis-data:
   minio-data:
+  minio-versions:
+  minio-iam:

@@ -708,7 +708,28 @@ jobs:
             const skipped = r.stats.skipped || 0;
             const unexpected = r.stats.unexpected || 0;
             const flaky = r.stats.flaky || 0;
-            console.log(`expected ${r.stats.expected}, skipped ${skipped}, unexpected ${unexpected}, flaky ${flaky}`);
+            const expected = r.stats.expected || 0;
+            console.log(`expected ${expected}, skipped ${skipped}, unexpected ${unexpected}, flaky ${flaky}`);
+
+            // A file that loses its only test prints "expected 3" and every other count stays clean,
+            // so the gate has to know how many tests the four specs it runs actually hold. Same shape
+            // as the count gate in .github/workflows/stack-e2e.yml, which runs the whole suite.
+            const files = [];
+            const walk = (node) => {
+              for (const spec of node.specs || []) files.push(node.file || spec.file || "?");
+              for (const child of node.suites || []) walk(child);
+            };
+            for (const suite of r.suites || []) walk(suite);
+            for (const name of ["journey.spec.ts", "sourcing.spec.ts", "cross-tenant.spec.ts", "post-rfq.spec.ts"]) {
+              if (!files.some((file) => String(file).endsWith(name))) {
+                console.error(`::error::${name} was not collected`);
+                process.exit(1);
+              }
+            }
+            if (expected < 4) {
+              console.error(`::error::the e2e job ran ${expected} tests; it names four specs and one of them lost its test`);
+              process.exit(1);
+            }
             if (skipped > 0) { console.error("a journey step was skipped instead of run"); process.exit(1); }
             if (unexpected > 0) { console.error("a journey step failed"); process.exit(1); }
             // A pass on the second attempt is not a pass: the retry hides a real intermittent
