@@ -44,6 +44,23 @@ Every entry point raises :class:`TenantBindingError` rather than yielding an unb
 that cannot work out which tenant it is for is a bug in the caller, and a loud one is cheaper than the
 empty read it would otherwise produce.
 
+What the guard does not cover
+-----------------------------
+Two gaps, written down rather than papered over. Both are visible in a run, neither is silent:
+
+* It sees ORM flushes only. A Core statement - ``session.execute(insert(Model).values(...))`` or a raw
+  ``DELETE FROM ...`` - never reaches ``before_flush``. An unbound Core INSERT is still refused by the
+  policy, so it fails loudly; an unbound Core DELETE matches no rows and raises nothing, which is the
+  one shape that can still lie. A test that needs Core SQL should open its session through
+  :func:`bound_session` like everything else; the guard will not catch it if it does not.
+* It deliberately ignores a row whose ``tenant_id`` is ``None``, because global rows (fx rates,
+  reference data, and the platform chain in ``audit_log``) carry no tenant. A write path that passes
+  ``tenant_id=None`` when it *does* know the tenant therefore slips past the guard - and that is not
+  hypothetical: ``public_form_submit`` in app/api/v1/admin.py audits a public quote with
+  ``tenant_id=None`` after the form lookup has bound the tenant, so the row lands on the platform
+  chain. The harness cannot decide that case for the app; the write path has to pass the tenant it
+  already has.
+
 Isolation tests
 ---------------
 ``bound_session`` has no default tenant on purpose: binding a hardcoded tenant id on a test whose
