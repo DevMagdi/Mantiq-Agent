@@ -52,8 +52,8 @@ env:
   # that could reach this log. Disposable, like the rest of this stack's credentials.
   CI_SUPERADMIN_PASSWORD: ci-superadmin-0123456789abcdef
   # The object store's root credentials. Disposable, like the rest of this stack's.
-  OBJECT_STORE_ACCESS_KEY: ci-object-store
-  OBJECT_STORE_SECRET_KEY: ci-object-store-secret
+  MINIO_ROOT_USER: ci-object-store
+  MINIO_ROOT_PASSWORD: ci-object-store-secret
   # Migrations, bootstrap and the demo seed run as the database owner (the role the postgres image
   # creates). The API never uses this URL: it connects as `procureai_login`, which inherits
   # `procureai_app` and is therefore subject to every tenant policy.
@@ -86,8 +86,8 @@ jobs:
           # /accounting, /accounting/reports and /accounting/setup. This is the stack's own switch,
           # forwarded by deploy/docker-compose.yml - not a test-only override.
           ACCOUNTING_ENABLED=true
-          OBJECT_STORE_ACCESS_KEY=${OBJECT_STORE_ACCESS_KEY}
-          OBJECT_STORE_SECRET_KEY=${OBJECT_STORE_SECRET_KEY}
+          MINIO_ROOT_USER=${MINIO_ROOT_USER}
+          MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
           EOF
           cat deploy/.env | sed 's/^\(SECRET_KEY\|ENCRYPTION_MASTER_KEY\)=.*/\1=***/'
 
@@ -110,16 +110,16 @@ jobs:
           ======================================================================================
            STACK: the shipped compose stack, object store included.
 
-           deploy/docker-compose.yml runs `object-store` (VersityGW, Apache-2.0, S3 over a POSIX
-           filesystem) because `minio/minio:latest` - the image this file used to pin - no longer
-           exists: minio/minio is archived and source-only, Docker Hub answers 404 for the image,
-           and dl.min.io answers 410 for the server binary. VersityGW speaks the same S3 API the
+           deploy/docker-compose.yml runs VersityGW behind the service name `minio` (Apache-2.0, S3
+           over a POSIX directory) because `minio/minio:latest` - the image this file used to pin -
+           no longer exists: minio/minio is archived and source-only, Docker Hub answers 404 for the
+           image, dl.min.io answers 410 for the server binary. VersityGW speaks the same S3 API the
            application already uses, so nothing in the product changed.
 
            This run therefore exercises the real storage path: the API resolves S3Storage against
            $endpoint, `object-store-init` creates the bucket the application never creates itself,
-           and a later step uploads a file and compares the stored object's sha256 with the file it
-           sent. APP_ENV is dev (the compose default) with the deterministic provider fakes: this
+           and a later step uploads a file and compares the object read back out of the bucket with
+           the file it sent. APP_ENV is dev (the compose default) with the deterministic provider fakes: this
            proves a dev-shaped single-node deployment, not a staging or production boot, which
            refuses to start without real vendor credentials and without the demo password.
           ======================================================================================
@@ -134,7 +134,7 @@ jobs:
           echo "running: $running"
           # Every service the deployment needs, including the object store: a stack that comes up
           # without it would pass a browser suite and fail the first upload at a client.
-          for service in db redis object-store api worker beat web otel-collector; do
+          for service in db redis minio api worker beat web otel-collector; do
             echo "$running" | grep -qw "$service" || { echo "::error::$service is not running"; exit 1; }
           done
 
@@ -361,8 +361,8 @@ jobs:
               assert adapter == "S3Storage", (
                   f"the stack ships an object store, but the API resolved {adapter}")
               assert settings.aws_storage_bucket, "the API was given no bucket"
-              assert settings.aws_endpoint.endswith(":7070"), (
-                  f"AWS_ENDPOINT is {settings.aws_endpoint!r}, not the object-store service")
+              assert settings.aws_endpoint == "http://minio:9000", (
+                  f"AWS_ENDPOINT is {settings.aws_endpoint!r}, not the object store the stack runs")
 
               # The privileges, not a log line: the application role must not be able to create a
               # table. If it can, it holds DDL rights and every policy above is decoration.
@@ -451,10 +451,10 @@ jobs:
 
           # The object itself, read back out of the object store by a client that is not the API.
           stored_out=$(docker compose run --rm --no-deps -T --entrypoint sh \
-            -e AWS_ACCESS_KEY_ID="$OBJECT_STORE_ACCESS_KEY" \
-            -e AWS_SECRET_ACCESS_KEY="$OBJECT_STORE_SECRET_KEY" \
-            object-store-init -c \
-            "aws --endpoint-url http://object-store:7070 s3 cp s3://$bucket/$key - | sha256sum") \
+            -e AWS_ACCESS_KEY_ID="$MINIO_ROOT_USER" \
+            -e AWS_SECRET_ACCESS_KEY="$MINIO_ROOT_PASSWORD" \
+            minio-init -c \
+            "aws --endpoint-url http://minio:9000 s3 cp s3://$bucket/$key - | sha256sum") \
             || fail "the object store would not return s3://$bucket/$key"
           stored=$(printf '%s' "$stored_out" | awk '{print $1}')
           [ "$stored" = "$want" ] || fail "the stored object's sha256 ($stored) is not the uploaded file's ($want)"
