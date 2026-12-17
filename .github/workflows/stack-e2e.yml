@@ -606,11 +606,16 @@ jobs:
             frontend/test-results
           retention-days: 14
 
+      # The screens the suite captures for a human to look at (the journey spec writes
+      # test-results/screens/payment-recorded.png once the payment is booked). Always, not only on
+      # failure: a green run that leaves nothing to look at is a run nobody can check.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: stack-e2e-report
-          path: frontend/e2e-results.json
+          path: |
+            frontend/e2e-results.json
+            frontend/test-results/screens
           retention-days: 14
 
       - name: Tear the stack down
