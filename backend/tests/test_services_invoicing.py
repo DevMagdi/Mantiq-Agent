@@ -42,9 +42,12 @@ async def _po(session, tenant, *, lines: list[dict] | None = None) -> PurchaseOr
     rfq = (await session.execute(
         select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at)
     )).scalars().first()
-    supplier = (await session.execute(
-        select(Supplier).where(Supplier.tenant_id == tenant.id).order_by(Supplier.created_at)
-    )).scalars().first()
+    # A supplier of this order's own: the ledger this module asserts on is per supplier, and the
+    # seeded ones are shared with every other test that commits an invoice.
+    supplier = Supplier(tenant_id=tenant.id, name=unique("Invoice Supplier"), status="active",
+                        country="EG", city="Cairo")
+    session.add(supplier)
+    await session.flush()
     rows = lines or [
         {"description": "Rebar 12mm B420D", "quantity": "100", "uom": "t", "unit_price": str(PO_PRICE),
          "line_total": str(PO_PRICE * 100), "rfq_line_id": None},
@@ -420,7 +423,12 @@ async def test_balances_are_listed_per_supplier_with_the_largest_outstanding_fir
         assert {"supplier_id", "supplier_name", "outstanding", "overdue", "open_invoices"} <= set(rows[0])
         mine = [row for row in rows if row["supplier_id"] == invoice.supplier_id]
         assert mine, "the supplier this test invoiced is missing from the list"
-        assert Decimal(mine[0]["outstanding"]) == invoice.total
+        # The row has to agree with the ledger for that supplier, and cover at least this invoice:
+        # the supplier is shared with the rest of the suite, so its outstanding is not this one
+        # invoice's total alone.
+        detail = await invoicing.supplier_balance(session, tenant.id, invoice.supplier_id)
+        assert Decimal(mine[0]["outstanding"]) == Decimal(detail["outstanding"])
+        assert Decimal(mine[0]["outstanding"]) >= invoice.total
         await session.rollback()
 
 

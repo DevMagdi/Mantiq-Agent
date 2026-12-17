@@ -3,15 +3,19 @@ from __future__ import annotations
 
 from conftest import unique
 from sqlalchemy import func, select
+from tenant_db import bound_session
 
 from app.db.models.entities import CostCenter, GLAccount, Tenant
-from app.db.session import SessionLocal
-from app.services.bootstrap import ensure_tenant, seed_accounting_defaults, seed_tenant_defaults
+from app.services.bootstrap import seed_accounting_defaults, seed_tenant_defaults
 
 
 async def test_provisioning_gives_a_bare_tenant_a_working_chart_and_is_idempotent():
-    async with SessionLocal() as session:
-        tenant = await ensure_tenant(session, name="Bare Co", slug=unique("bare").lower().replace("_", "-"))
+    # A tenant row is the one write the policies refuse on a session bound to another tenant, so the
+    # tenant is created first, unbound, and the session is bound to it for everything after.
+    from tenant_db import create_tenant
+
+    tenant = await create_tenant(unique("bare").lower().replace("_", "-"), name="Bare Co")
+    async with bound_session(tenant.id) as session:
         await seed_tenant_defaults(session, tenant)
         # A tenant created while accounting was switched off: no chart, no cost centre.
         await session.execute(GLAccount.__table__.delete().where(GLAccount.tenant_id == tenant.id))
@@ -30,7 +34,7 @@ async def test_provisioning_gives_a_bare_tenant_a_working_chart_and_is_idempoten
 
 
 async def test_the_provision_endpoint_backfills_one_tenant_and_audits_it(client, admin):
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         await session.execute(GLAccount.__table__.delete().where(GLAccount.code == "540100",
                                                                  GLAccount.tenant_id == tenant.id))

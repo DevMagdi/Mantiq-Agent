@@ -8,9 +8,9 @@ from email.header import decode_header
 import pytest
 from smtp_sink import SmtpSink
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import OutboxEvent, Tenant, User
-from app.db.session import SessionLocal
 from app.services import email_config, email_provider, outbox_dispatch
 
 
@@ -42,7 +42,7 @@ def _event(tenant, user) -> OutboxEvent:
 
 async def test_a_queued_notification_is_emailed_and_marked_published(sink):
     server, host, port = sink
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, user = await _tenant(session, host, port)
         event = _event(tenant, user)
         session.add(event)
@@ -65,7 +65,7 @@ async def test_a_queued_notification_is_emailed_and_marked_published(sink):
 
 async def test_a_failed_send_is_retried_with_backoff_and_not_sent_twice(sink):
     server, host, port = sink
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, user = await _tenant(session, host, port)
         event = _event(tenant, user)
         session.add(event)
@@ -89,7 +89,7 @@ async def test_a_failed_send_is_retried_with_backoff_and_not_sent_twice(sink):
 
 async def test_attempts_are_capped_and_the_event_goes_dead(sink):
     server, host, port = sink
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, user = await _tenant(session, host, port)
         event = _event(tenant, user)
         event.attempts = outbox_dispatch.MAX_ATTEMPTS - 1
@@ -106,7 +106,7 @@ async def test_attempts_are_capped_and_the_event_goes_dead(sink):
 
 
 async def test_a_tenant_without_a_sender_goes_dead_with_the_reason_instead_of_retrying():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, user = await _tenant(session, None)
         event = _event(tenant, user)
         session.add(event)

@@ -6,9 +6,9 @@ the inbox drops what the reader can no longer read, and one person cannot clear 
 from __future__ import annotations
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import Notification, Tenant, User
-from app.db.session import SessionLocal
 
 
 async def _ids(session):
@@ -21,7 +21,7 @@ async def _ids(session):
 
 
 async def test_the_inbox_hides_an_approval_notice_from_a_role_that_lost_the_permission(client):
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, finance, requester = await _ids(session)
         session.add_all([
             Notification(tenant_id=tenant.id, user_id=requester.id, kind="approval_required",
@@ -46,7 +46,7 @@ async def test_the_inbox_hides_an_approval_notice_from_a_role_that_lost_the_perm
 
 
 async def test_one_person_cannot_mark_another_persons_notification_read(client):
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, finance, requester = await _ids(session)
         note = Notification(tenant_id=tenant.id, user_id=finance.id, kind="approval_required",
                             title="Approval required: RFQ-9", title_ar="", body="", link="/approvals",
@@ -68,7 +68,7 @@ async def test_one_person_cannot_mark_another_persons_notification_read(client):
 async def test_a_role_removed_after_the_notification_was_written_hides_it(client):
     """The permission is taken away between the write and the read, which is the real sequence: the
     approval is raised while they hold the role, and the role is removed before they open the inbox."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant, finance, _requester = await _ids(session)
         session.add(Notification(tenant_id=tenant.id, user_id=finance.id, kind="approval_required",
                                  title="Approval required: RFQ-11", title_ar="",

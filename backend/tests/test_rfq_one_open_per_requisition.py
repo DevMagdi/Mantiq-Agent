@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from conftest import unique
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ
-from app.db.session import SessionLocal
 
 
 async def _requisition(client, requester, manager) -> str:
@@ -42,7 +42,7 @@ async def test_a_second_live_rfq_is_refused_and_a_replacement_supersedes(client,
     replacement = await client.post("/api/v1/rfqs", headers=buyer["headers"],
                                     json={"pr_id": pr, "supplier_ids": sup, "supersede": True})
     assert replacement.status_code == 201, replacement.text
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         old = (await session.execute(select(RFQ).where(RFQ.id == first.json()["id"]))).scalar_one()
         new = (await session.execute(select(RFQ).where(RFQ.id == replacement.json()["id"]))).scalar_one()
         assert old.status == "cancelled" and old.closed_at is not None, "the old RFQ is cancelled, not deleted"

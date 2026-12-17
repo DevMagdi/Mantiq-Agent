@@ -11,10 +11,10 @@ from decimal import Decimal
 
 from conftest import unique
 from sqlalchemy import func, select
+from tenant_db import bound_session
 
 from app.adapters.base import InboundMessage
 from app.db.models.entities import RFQ, RFQSupplier, Supplier, SupplierInvoice, SupplierLedgerEntry, Tenant
-from app.db.session import SessionLocal
 from app.services.common import next_code
 from app.services.extraction import match_inbound
 
@@ -24,7 +24,7 @@ async def _tenant(session) -> Tenant:
 
 
 async def test_next_code_never_repeats_an_existing_code():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         first = await next_code(session, RFQ, tenant.id, "RFQ")
         existing = (await session.execute(select(RFQ).where(RFQ.tenant_id == tenant.id).limit(1))).scalars().first()
@@ -46,7 +46,7 @@ async def test_an_inbound_reply_survives_two_rfqs_with_one_code(monkeypatch):
     """Historical duplicates exist in installs that ran before the unique index; they must not lose a reply."""
     from sqlalchemy import text
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         invite = (await session.execute(select(RFQSupplier).limit(1))).scalars().first()
         rfq = (await session.execute(select(RFQ).where(RFQ.id == invite.rfq_id))).scalar_one()
@@ -81,7 +81,7 @@ async def _payable_invoice(client, finance, controller):
                                             "unit_price": line["unit_price"]}]})
     assert made.status_code == 201, made.text
     invoice_id = made.json()["invoice_id"]
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         row = (await session.execute(select(SupplierInvoice).where(SupplierInvoice.id == invoice_id))).scalar_one()
         row.status = "approved"
         await session.commit()
@@ -101,7 +101,7 @@ async def test_the_same_payment_reference_is_recorded_once(client, finance, cont
     assert again.json()["idempotent_replay"] is True
     assert again.json()["ledger_entry_id"] == first.json()["ledger_entry_id"]
     assert again.json()["paid_amount"] == first.json()["paid_amount"]
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         rows = (await session.execute(select(func.count()).select_from(SupplierLedgerEntry).where(
             SupplierLedgerEntry.invoice_id == invoice_id, SupplierLedgerEntry.kind == "payment"))).scalar_one()
         assert rows == 1, "a replay must not add a second payment"
