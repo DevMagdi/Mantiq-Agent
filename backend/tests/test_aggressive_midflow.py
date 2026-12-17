@@ -1,0 +1,140 @@
+"""The awkward moments, not the ordinary ones.
+
+Every test here asks what happens when something changes *during* a flow, or when the same thing is
+asked for twice: the permission taken away between the read and the write, the session that is no
+longer valid, a body that arrives cut in half, two identical requests that overlap.
+
+Each of these is a place where the answer is allowed to be a refusal but is never allowed to be a
+success, a 500, or a silent partial write.
+"""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from sqlalchemy import select
+
+from app.db.models.entities import User
+from app.db.session import SessionLocal
+
+pytestmark = pytest.mark.asyncio
+
+
+async def _supplier_payload(name: str) -> dict:
+    return {"name": name, "country": "EG", "city": "Cairo", "categories": ["MRO & General"]}
+
+
+async def _stored_supplier_names() -> list[str]:
+    """Read the rows, not the list endpoint.
+
+    Asserting on a list response would only prove the endpoint's own filter, and a page that hides a
+    row would make the assertion pass for the wrong reason.
+    """
+    from app.db.models.entities import Supplier
+
+    async with SessionLocal() as session:
+        rows = (await session.execute(select(Supplier.name))).scalars().all()
+    return list(rows)
+
+
+async def test_a_permission_taken_away_mid_flow_is_refused_on_the_next_action(client, buyer) -> None:
+    """The role is removed between two calls, not before sign-in.
+
+    Permissions are resolved from the user row on every request, so a role taken away has to bite on
+    the very next call - not at the next sign-in, and not at token expiry. A session that keeps its
+    powers after the role is gone is the difference between revoking access and pretending to.
+    """
+    first = await client.post("/api/v1/suppliers", headers=buyer["headers"],
+                              json=await _supplier_payload("Midflow Allowed Co"))
+    assert first.status_code in {200, 201}, first.text
+
+    async with SessionLocal() as session:
+        user = (await session.execute(select(User).where(User.id == buyer["user"]["id"]))).scalar_one()
+        user.roles = ["auditor"]
+        user.primary_role = "auditor"
+        await session.commit()
+
+    try:
+        second = await client.post("/api/v1/suppliers", headers=buyer["headers"],
+                                   json=await _supplier_payload("Midflow Refused Co"))
+        assert second.status_code == 403, second.text
+        assert "Midflow Refused Co" not in await _stored_supplier_names()
+    finally:
+        # The fixtures are session-scoped: leave the buyer able to buy for the tests that follow.
+        async with SessionLocal() as session:
+            user = (await session.execute(select(User).where(User.id == buyer["user"]["id"]))).scalar_one()
+            user.roles = ["buyer"]
+            user.primary_role = "buyer"
+            await session.commit()
+
+
+async def test_a_session_that_stops_being_valid_mid_flow_is_refused(client, requester) -> None:
+    """The account is deactivated between two calls, the way an offboarding does it.
+
+    The access token is still signed and unexpired, so the only thing standing between a revoked
+    person and the next write is the server re-reading the account on every request. A token that
+    keeps working after the account is gone is revocation in name only.
+    """
+    before = await client.get("/api/v1/requests", headers=requester["headers"])
+    assert before.status_code == 200, before.text
+
+    async with SessionLocal() as session:
+        user = (await session.execute(select(User).where(User.id == requester["user"]["id"]))).scalar_one()
+        user.is_active = False
+        await session.commit()
+
+    try:
+        after = await client.post("/api/v1/intake/text", headers=requester["headers"],
+                                  json={"text": "We need 5 tonnes of 8mm rebar for the Sadat plant, "
+                                                "needed within two weeks."})
+        assert after.status_code == 401, after.text
+    finally:
+        async with SessionLocal() as session:
+            user = (await session.execute(select(User).where(User.id == requester["user"]["id"]))).scalar_one()
+            user.is_active = True
+            await session.commit()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"name": "Truncated Co", "country": "EG"',   # cut mid-object
+        '{"name": "Truncated Co", "country": ',        # cut mid-value
+        "",                                            # empty
+        '{"name": null}',                              # present but not a string
+        '{"name": "x" * 5000}',                        # absurd length
+    ],
+)
+async def test_a_broken_body_is_refused_without_a_server_error(client, buyer, body: str) -> None:
+    """Malformed input is the client's problem: 4xx, never 500, and nothing half-created."""
+    response = await client.post("/api/v1/suppliers", headers={**buyer["headers"],
+                                                               "content-type": "application/json"},
+                                 content=body.encode())
+    assert 400 <= response.status_code < 500, f"{response.status_code}: {response.text[:300]}"
+    assert "Truncated Co" not in await _stored_supplier_names()
+
+
+async def test_the_same_create_fired_twice_at_once_does_not_corrupt_anything(client, buyer) -> None:
+    """Two identical creates that overlap, on an operation with no idempotency key.
+
+    Supplier creation carries no client-supplied key, so the server cannot know two identical bodies
+    are one intent - and two companies really can share a name. What it must not do is answer with a
+    500, lose one of the writes, or leave a half-built row behind. Both bookings are legitimate; a
+    crash or a phantom row is not.
+    """
+    payload = await _supplier_payload("Double Fire Co")
+
+    async def create() -> int:
+        response = await client.post("/api/v1/suppliers", headers=buyer["headers"], json=payload)
+        return response.status_code
+
+    statuses = await asyncio.gather(create(), create())
+    assert all(code < 500 for code in statuses), statuses
+
+    names = await _stored_supplier_names()
+    rows = names.count("Double Fire Co")
+    assert all(code < 500 for code in statuses), f"a simultaneous duplicate produced a server error: {statuses}"
+    assert rows == statuses.count(201), (
+        f"{rows} stored rows for {statuses.count(201)} accepted creates: {statuses} - a write was "
+        "lost or duplicated beyond what the responses said"
+    )
