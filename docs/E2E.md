@@ -173,8 +173,10 @@ Driven from the running product, so the next person does not rediscover it:
   why the spec walks both entry paths. The endpoint refuses a chain on a terminal RFQ, on an RFQ
   with nothing awardable, on an offer that was rejected, or on offers that commit nothing
   (`APPROVAL_RFQ_NOT_OPEN`, `APPROVAL_RFQ_HAS_NO_AWARDABLE_OFFER`, `APPROVAL_OFFER_REJECTED`,
-  `APPROVAL_OFFER_COMMITS_NOTHING`), so the label is no longer the only thing standing between a
-  cancelled request and an approval.
+  `APPROVAL_OFFER_COMMITS_NOTHING`; the response body carries them lower-cased, e.g.
+  `approval_rfq_not_open`, which is the form `tests/test_api_request_approval_awardable.py`
+  asserts), so the label is no longer the only thing standing between a cancelled request and an
+  approval.
 
 **The money path is gated by a confirmed receipt, not by the order.** Probed from the running
 product: the purchase-order screen offers **Record invoice**, and the drawer that opens says "No
