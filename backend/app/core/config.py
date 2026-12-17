@@ -104,6 +104,10 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from: str = "rfq@procureai.local"
+    #: TLS on the SMTP connection. Unset means "decide by port": implicit TLS on 465, STARTTLS
+    #: everywhere else except the conventional plaintext ports (25 for a relay, 1025 for the local
+    #: development mailbox). A deployment that must send in the clear says so here, explicitly.
+    smtp_use_tls: bool | None = None
     # Production must never fall back to a fake adapter. `APP_ENV=prod|staging` makes every
     # unconfigured provider a hard startup error (see app/core/providers.py); the flag below is the
     # only way to opt out, and it exists for local demos, not for deployments.

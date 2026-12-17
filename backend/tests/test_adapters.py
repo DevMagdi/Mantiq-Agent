@@ -33,10 +33,16 @@ from app.adapters.whatsapp import FakeWhatsAppProvider
 
 
 # ----------------------------------------------------------------------- email
-async def test_fake_email_records_an_outbox_and_drains_the_inbox():
+async def test_fake_email_records_an_outbox_and_never_claims_delivery():
+    """The fake keeps what a test asked it to send, and answers that nothing was delivered.
+
+    `ok=True` here is what let a fake adapter read as "sent" on every supplier screen, so the recorder
+    and the transport are now two different answers.
+    """
     provider = FakeEmailProvider()
     sent = await provider.send(to="sales@supplier.example", subject="RFQ", body="Please quote")
-    assert sent.ok and sent.provider_message_id
+    assert sent.ok is False and sent.provider_message_id == ""
+    assert "not a transport" in sent.error
     assert provider.outbox[0]["to"] == "sales@supplier.example"
 
     provider.queue_inbound(sender="sales@supplier.example", subject="Re: RFQ", body="Our price is 21,000")

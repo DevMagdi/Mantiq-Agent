@@ -81,6 +81,19 @@ export type RfqChannelRow = {
   delivered_at: string | null;
   read_at: string | null;
   channel_override: string | null;
+  /** What happened to the last outbound attempt: sent, failed, not_configured or manual. */
+  delivery_outcome: string;
+  delivery_transport: string;
+  delivery_error: string;
+  last_attempt_at: string;
+};
+
+export type EmailDeliveryState = {
+  /** False when nothing can leave: no tenant mailbox and no deployment mailbox. */
+  configured: boolean;
+  transport: string;
+  from_address: string;
+  reason: string;
 };
 
 export type RfqChannels = {
@@ -89,6 +102,7 @@ export type RfqChannels = {
   items: RfqChannelRow[];
   channels_in_use: string[];
   mixed_channels: boolean;
+  email: EmailDeliveryState;
 };
 
 export type InboxMessage = {
@@ -101,6 +115,9 @@ export type InboxMessage = {
   author_id: string | null;
   status: string;
   delivery_status: string;
+  /** The recorded attempt: outcome, transport, error, provider id. */
+  delivery?: { outcome?: string; transport?: string; error?: string; at?: string };
+  delivery_error?: string;
   delivered_at: string | null;
   read_at: string | null;
   subject: string;

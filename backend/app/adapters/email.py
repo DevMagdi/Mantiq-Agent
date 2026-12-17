@@ -1,18 +1,31 @@
-"""Email adapters: deterministic Fake (dev/tests) and real SMTP/IMAP."""
+"""Email adapters: the platform mailbox (real SMTP) and a recorder for tests.
+
+Both classes speak the adapter contract in `app/adapters/base.py`, but only one of them is a transport.
+`SmtpEmailProvider` hands the message to `app.services.email_provider`, the product's single SMTP
+client, so a message sent through this adapter carries the same `Message-ID` the server received and
+the same attachments the tenant's own mailbox would carry — the two used to be separate clients and
+they disagreed (this one invented a provider id and silently dropped attachments).
+
+`FakeEmailProvider` keeps what a test asked it to send and answers `ok=False`: nothing left the
+process, and a result object may not say otherwise.
+"""
 from __future__ import annotations
 
 import asyncio
 import email
 import imaplib
-import smtplib
-from email.message import EmailMessage
+import logging
 from typing import Any
 
 from app.adapters.base import InboundMessage, SendResult, fake_id
+from app.services import email_provider
+from app.services.email_provider import EmailCredential, EmailError, SenderConfig
+
+log = logging.getLogger("procureai.adapters.email")
 
 
 class FakeEmailProvider:
-    """In-memory outbox/inbox used by tests, demos and offline deployments."""
+    """An in-memory recorder for tests and offline runs. Not a transport, and it says so."""
 
     name = "fake"
 
@@ -23,12 +36,14 @@ class FakeEmailProvider:
     async def send(self, *, to: str, subject: str, body: str, html: str = "",
                    attachments: list[dict[str, Any]] | None = None,
                    reply_to: str = "") -> SendResult:
-        message_id = fake_id("email", to, subject, str(len(self.outbox)))
+        # The recording is useful (a test can inspect what would have gone out); the result is not
+        # delivery. `ok=True` here is what let a fake adapter read as "sent" on every screen.
         self.outbox.append({
             "to": to, "subject": subject, "body": body, "html": html,
-            "attachments": attachments or [], "reply_to": reply_to, "message_id": message_id,
+            "attachments": attachments or [], "reply_to": reply_to,
         })
-        return SendResult(ok=True, provider_message_id=message_id)
+        return SendResult(ok=False, provider_message_id="",
+                          error="the fake email adapter is not a transport: nothing was delivered")
 
     async def poll_inbox(self, limit: int = 25) -> list[InboundMessage]:
         items, self.inbox = self.inbox[:limit], self.inbox[limit:]
@@ -51,69 +66,57 @@ class FakeEmailProvider:
 
 
 class SmtpEmailProvider:
-    """Real SMTP send + IMAP poll (Microsoft 365 / Gmail / any provider)."""
+    """Real SMTP send + IMAP poll (Microsoft 365 / Gmail / any provider).
+
+    The send path is `email_provider.send`, the same client the purchase order and the notification
+    outbox use. The address, the credential, the `Message-ID` and every attachment therefore match
+    what a recipient's server actually received.
+    """
 
     name = "smtp"
 
     def __init__(self, host: str, port: int, user: str, password: str, sender: str,
-                 imap_host: str | None = None) -> None:
+                 imap_host: str | None = None, *, use_tls: bool | None = None,
+                 from_name: str = "") -> None:
         self.host = host
-        self.port = port
+        self.port = int(port)
         self.user = user
         self.password = password
         self.sender = sender
+        self.from_name = from_name
         self.imap_host = imap_host or host
+        # One rule for the whole product: `email_provider.default_use_tls` (TLS everywhere except the
+        # conventional plaintext ports, 25 and 1025).
+        self.use_tls = (email_provider.default_use_tls(self.port)
+                        if use_tls is None else bool(use_tls))
 
-    def _verify_sync(self) -> tuple[bool, str]:
-        """Connect, EHLO, STARTTLS and log in — without sending a message."""
+    def sender_config(self) -> SenderConfig:
+        credential = (EmailCredential(kind="password", username=self.user, password=self.password)
+                      if self.user else None)
+        return SenderConfig(host=self.host, port=self.port, from_address=self.sender,
+                            from_name=self.from_name, use_tls=self.use_tls, credential=credential)
+
+    def _send_sync(self, to: str, subject: str, body: str, html: str, reply_to: str,
+                   attachments: list[dict[str, Any]] | None) -> SendResult:
+        files = [(str(item.get("filename") or "attachment"),
+                  item.get("data") or b"",
+                  str(item.get("mime") or "application/octet-stream"))
+                 for item in (attachments or [])]
         try:
-            with smtplib.SMTP(self.host, int(self.port), timeout=10) as server:
-                server.ehlo()
-                if int(self.port) != 25:
-                    try:
-                        server.starttls()
-                        server.ehlo()
-                    except smtplib.SMTPNotSupportedError:
-                        pass
-                if self.user:
-                    server.login(self.user, self.password)
-                _code, message = server.noop()
-            return True, f"SMTP {self.host}:{self.port} reachable"
-        except Exception as exc:  # noqa: BLE001 - the probe must report, never raise
-            return False, f"{type(exc).__name__}: {exc}"[:300]
-
-    async def verify(self) -> tuple[bool, str]:
-        return await asyncio.to_thread(self._verify_sync)
-
-    def _send_sync(self, to: str, subject: str, body: str, html: str, reply_to: str) -> SendResult:
-        msg = EmailMessage()
-        msg["From"] = self.sender
-        msg["To"] = to
-        msg["Subject"] = subject
-        if reply_to:
-            msg["Reply-To"] = reply_to
-        msg.set_content(body)
-        if html:
-            msg.add_alternative(html, subtype="html")
-        try:
-            with smtplib.SMTP(self.host, self.port, timeout=20) as server:
-                server.ehlo()
-                if self.port != 25:
-                    try:
-                        server.starttls()
-                    except smtplib.SMTPNotSupportedError:
-                        pass
-                if self.user:
-                    server.login(self.user, self.password)
-                server.send_message(msg)
-            return SendResult(ok=True, provider_message_id=msg.get("Message-ID", fake_id("smtp", to, subject)))
-        except Exception as exc:  # pragma: no cover - network dependent
+            result = email_provider.send(self.sender_config(), to=[to], subject=subject, body=body,
+                                         html=html, reply_to=reply_to, attachments=files or None)
+        except EmailError as exc:
             return SendResult(ok=False, error=str(exc)[:300])
+        return SendResult(ok=True, provider_message_id=result.message_id,
+                          raw={"response": result.response, "refused": result.refused})
 
     async def send(self, *, to: str, subject: str, body: str, html: str = "",
                    attachments: list[dict[str, Any]] | None = None,
                    reply_to: str = "") -> SendResult:
-        return await asyncio.to_thread(self._send_sync, to, subject, body, html, reply_to)
+        return await asyncio.to_thread(self._send_sync, to, subject, body, html, reply_to, attachments)
+
+    async def verify(self) -> tuple[bool, str]:
+        return await asyncio.to_thread(email_provider.verify, self.sender_config())
 
     def _poll_sync(self, limit: int) -> list[InboundMessage]:
         out: list[InboundMessage] = []

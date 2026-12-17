@@ -98,7 +98,8 @@ never reaches the extraction pipeline.
 | Variable | Required | Notes |
 | --- | --- | --- |
 | `EMAIL_PROVIDER` | yes in prod | `fake` \| `smtp`. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | for SMTP | `SMTP_FROM` is also the default reply-to for supplier threads. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | for SMTP | A deployment-wide mailbox, used for supplier email only when the tenant has not set its own sender on `/admin/email-config`. |
+| `SMTP_USE_TLS` | optional | TLS on the SMTP connection. Unset means "decide by port": implicit TLS on 465, STARTTLS on every other port except 25 and 1025, which are the conventional plaintext ones. STARTTLS is required when it is chosen: a server that does not offer it fails the send instead of taking the credential in the clear. Set it explicitly for a relay that must be spoken to in the clear. |
 | `SENTRY_DSN` | no | Error reporting when set. |
 
 ## 4. LLM

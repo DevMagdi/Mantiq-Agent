@@ -34,6 +34,23 @@ def _fake() -> FakeWhatsAppProvider:
     return provider
 
 
+def _assert_not_configured(result: dict) -> None:
+    """No WhatsApp provider is configured here, and the answer says so instead of `ok`."""
+    assert result["ok"] is False, result
+    assert result["outcome"] == "not_configured", result
+    assert "provider is configured" in result["error"].lower(), result
+
+
+def _assert_row_is_not_sent(message: ChannelMessage) -> None:
+    """A fake adapter is a recorder, not a transport: the row may not read as sent."""
+    assert message.status == "not_sent", message.status
+    assert message.delivery_status == "not_configured", message.delivery_status
+    assert message.sent_at is None
+    assert message.provider_message_id == ""
+    assert message.extra["delivery"]["outcome"] == "not_configured"
+    assert message.extra["delivery"]["transport"] == "fake"
+
+
 def _phone() -> str:
     """A unique number per scene: inbound matching resolves a phone to exactly one supplier."""
     import uuid
@@ -71,20 +88,24 @@ async def test_text_message_records_the_message_the_event_and_the_status():
         tenant, rfq, supplier, invitation, phone = await _scene(session)
         result = await whatsapp_channel.send_rich(session, tenant, rfq=rfq, supplier=supplier,
                                                   body="Hello, please quote RFQ 2026", kind="text")
-        assert result["ok"] is True, result
+        _assert_not_configured(result)
         message = (await session.execute(
             select(ChannelMessage).where(ChannelMessage.id == result["message_id"])
         )).scalar_one()
         assert message.channel == "whatsapp" and message.direction == "outbound"
-        assert message.delivery_status == "sent" and message.media_type == "text"
-        assert message.provider_message_id
+        assert message.media_type == "text"
+        _assert_row_is_not_sent(message)
 
         event = (await session.execute(
             select(ChannelEvent).where(ChannelEvent.message_id == message.id,
-                                       ChannelEvent.kind == "sent")
+                                       ChannelEvent.kind == "not_sent")
         )).scalars().first()
         assert event is not None and event.channel == "whatsapp"
-        assert invitation.comm_status == "sent"
+        from app.services.channels import comm_status_for
+
+        assert comm_status_for(invitation, [message]) == "not_sent"
+        assert invitation.sent_at is None
+        # The request itself is still recorded, which is what the payload assertions below read.
         assert _fake().last_outbound()["type"] == "text"
         await session.rollback()
 
@@ -95,7 +116,7 @@ async def test_an_approved_template_is_used_when_one_exists():
         result = await whatsapp_channel.send_rich(session, tenant, rfq=rfq, supplier=supplier,
                                                   template_code="quote_request", locale="ar",
                                                   kind="template")
-        assert result["ok"] is True, result
+        _assert_not_configured(result)
         sent = _fake().last_outbound()
         assert sent["type"] == "template"
         assert sent["template"] == "quote_request_ar"
@@ -113,7 +134,7 @@ async def test_a_structured_quote_request_is_an_interactive_message():
         result = await whatsapp_channel.send_rich(session, tenant, rfq=rfq, supplier=supplier,
                                                   body="Unit price, lead time, validity?",
                                                   quote_request=True)
-        assert result["ok"] is True, result
+        _assert_not_configured(result)
         sent = _fake().last_outbound()
         assert sent["type"] == "interactive"
         assert sent["options"] == ["Unit price", "Lead time", "Validity"]
@@ -134,7 +155,7 @@ async def test_a_document_can_be_sent_on_whatsapp():
             kind="document", attachments=[{"filename": "spec.pdf", "data": payload,
                                            "mime": "application/pdf"}],
         )
-        assert result["ok"] is True, result
+        _assert_not_configured(result)
         sent = _fake().last_outbound()
         assert sent["type"] == "document" and sent["filename"] == "spec.pdf"
         assert sent["size"] == len(payload)
@@ -204,7 +225,8 @@ async def test_a_stop_keyword_opts_the_supplier_out_and_stops_the_pipeline():
         await session.rollback()
 
 
-async def test_delivery_and_read_receipts_move_forward_but_never_backwards():
+async def test_a_receipt_cannot_move_a_message_that_never_left():
+    """An unsent row has no provider id, so no receipt may match it — not even an empty one."""
     async with bound_session(slug="nile") as session:
         tenant, rfq, supplier, invitation, phone = await _scene(session)
         result = await whatsapp_channel.send_rich(session, tenant, rfq=rfq, supplier=supplier,
@@ -212,6 +234,30 @@ async def test_delivery_and_read_receipts_move_forward_but_never_backwards():
         message = (await session.execute(
             select(ChannelMessage).where(ChannelMessage.id == result["message_id"])
         )).scalar_one()
+        assert message.provider_message_id == ""
+
+        empty = await apply_delivery_status(session, tenant_id=tenant.id, provider_message_id="",
+                                            status="delivered")
+        assert empty["updated"] is False and empty["reason"] == "unknown_message"
+        assert message.delivery_status == "not_configured" and message.delivered_at is None
+        assert invitation.delivered_at is None and invitation.comm_status != "delivered"
+        await session.rollback()
+
+
+async def test_delivery_and_read_receipts_move_forward_but_never_backwards():
+    """The ordering rule, on a row in the state a provider leaves after it accepted the message."""
+    async with bound_session(slug="nile") as session:
+        tenant, rfq, supplier, invitation, phone = await _scene(session)
+        thread_id = (await whatsapp_channel.send_rich(
+            session, tenant, rfq=rfq, supplier=supplier, body="Reminder"))["message_id"]
+        message = (await session.execute(
+            select(ChannelMessage).where(ChannelMessage.id == thread_id)
+        )).scalar_one()
+        # What the provider path writes when Meta has accepted the message: a real id and `sent`.
+        message.provider_message_id = "wamid.accepted-1"
+        message.status = "sent"
+        message.delivery_status = "sent"
+        await session.flush()
 
         read = await apply_delivery_status(session, tenant_id=tenant.id,
                                            provider_message_id=message.provider_message_id,
@@ -240,6 +286,12 @@ async def test_a_webhook_delivery_processes_receipts_and_messages_in_one_call():
         message = (await session.execute(
             select(ChannelMessage).where(ChannelMessage.id == sent["message_id"])
         )).scalar_one()
+        # A receipt can only match a message a provider accepted: put the row in that state, which is
+        # what the real provider path writes.
+        message.provider_message_id = "wamid.accepted-2"
+        message.status = "sent"
+        message.delivery_status = "sent"
+        await session.flush()
 
         digits = phone.replace("+", "").replace(" ", "")
         payload = {

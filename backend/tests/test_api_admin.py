@@ -183,16 +183,17 @@ async def test_plants_and_categories(client, admin):
 async def test_integrations_crud_and_probe(client, admin):
     listing = await client.get("/api/v1/integrations", headers=admin["headers"])
     assert listing.status_code == 200
-    assert listing.json()["platform_adapters"]["email"] in {"fake", "smtp", "ses"}
+    assert listing.json()["platform_adapters"]["whatsapp"] in {"fake", "cloud_api", "twilio"}
 
     created = await client.post("/api/v1/integrations", headers=admin["headers"],
-                                json={"kind": "email", "name": "SMTP", "config": {"host": "smtp.example"},
-                                      "secrets": {"password": "s3cr3t"}})
+                                json={"kind": "sms", "name": "Twilio SMS",
+                                      "config": {"account_sid": "AC123", "from_number": "+12025550123"},
+                                      "secrets": {"auth_token": "s3cr3t"}})
     assert created.status_code in {200, 201}
 
     # The old screen reported `ok: true` for anything that "resolved". A probe now has to prove a
     # real call: a platform fake is reported as sandbox, never as a success.
-    probe = await client.post("/api/v1/integrations/email/test", headers=admin["headers"])
+    probe = await client.post("/api/v1/integrations/sms/test", headers=admin["headers"])
     assert probe.status_code == 200 and "ok" in probe.json()
     assert probe.json()["ok"] is False or probe.json()["status"] == "live"
     llm_probe = await client.post("/api/v1/integrations/llm/test", headers=admin["headers"])
@@ -203,11 +204,11 @@ async def test_integrations_crud_and_probe(client, admin):
     assert erp_probe.status_code == 200
 
     after = await client.get("/api/v1/integrations", headers=admin["headers"])
-    row = next(r for r in after.json()["items"] if r["kind"] == "email")
-    assert "password" not in str(row.get("config") or {})
+    row = next(r for r in after.json()["items"] if r["kind"] == "sms")
+    assert "auth_token" not in str(row.get("config") or {})
     assert "s3cr3t" not in after.text
-    assert row["secrets_saved"] == ["password"] and row["masked"]["password"].endswith("cr3t")
-    await client.delete("/api/v1/integrations/email", headers=admin["headers"])
+    assert row["secrets_saved"] == ["auth_token"] and row["masked"]["auth_token"].endswith("cr3t")
+    await client.delete("/api/v1/integrations/sms", headers=admin["headers"])
 
 
 async def test_api_keys_are_shown_once_and_revocable(client, admin):

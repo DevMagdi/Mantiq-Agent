@@ -915,4 +915,32 @@ mode rather than a preference.
     `eta:file_as_issuer` may file", not "only an admin may file": no other role carries the
     permission today, but the rule is the permission.
 
+161. **A supplier message has a transport, or it says it was not sent.** The RFQ path recorded every
+    invitation as `sent` because the platform's fake email adapter answered `ok=True` in memory, and
+    `messaging.send_message` decided the status from the error string alone, so `ok=False` with an
+    empty error also read as sent; `delivery_status` and `sent_at` were stamped unconditionally, the
+    invitation advanced to `sent`, the RFQ board moved to its `sent` stage, and an `OutboxEvent`
+    published `message.sent` that nothing ever consumed. Meanwhile the tenant's real mailbox lived in
+    a second stack (`TenantEmailConfig`, `/admin/email-config`, `services/email_provider.py`) that the
+    purchase-order send and the notification outbox used, so a tenant could save and successfully
+    test-send a mailbox while RFQ dispatch still went out through the fake. There is now one mailbox,
+    one client and one vocabulary. `/admin/email-config` is the only email configuration (the
+    duplicate SMTP kind is gone from the integrations catalogue), and `services/email_provider.py` is
+    the only SMTP client: the RFQ path, the purchase-order send and the outbox all leave through it,
+    so the recorded id is the `Message-ID` that went on the wire and an attachment is the attachment
+    the server received. `services/email_delivery.py` resolves the sender — the tenant's mailbox,
+    then the deployment mailbox from `SMTP_*`, then nothing — and returns an attempt whose outcome is
+    `sent`, `failed` or `not_configured`, with the server's own words kept on the row
+    (`channel_message.extra["delivery"]`) and in the channel event. A message reads `sent` only when
+    a server accepted it: `sent_at` stays null otherwise, the invitation does not advance, the RFQ
+    does not enter its `sent` stage, the outbox writes `message.not_sent` with the reason instead of
+    publishing a send, and usage is metered only for real sends. `comm_status` gained `not_sent`, so a
+    row whose every outbound message failed or was never attempted cannot read as sent on the RFQ
+    board, and the API carries `delivery_outcome`, `delivery_transport` and `delivery_error` per
+    supplier plus the email state for the screen to say plainly that no mailbox is configured. A fake
+    adapter is never a transport, for any channel: WhatsApp and SMS still hand the request to the
+    adapter so its payload stays testable, but a fake provider's `ok=True` is recorded as
+    `not_configured`, never as delivery. Delivery receipts stay out of scope; the difference between
+    "a server accepted this" and "nothing was attempted" is not.
+
 ## Frontend theme

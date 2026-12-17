@@ -153,10 +153,16 @@ const rfqChannels: RfqChannels = {
       delivered_at: now,
       read_at: now,
       channel_override: null,
+      delivery_outcome: "sent",
+      delivery_transport: "tenant_smtp",
+      delivery_error: "",
+      last_attempt_at: now,
     },
   ],
   channels_in_use: ["whatsapp"],
   mixed_channels: false,
+  email: { configured: true, transport: "tenant_smtp", from_address: "buyer@nile.example.com",
+           reason: "" },
 };
 
 const templateLibrary: TemplateLibrary = {

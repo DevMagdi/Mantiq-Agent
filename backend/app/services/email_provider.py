@@ -6,6 +6,9 @@ credential is either a password (an app password for Google Workspace, say) or a
 the transport is swappable so the OAuth path can be tested at the boundary without a real identity
 provider.
 
+This is the product's only SMTP client: the purchase-order send, the notification outbox and the
+supplier (RFQ) messages all leave through `send()` here, so "email is configured" means one thing.
+
 Nothing here holds a secret in plain text: the caller passes a credential it decrypted for this send,
 and the provider never logs it.
 """
@@ -49,6 +52,19 @@ class EmailCredential:
 # message. Named here so the bound is a number in the code rather than a claim in a report.
 SMTP_TIMEOUT_SECONDS = 20
 
+#: Implicit TLS port. Every other TLS port (587, 2525) negotiates STARTTLS instead.
+IMPLICIT_TLS_PORT = 465
+
+#: Ports conventionally spoken in the clear: 25 for a relay that does its own policy, 1025 for the
+#: local development mailbox. Everywhere else the default is TLS, because a mailbox password must not
+#: cross the network in the clear because someone left a port at its default.
+PLAINTEXT_PORTS = (25, 1025)
+
+
+def default_use_tls(port: int) -> bool:
+    """TLS unless the port is one of the conventional plaintext ones."""
+    return int(port) not in PLAINTEXT_PORTS
+
 
 @dataclass(frozen=True)
 class SenderConfig:
@@ -67,6 +83,17 @@ class SenderConfig:
         if not (self.host or "").strip() or not (self.from_address or "").strip():
             raise NotConfigured("email is not configured for this tenant")
 
+    @property
+    def tls_mode(self) -> str:
+        """`ssl` on 465, `starttls` everywhere else, `none` only when TLS was turned off on purpose.
+
+        STARTTLS is negotiated *and required*: a server that does not offer it fails the send rather
+        than quietly taking the mailbox password over a cleartext connection.
+        """
+        if not self.use_tls:
+            return "none"
+        return "ssl" if int(self.port) == IMPLICIT_TLS_PORT else "starttls"
+
 
 @dataclass
 class SendResult:
@@ -77,7 +104,9 @@ class SendResult:
 
 
 def build_message(*, sender: SenderConfig, to: list[str], subject: str, body: str,
-                  reply_to: str = "", attachment: tuple[str, bytes, str] | None = None) -> EmailMessage:
+                  reply_to: str = "", html: str = "",
+                  attachment: tuple[str, bytes, str] | None = None,
+                  attachments: list[tuple[str, bytes, str]] | None = None) -> EmailMessage:
     """A message with the tenant as From, the person who triggered it as Reply-To."""
     message = EmailMessage()
     message["From"] = formataddr((sender.from_name or "", sender.from_address))
@@ -88,16 +117,49 @@ def build_message(*, sender: SenderConfig, to: list[str], subject: str, body: st
     message["Subject"] = subject
     message["Message-ID"] = make_msgid(domain=sender.from_address.split("@")[-1] or None)
     message.set_content(body)
+    if html:
+        message.add_alternative(html, subtype="html")
+    every: list[tuple[str, bytes, str]] = list(attachments or [])
     if attachment is not None:
-        filename, data, mime = attachment
+        every.append(attachment)
+    for filename, data, mime in every:
         maintype, _, subtype = (mime or "application/octet-stream").partition("/")
         message.add_attachment(data, maintype=maintype or "application",
                                subtype=subtype or "octet-stream", filename=filename)
     return message
 
 
+def _connect(sender: SenderConfig) -> smtplib.SMTP:
+    """Open the conversation the sender asked for: implicit TLS, STARTTLS, or (tests only) plaintext."""
+    mode = sender.tls_mode
+    if mode == "ssl":
+        return smtplib.SMTP_SSL(sender.host, sender.port, timeout=sender.timeout)
+    client = smtplib.SMTP(sender.host, sender.port, timeout=sender.timeout)
+    if mode == "starttls":
+        client.ehlo()
+        # Raises SMTPNotSupportedError when the server does not offer STARTTLS; the caller turns that
+        # into an EmailError, so the message is never handed over in the clear.
+        client.starttls()
+        client.ehlo()
+    return client
+
+
+def _authenticate(client: smtplib.SMTP, credential: EmailCredential | None) -> None:
+    if credential is None:
+        return
+    if credential.kind == "password":
+        client.login(credential.username, credential.password)
+        return
+    # XOAUTH2 is the shape both Google and Microsoft accept for SMTP with OAuth2.
+    auth = f"user={credential.username}\x01auth=Bearer {credential.access_token}\x01\x01"
+    code, response = client.docmd("AUTH", "XOAUTH2 " + base64.b64encode(auth.encode()).decode())
+    if code not in (235, 503):
+        raise EmailError(f"provider refused the OAuth2 credential: {code} {response!r}")
+
+
 def send(sender: SenderConfig, *, to: list[str], subject: str, body: str, reply_to: str = "",
-         attachment: tuple[str, bytes, str] | None = None,
+         html: str = "", attachment: tuple[str, bytes, str] | None = None,
+         attachments: list[tuple[str, bytes, str]] | None = None,
          transport: smtplib.SMTP | None = None) -> SendResult:
     """Send one message. Raises NotConfigured when the tenant has no sender, EmailError on refusal.
 
@@ -108,26 +170,13 @@ def send(sender: SenderConfig, *, to: list[str], subject: str, body: str, reply_
     if not to:
         raise EmailError("no recipient")
     message = build_message(sender=sender, to=to, subject=subject, body=body, reply_to=reply_to,
-                            attachment=attachment)
+                            html=html, attachment=attachment, attachments=attachments)
     own_transport = transport is None
     client = transport
     try:
         if own_transport:
-            client = (smtplib.SMTP_SSL(sender.host, sender.port, timeout=sender.timeout)
-                      if sender.use_tls else smtplib.SMTP(sender.host, sender.port, timeout=sender.timeout))
-            if sender.use_tls:
-                client.ehlo()
-        credential = sender.credential
-        if credential is not None:
-            if credential.kind == "password":
-                client.login(credential.username, credential.password)
-            else:
-                # XOAUTH2 is the shape both Google and Microsoft accept for SMTP with OAuth2.
-                auth = f"user={credential.username}\x01auth=Bearer {credential.access_token}\x01\x01"
-                code, response = client.docmd("AUTH", "XOAUTH2 " +
-                                              base64.b64encode(auth.encode()).decode())
-                if code not in (235, 503):
-                    raise EmailError(f"provider refused the OAuth2 credential: {code} {response!r}")
+            client = _connect(sender)
+        _authenticate(client, sender.credential)
         refused = client.send_message(message)
     except (smtplib.SMTPException, OSError) as exc:
         raise EmailError(str(exc)) from exc
@@ -139,3 +188,29 @@ def send(sender: SenderConfig, *, to: list[str], subject: str, body: str, reply_
                 pass
     return SendResult(accepted=to, refused=list(refused or []),
                       message_id=message["Message-ID"], response="accepted")
+
+
+def verify(sender: SenderConfig) -> tuple[bool, str]:
+    """Connect, greet, negotiate TLS, authenticate and NOOP — without sending a message.
+
+    The integrations screen and the RFQ banner use this to answer "is the mailbox actually reachable",
+    and it reports the server's own words instead of a guess.
+    """
+    try:
+        sender.assert_usable()
+        client = _connect(sender)
+    except NotConfigured as exc:
+        return False, str(exc)
+    except Exception as exc:  # noqa: BLE001 - a probe reports, it never raises
+        return False, f"{type(exc).__name__}: {exc}"[:300]
+    try:
+        _authenticate(client, sender.credential)
+        code, _response = client.noop()
+        return True, f"SMTP {sender.host}:{sender.port} reachable ({sender.tls_mode}, {code})"
+    except Exception as exc:  # noqa: BLE001 - the probe must report, never raise
+        return False, f"{type(exc).__name__}: {exc}"[:300]
+    finally:
+        try:
+            client.quit()
+        except (smtplib.SMTPException, OSError):
+            pass

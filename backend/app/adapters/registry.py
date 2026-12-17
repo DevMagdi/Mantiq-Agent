@@ -67,13 +67,21 @@ def _refuse_or_fake(adapter: str, selection: str, missing: list[str], fake: Any)
     return fake
 
 
+def smtp_tls(port: int) -> bool:
+    """The platform mailbox's TLS choice: the setting when it is set, otherwise decided by the port."""
+    from app.services.email_provider import default_use_tls
+
+    return bool(settings.smtp_use_tls) if settings.smtp_use_tls is not None else default_use_tls(port)
+
+
 def _build_email() -> Any:
     if settings.email_provider == "smtp":
         missing = _missing(("SMTP_HOST", settings.smtp_host),
                            ("SMTP_FROM", settings.smtp_from))
         if not missing:
             return SmtpEmailProvider(settings.smtp_host, settings.smtp_port, settings.smtp_user,
-                                     settings.smtp_password, settings.smtp_from)
+                                     settings.smtp_password, settings.smtp_from,
+                                     use_tls=smtp_tls(settings.smtp_port))
         return _refuse_or_fake("email", "EMAIL_PROVIDER=smtp", missing, FakeEmailProvider())
     return _unconfigured("email", "EMAIL_PROVIDER", FakeEmailProvider())
 

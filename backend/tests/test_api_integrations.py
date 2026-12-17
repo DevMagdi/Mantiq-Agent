@@ -24,6 +24,7 @@ from app.services import integrations as integration_service
 from app.services.crypto import encrypt_text
 from app.services.llm import clear_cache, llm_for
 from app.services.llm.providers import AnthropicProvider
+from smtp_sink import SmtpSink
 
 
 def _free_port() -> int:
@@ -221,16 +222,18 @@ async def test_the_catalogue_drives_every_field_on_the_screen(client, admin):
 
     whatsapp = {p["key"] for p in catalogue["whatsapp"]["providers"]}
     assert {"cloud_api", "twilio"} <= whatsapp
-    email_fields = {f["key"]: f for f in catalogue["email"]["providers"][0]["fields"]}
-    assert {"host", "port", "user", "password", "from_address"} <= set(email_fields)
-    assert email_fields["password"]["secret"] is True
+    # Email is not a second form here: the tenant's mailbox is configured once, on
+    # /admin/email-config, and every outbound message leaves through the same SMTP client.
+    assert "email" not in catalogue
+    sender = (await client.get("/api/v1/admin/email-config", headers=admin["headers"])).json()
+    assert {"host", "port", "from_address", "secret_set", "use_tls"} <= set(sender)
 
     # Read-only platforms are advertised as such instead of pretending to be editable.
     assert catalogue["payment"]["tenant_managed"] is False
 
 
 async def test_status_starts_as_sandbox_when_the_platform_runs_a_fake(client, admin):
-    item = await _item(client, admin, "email")
+    item = await _item(client, admin, "whatsapp")
     assert item["status"] in {"sandbox", "live"}      # never "configured by hope"
     assert item["provider_source"] == "platform"
 
@@ -392,23 +395,28 @@ async def test_serpapi_probe_runs_a_real_search(client, admin, vendor):
         await _reset(client, admin, "search")
 
 
-async def test_smtp_probe_logs_in_over_a_real_socket(client, admin):
-    async with smtp_server() as (port, seen):
-        await _reset(client, admin, "email")
-        try:
-            await _put(client, admin, "email", {
-                "provider": "smtp",
-                "config": {"host": "127.0.0.1", "port": str(port),
-                           "from_address": "rfq@nile.example.com", "user": "rfq@nile.example.com"},
-                "secrets": {"password": "app-password"},
-                "enabled": True,
-            })
-            probe = await client.post("/api/v1/integrations/email/test", headers=admin["headers"])
-            assert probe.status_code == 200, probe.text
-            assert probe.json()["ok"] is True, probe.json()
-            assert any(cmd.upper().startswith("AUTH") for cmd in seen)
-        finally:
-            await _reset(client, admin, "email")
+async def test_the_one_email_configuration_is_tested_over_a_real_socket(client, admin):
+    """The sender the product sends with is the one /admin/email-config saves and tests.
+
+    This used to be an SMTP form on the Integrations screen, which the RFQ path did not read. The
+    proof is now against the store the send path actually uses: save the mailbox, ask for a test, and
+    read the bytes the server received.
+    """
+    with SmtpSink() as sink:
+        saved = await client.put("/api/v1/admin/email-config", headers=admin["headers"], json={
+            "host": sink.host, "port": sink.port, "from_address": "rfq@nile.example.com",
+            "from_name": "شركة النيل", "username": "", "auth_type": "password", "secret": "",
+            "use_tls": False, "enabled": True,
+        })
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["secret_set"] is False
+        probe = await client.post("/api/v1/admin/email-config/test", headers=admin["headers"],
+                                  json={"to": "supplier@delta.example.com"})
+        assert probe.status_code == 200, probe.text
+        body = probe.json()
+        assert body["ok"] is True, body
+        assert sink.messages, "the test message never reached the SMTP server"
+        assert body["message_id"].encode() in sink.messages[-1]
 
 
 async def test_a_fake_platform_provider_is_never_reported_as_a_successful_test(client, admin):

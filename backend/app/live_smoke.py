@@ -152,8 +152,11 @@ async def check_email(email_to: str, *, timeout_s: int) -> Check:
 
     from app.adapters.email import SmtpEmailProvider
 
+    from app.adapters.registry import smtp_tls
+
     client = SmtpEmailProvider(settings.smtp_host, settings.smtp_port, settings.smtp_user,
-                               settings.smtp_password, settings.smtp_from)
+                               settings.smtp_password, settings.smtp_from,
+                               use_tls=smtp_tls(settings.smtp_port))
     marker = uuid.uuid4().hex[:12]
     subject = f"ProcureAI live smoke {marker}"
     result = await client.send(to=email_to, subject=subject,

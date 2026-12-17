@@ -47,6 +47,13 @@ async def sender_for(session: AsyncSession, tenant: Tenant) -> SenderConfig:
         secret = ""
         if row.secret_ciphertext:
             secret = await decrypt_text(session, tenant, row.secret_ciphertext, row.secret_key_id)
+        if not (secret or "").strip():
+            # A username with no stored credential is a half-filled form, not a sender. Building the
+            # credential here used to raise ValueError in the middle of a dispatch, which surfaced as a
+            # 500 with nothing recorded; the honest answer is "not configured", with the reason.
+            raise NotConfigured(
+                "The email sender has a username but no stored credential, so nothing was sent. "
+                "Save the password (or the OAuth2 token) for this mailbox under Settings → Email.")
         credential = (EmailCredential(kind="oauth2", username=row.username, access_token=secret)
                       if row.auth_type == "oauth2"
                       else EmailCredential(kind="password", username=row.username, password=secret))

@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import registry
+from app.core.providers import ProviderNotConfigured
 from app.db.models.entities import (
     RFQ,
     MessageTemplate,
@@ -19,12 +20,14 @@ from app.db.models.entities import (
     Tenant,
     User,
 )
-from app.services import numbers
+from app.services import documents, numbers
 from app.services.common import meter, next_code, notify, quota_check
 from app.services.messaging import (
     create_web_form_link,
     ensure_thread,
+    no_provider_message,
     opt_in_status,
+    provider_is_fake,
     quantity_summary,
     render_template,
     send_message,
@@ -152,6 +155,26 @@ async def pick_template(session: AsyncSession, tenant: Tenant, code: str, channe
     return None
 
 
+def invitation_pdf(*, tenant: Tenant, rfq: RFQ, supplier: Supplier, lines: list[RFQLine],
+                   link: str, deadline: str) -> bytes:
+    """The RFQ itself as a document, so the invitation carries the request and not only a link.
+
+    A supplier who receives an email with no attachment has to open a browser to learn what is being
+    asked for; the lines, the quantities and the deadline travel with the message.
+    """
+    label = documents.label
+    rows = [[line.description or "", str(line.quantity or ""), line.uom or ""] for line in lines]
+    meta = [(label("rfq_label", tenant), rfq.code),
+            (label("supplier_label", tenant), supplier.name or ""),
+            (label("delivery_label", tenant), rfq.delivery_location or label("buyer_premises", tenant)),
+            (label("payment_label", tenant), rfq.payment_terms or ""),
+            (label("deadline_label", tenant), deadline)]
+    return documents.render_table_pdf(
+        tenant=tenant, title_key="rfq_document", code=rfq.code, meta=meta,
+        columns=[label("description", tenant), label("quantity", tenant), label("uom", tenant)],
+        rows=rows, total=None, notes=[link] if link else None)
+
+
 async def dispatch_rfq(session: AsyncSession, tenant: Tenant, rfq: RFQ, *,
                        channels: dict[str, str] | None = None,
                        actor_id: str | None = None) -> dict:
@@ -196,15 +219,28 @@ async def dispatch_rfq(session: AsyncSession, tenant: Tenant, rfq: RFQ, *,
         body_en = render_template(template_en.body, context) if template_en else ""
 
         if channel == "email":
+            document = invitation_pdf(tenant=tenant, rfq=rfq, supplier=supplier, lines=lines,
+                                      link=link, deadline=context["deadline"])
             outcome = await send_message(session, tenant, rfq=rfq, supplier=supplier, subject=subject,
                                          body=(f"{body_ar}\n\n---\n{body_en}" if body_en else body_ar),
                                          body_ar=body_ar, channel="email",
-                                         author_type="user", author_id=actor_id)
+                                         author_type="user", author_id=actor_id,
+                                         attachments=[{"filename": f"{rfq.code}.pdf", "data": document,
+                                                       "mime": "application/pdf"}])
         elif channel == "whatsapp":
             opted_in = await opt_in_status(session, tenant.id, supplier.id, "whatsapp")
             template_row = template
-            if template_row and template_row.whatsapp_template_name and opted_in:
+            try:
                 provider = registry.resolve("whatsapp")
+            except ProviderNotConfigured:
+                # A strict deployment with no WhatsApp account: the channel is simply not there.
+                provider = None
+            if provider is None or provider_is_fake(provider):
+                # The platform has no WhatsApp account here. Recording an invitation as sent because a
+                # fake adapter accepted it in memory is the lie this path removes.
+                outcome = {"ok": False, "outcome": "not_configured", "error": no_provider_message("whatsapp"),
+                           "codes": ["BLOCK_CHANNEL_UNAVAILABLE"], "policy": {"action": "block"}}
+            elif template_row and template_row.whatsapp_template_name and opted_in:
                 _email, phone = ("", "")
                 if contact:
                     from app.services.suppliers import contact_pii
@@ -218,15 +254,33 @@ async def dispatch_rfq(session: AsyncSession, tenant: Tenant, rfq: RFQ, *,
                 )
                 from app.db.models.entities import ChannelMessage
 
+                # Same rule as `send_message`: a fake adapter accepted this in memory, so the row may
+                # not read as sent and the invitation does not advance.
+                fake = provider_is_fake(provider)
+                delivered = send_result.ok and not send_result.error and not fake
                 session.add(ChannelMessage(
                     tenant_id=tenant.id, thread_id=thread.id, rfq_id=rfq.id, supplier_id=supplier.id,
                     direction="outbound", channel="whatsapp", body=body_ar, subject=subject,
-                    status="sent" if send_result.ok else "failed", author_type="user", author_id=actor_id,
-                    sent_at=datetime.now(UTC), provider_message_id=send_result.provider_message_id,
-                    extra={"template": template_row.whatsapp_template_name},
+                    status="sent" if delivered else ("not_sent" if fake else "failed"),
+                    delivery_status="sent" if delivered else ("not_configured" if fake else "failed"),
+                    author_type="user", author_id=actor_id,
+                    sent_at=datetime.now(UTC) if delivered else None,
+                    provider_message_id=send_result.provider_message_id if delivered else "",
+                    extra={"template": template_row.whatsapp_template_name,
+                           "delivery": {"outcome": ("sent" if delivered else
+                                                    "not_configured" if fake else "failed"),
+                                        "transport": getattr(provider, "name", ""),
+                                        "error": "" if delivered else (no_provider_message("whatsapp")
+                                                                       if fake else send_result.error),
+                                        "provider_message_id": (send_result.provider_message_id
+                                                                if delivered else "")}},
                 ))
-                outcome = {"ok": send_result.ok, "error": send_result.error, "policy": {"action": "send"}}
-                if send_result.ok:
+                outcome = {"ok": delivered,
+                           "outcome": "sent" if delivered else ("not_configured" if fake else "failed"),
+                           "error": "" if delivered else (no_provider_message("whatsapp") if fake
+                                                          else send_result.error),
+                           "policy": {"action": "send"}}
+                if delivered:
                     invitation.sent_at = datetime.now(UTC)
                     await meter(session, tenant_id=tenant.id, kind="message", ref_type="channel_message")
                 await session.flush()
@@ -241,19 +295,49 @@ async def dispatch_rfq(session: AsyncSession, tenant: Tenant, rfq: RFQ, *,
                 invitation.sent_at = invitation.sent_at or datetime.now(UTC)
         results.append({"supplier_id": supplier.id, "supplier": supplier.name, "channel": channel, **outcome})
 
-    if any(r.get("ok") for r in results):
+    sent_count = sum(1 for r in results if r.get("ok"))
+    if sent_count:
         rfq.sent_at = rfq.sent_at or datetime.now(UTC)
         append_stage(rfq, "sent", actor_id or "system")
         await meter(session, tenant_id=tenant.id, kind="rfq", ref_type="rfq", ref_id=rfq.id)
-    await notify(
-        session, tenant_id=tenant.id, user_id=rfq.buyer_id, kind="rfq_sent",
-        title=f"RFQ {rfq.code} sent to {sum(1 for r in results if r.get('ok'))} suppliers",
-        title_ar=f"تم إرسال طلب عرض السعر {rfq.code} إلى {sum(1 for r in results if r.get('ok'))} موردين",
-        body="Responses will be parsed automatically as they arrive.", link=f"/rfqs/{rfq.id}",
-    )
+    reasons = [str(r.get("error") or "") for r in results if not r.get("ok") and r.get("error")]
+    manual_count = sum(1 for r in results if r.get("outcome") == "manual")
+    failed_count = len(results) - sent_count - manual_count
+    if sent_count:
+        await notify(
+            session, tenant_id=tenant.id, user_id=rfq.buyer_id, kind="rfq_sent",
+            title=f"RFQ {rfq.code} sent to {sent_count} suppliers",
+            title_ar=f"تم إرسال طلب عرض السعر {rfq.code} إلى {sent_count} موردين",
+            body="Responses will be parsed automatically as they arrive.", link=f"/rfqs/{rfq.id}",
+        )
+    elif manual_count and not failed_count:
+        # Nothing was transmitted, but there is something for the buyer to hand over: a form link or a
+        # call script. Saying "no channel was available" would be false, and the buyer is expected to
+        # act, so this is the one notification that asks for something.
+        await notify(
+            session, tenant_id=tenant.id, user_id=rfq.buyer_id, kind="rfq_manual",
+            title=(f"RFQ {rfq.code}: {manual_count} supplier(s) have a link ready to share"),
+            title_ar=(f"طلب عرض السعر {rfq.code}: {manual_count} مورد جاهز له رابط للمشاركة"),
+            body=("The platform created the form link and transmitted nothing. Open the RFQ and share "
+                  "the link with the supplier to start the conversation."),
+            link=f"/rfqs/{rfq.id}", severity="info",
+        )
+    elif results:
+        # Nothing left and nothing to hand over. Saying "sent to 0 suppliers" would still read as a
+        # send, so the notification says what happened and why, and it is a warning.
+        await notify(
+            session, tenant_id=tenant.id, user_id=rfq.buyer_id, kind="rfq_not_sent",
+            title=f"RFQ {rfq.code} was not sent to any of its {len(results)} suppliers",
+            title_ar=(f"لم يُرسل طلب عرض السعر {rfq.code} إلى أي من مورديه "
+                      f"({len(results)})"),
+            body=(reasons[0] if reasons
+                  else "Nothing was transmitted for these suppliers.")[:300],
+            link=f"/rfqs/{rfq.id}", severity="warning",
+        )
     await session.flush()
     return {"rfq_id": rfq.id, "results": results, "quota_warning": quota.get("warning", ""),
-            "sent": sum(1 for r in results if r.get("ok"))}
+            "sent": sent_count, "not_sent": len(results) - sent_count,
+            "manual": manual_count}
 
 
 async def send_reminders(session: AsyncSession, tenant: Tenant, *, now: datetime | None = None,

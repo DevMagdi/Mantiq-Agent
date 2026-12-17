@@ -81,6 +81,11 @@ def requirements(config: Settings | None = None) -> list[Requirement]:
 
     if (config.email_provider or "fake").lower() == "smtp":
         reqs.append(Requirement("email", "EMAIL_PROVIDER=smtp", ("SMTP_HOST",)))
+        if (config.smtp_user or "").strip() and not (config.smtp_password or "").strip():
+            # A username with no password cannot authenticate; refusing at startup beats a 500 on the
+            # first supplier message.
+            reqs.append(Requirement("email", "EMAIL_PROVIDER=smtp with SMTP_USER",
+                                    ("SMTP_PASSWORD",)))
 
     if (config.search_provider or "fake").lower() in {"serpapi", "brave"}:
         reqs.append(Requirement("search", f"SEARCH_PROVIDER={config.search_provider}",

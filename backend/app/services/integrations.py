@@ -12,6 +12,10 @@ adapter. The rule implemented here is the opposite:
   the last probe to have succeeded; an incomplete configuration is `error`, a disabled one is
   `disabled`, and a platform fake is `sandbox`.
 
+Email is not in this catalogue on purpose: it is configured once, on `/admin/email-config`, and sent
+through `app.services.email_provider`. A second SMTP form here is what let a tenant believe email was
+live while supplier messages were recorded as sent by a fake adapter.
+
 Secrets are envelope-encrypted with the tenant's key (`app.services.crypto`), never returned in full and
 never written to the audit log — the log records *which* keys changed, never their values.
 """
@@ -27,7 +31,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import registry
-from app.adapters.email import SmtpEmailProvider
 from app.adapters.search import build_search_provider
 from app.adapters.telephony_ocr_stt import TwilioTelephonyProvider
 from app.adapters.twilio import TwilioSmsProvider, TwilioWhatsAppProvider, fetch_account
@@ -199,26 +202,6 @@ TELEPHONY = Kind(
     ),
 )
 
-EMAIL = Kind(
-    "email", "Email", "البريد الإلكتروني",
-    "RFQ dispatch, reminders and supplier replies.",
-    "إرسال طلبات الأسعار والتذكيرات وردود الموردين.",
-    providers=(
-        Provider("smtp", "SMTP", (
-            Field("host", "SMTP host", "خادم SMTP", placeholder="smtp.office365.com"),
-            Field("port", "Port", "المنفذ", kind="number", default="587", placeholder="587"),
-            Field("user", "Username", "اسم المستخدم", required=False,
-                  placeholder="rfq@yourcompany.com"),
-            Field("password", "Password", "كلمة المرور", kind="password", secret=True,
-                  required=False),
-            Field("from_address", "From address", "عنوان المرسل", kind="email",
-                  placeholder="rfq@yourcompany.com"),
-            Field("imap_host", "IMAP host", "خادم IMAP", required=False,
-                  help_en="For polling supplier replies.", help_ar="لجلب ردود الموردين."),
-        )),
-    ),
-)
-
 SEARCH = Kind(
     "search", "Supplier discovery", "استكشاف الموردين",
     "Finds candidate suppliers; every candidate still needs buyer review.",
@@ -250,8 +233,13 @@ PLATFORM_ONLY = (
          "تحويل المكالمات والأسئلة الصوتية إلى نص.", tenant_managed=False),
 )
 
+#: Email is deliberately absent. It had its own SMTP form here while the tenant's real sender lived on
+#: `/admin/email-config`, so a tenant could save and successfully test a mailbox on one screen while
+#: RFQ dispatch still went out through the platform fake on the other. One mailbox, one screen: the
+#: tenant's sender (`app.services.email_config`) is the only email configuration, and every outbound
+#: message leaves through `app.services.email_provider`.
 CATALOGUE: dict[str, Kind] = {kind.key: kind for kind in
-                              (LLM, WHATSAPP, SMS, TELEPHONY, EMAIL, SEARCH, *PLATFORM_ONLY)}
+                              (LLM, WHATSAPP, SMS, TELEPHONY, SEARCH, *PLATFORM_ONLY)}
 
 #: Which platform setting backs each kind (for the "platform default" column of the screen).
 PLATFORM_SETTING = {
@@ -405,10 +393,6 @@ def build_from(kind: str, provider_key: str, config: dict, secrets: dict) -> Any
                                      "https://api.anthropic.com", timeout=timeout)
         return OpenAICompatibleProvider(value("api_key"), value("model"), value("base_url"),
                                         timeout=timeout)
-    if kind == "email":
-        return SmtpEmailProvider(value("host"), int(value("port", "587") or 587), value("user"),
-                                 value("password"), value("from_address"),
-                                 imap_host=value("imap_host") or None)
     if kind == "whatsapp":
         if provider_key == "cloud_api":
             return CloudWhatsAppProvider(value("token"), value("phone_number_id"),
@@ -466,7 +450,15 @@ async def adapter_for(session: AsyncSession, tenant: Tenant, kind: str) -> Any:
     therefore a safe, reversible action: traffic returns to the platform adapter immediately.
     """
     kind_spec = CATALOGUE.get(kind)
-    if not kind_spec or not kind_spec.tenant_managed:
+    if kind_spec is None:
+        # Not a kind this catalogue knows — email included, which is configured on
+        # /admin/email-config. Resolving it would hand back the platform fake and put the caller back
+        # on the adapter this work removed.
+        raise ProviderNotConfigured(
+            f"{kind}: not a tenant-managed integration in this catalogue",
+            problems=[f"{kind}: configure it on its own screen"],
+        )
+    if not kind_spec.tenant_managed:
         return registry.resolve(kind)
     ready = await configured(session, tenant, kind)
     if ready is None:
@@ -617,10 +609,6 @@ async def _run_probe(kind_key: str, provider_key: str, config: dict,
                 return False, "the model returned an empty answer", "error"
             return True, (f"{adapter.name}:{response.model} · {response.latency_ms} ms · "
                           f"reply “{reply[:40]}”"), "live"
-        if kind_key == "email":
-            adapter = build_from(kind_key, provider_key, config, secrets)
-            ok, detail = await adapter.verify()
-            return ok, detail, "live" if ok else "error"
         if kind_key == "whatsapp" and provider_key == "cloud_api":
             base = (value("base_url") or "https://graph.facebook.com/v20.0").rstrip("/")
             async with httpx.AsyncClient(timeout=15) as client:

@@ -110,6 +110,14 @@ export function RfqChannelPanel({ rfqId, onSent }: { rfqId: string; onSent?: () 
           channels.data?.mixed_channels ? <Badge tone="gold">{t("channels.mixed")}</Badge> : undefined
         }
       />
+      {channels.data && channels.data.email && !channels.data.email.configured ? (
+        <div className="mx-4 mb-3 rounded border border-[color:var(--warn-ink)]/40 px-3 py-2">
+          <p className="text-2xs font-medium text-[color:var(--warn-ink)]">{t("channels.noMailbox")}</p>
+          <p className="mt-0.5 text-2xs text-ink-subtle">
+            {channels.data.email.reason || t("channels.noMailboxHint")}
+          </p>
+        </div>
+      ) : null}
       {channels.isLoading ? (
         <LoadingBlock rows={4} />
       ) : channels.error ? (
@@ -169,6 +177,11 @@ export function RfqChannelPanel({ rfqId, onSent }: { rfqId: string; onSent?: () 
                         {row.delivered_at ? ` · ${t("channels.delivered")}` : ""}
                         {row.read_at ? ` · ${t("channels.read")}` : ""}
                       </p>
+                      {row.delivery_error ? (
+                        <p className="mt-0.5 max-w-56 text-2xs text-[color:var(--warn-ink)]">
+                          {`${t("channels.notSentReason")}: ${row.delivery_error}`}
+                        </p>
+                      ) : null}
                     </td>
                     <td className="text-2xs text-ink-subtle">{row.last_message_at ? relative(row.last_message_at, lang) : "—"}</td>
                     <td>

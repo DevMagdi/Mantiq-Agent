@@ -40,6 +40,8 @@ LABELS: dict[str, dict[str, str]] = {
     "tenant_label": {"ar": "المنشأة", "en": "Tenant"},
     "supplier_label": {"ar": "المورد", "en": "Supplier"},
     "rfq_label": {"ar": "طلب عرض", "en": "RFQ"},
+    "rfq_document": {"ar": "طلب عرض سعر", "en": "Request for Quotation"},
+    "deadline_label": {"ar": "الموعد النهائي", "en": "Deadline"},
     "delivery_label": {"ar": "التسليم", "en": "Delivery"},
     "payment_label": {"ar": "الدفع", "en": "Payment"},
     "buyer_premises": {"ar": "مقر المشتري", "en": "Buyer premises"},

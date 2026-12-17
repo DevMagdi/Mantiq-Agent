@@ -58,6 +58,7 @@ const EXPECTED_NAMES = [
   "SupplierChannels", "SupplierInvoice", "TaxonomyCandidate", "TemplateLibrary",
   "Tenant", "TrialBalance", "Usage", "User",
   "VoiceCallDetail", "VoiceCallRow", "VoiceFeatures", "VoiceTurn",
+  "EmailDeliveryState",
 ];
 
 function moduleFiles(): string[] {

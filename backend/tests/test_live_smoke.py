@@ -204,6 +204,8 @@ async def test_email_check_delivers_over_smtp(clean_settings, monkeypatch):
     clean_settings.setattr(settings, "smtp_port", port)
     clean_settings.setattr(settings, "smtp_user", "")
     clean_settings.setattr(settings, "smtp_from", "rfq@example.com")
+    # The stub speaks plaintext: say so, instead of letting the port decide and fail on STARTTLS.
+    clean_settings.setattr(settings, "smtp_use_tls", False)
 
     result = await live_smoke.check_email("buyer@example.com", timeout_s=5)
 

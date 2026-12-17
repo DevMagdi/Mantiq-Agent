@@ -79,6 +79,16 @@ async def put_email_config(payload: EmailConfigIn, ctx: Context = Depends(requir
         raise ValidationFailed("an OAuth2 sender needs the mailbox username")
     if payload.auth_type == "oauth2" and not payload.oauth_client_id:
         raise ValidationFailed("an OAuth2 sender needs the client id")
+    # A username with no credential can never authenticate: refuse it at save, where the admin can fix
+    # it, instead of accepting a mailbox the next dispatch cannot use. An empty secret keeps the stored
+    # one, so this only refuses the state where there is nothing stored either.
+    if payload.username.strip():
+        existing = await email_config.load_row(ctx.session, ctx.tenant)
+        stored = bool(existing and existing.secret_ciphertext and existing.username)
+        if not payload.secret.strip() and not stored:
+            raise ValidationFailed(
+                "this mailbox has a username but no credential: enter the password (or the OAuth2 "
+                "token) so the sender can authenticate")
     row = await email_config.save(ctx.session, ctx.tenant, host=payload.host, port=payload.port,
                                  from_address=payload.from_address, from_name=payload.from_name,
                                  reply_to=payload.reply_to, username=payload.username,

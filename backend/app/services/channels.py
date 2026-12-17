@@ -33,6 +33,7 @@ from app.db.models.entities import (
     SupplierContact,
     Tenant,
 )
+from app.services import email_delivery
 from app.services.features import is_enabled
 from app.services.messaging import opt_in_status
 from app.services.suppliers import contact_pii, primary_contact
@@ -57,8 +58,19 @@ CHANNEL_SOURCES: dict[str, tuple[str, str]] = {
     "unavailable": ("No reachable channel", "لا توجد قناة متاحة"),
 }
 
+#: The delivery states that mean a transport accepted the message. `pending`, `failed` and
+#: `not_configured` are not among them.
+SENT_DELIVERY_STATUSES = {"sent", "delivered", "read"}
+#: States where the platform transmitted nothing but the buyer has something to hand over (a form link,
+#: a call script). Reported as `manual`, never as sent.
+MANUAL_DELIVERY_STATUSES = {"manual"}
+
 COMM_STATUSES: dict[str, tuple[str, str]] = {
     "pending": ("Not sent", "لم يُرسل"),
+    # An attempt that was made and did not leave: the row is not "pending", it is a failure with a
+    # reason, and the chip has to say which.
+    "not_sent": ("Not sent", "لم تُرسل"),
+    "manual": ("Manual", "يدوي"),
     "sent": ("Sent", "أُرسل"),
     "delivered": ("Delivered", "تم التسليم"),
     "read": ("Read", "تمت القراءة"),
@@ -287,6 +299,17 @@ async def switch_channel(session: AsyncSession, tenant: Tenant, rfq: RFQ, suppli
             **label(normalised)}
 
 
+def _last_delivery(messages: list[ChannelMessage]) -> dict:
+    """The newest recorded delivery attempt on the outbound side, as the message row stored it."""
+    for message in reversed(messages):
+        if message.direction != "outbound":
+            continue
+        delivery = (message.extra or {}).get("delivery")
+        if isinstance(delivery, dict) and delivery:
+            return delivery
+    return {}
+
+
 def comm_status_for(invitation: RFQSupplier, messages: list[ChannelMessage] | None,
                     *, now: datetime | None = None) -> str:
     """Sent → delivered → read → replied, with `no_response` once the deadline passes."""
@@ -298,9 +321,16 @@ def comm_status_for(invitation: RFQSupplier, messages: list[ChannelMessage] | No
         return "read"
     if any(m.delivered_at or m.delivery_status == "delivered" for m in outbound):
         return "delivered"
-    if outbound and all(m.delivery_status == "failed" for m in outbound):
-        return "failed"
-    if outbound or invitation.sent_at:
+    # Only a message a transport accepted counts as sent. A row whose every outbound message failed or
+    # was never attempted is reported as such, however much `sent_at` a caller stamped on the invitation.
+    sent_rows = [m for m in outbound if (m.delivery_status or "") in SENT_DELIVERY_STATUSES]
+    if outbound and not sent_rows:
+        if any(m.delivery_status == "failed" for m in outbound):
+            return "failed"
+        if any((m.delivery_status or "") in MANUAL_DELIVERY_STATUSES for m in outbound):
+            return "manual"
+        return "not_sent"
+    if sent_rows or invitation.sent_at:
         return "sent"
     return "pending"
 
@@ -330,13 +360,27 @@ async def rfq_channels(session: AsyncSession, tenant: Tenant, rfq: RFQ) -> dict:
         if supplier is None:
             continue
         resolved = await resolve(session, tenant, supplier, invitation=invitation, rfq=rfq)
-        status = await refresh_comm_status(session, invitation)
+        messages = list((await session.execute(
+            select(ChannelMessage).where(ChannelMessage.supplier_id == invitation.supplier_id,
+                                         ChannelMessage.rfq_id == invitation.rfq_id)
+            .order_by(ChannelMessage.created_at)
+        )).scalars().all())
+        status = comm_status_for(invitation, messages)
+        invitation.comm_status = status
+        await session.flush()
+        last_attempt = _last_delivery(messages)
         items.append({
             **resolved,
             "invitation_status": invitation.status,
             "comm_status": status,
             "comm_status_label": COMM_STATUSES[status][0],
             "comm_status_label_ar": COMM_STATUSES[status][1],
+            # What happened to the last outbound attempt, so the screen can explain a chip instead of
+            # leaving the buyer to guess why a message did not arrive.
+            "delivery_outcome": last_attempt.get("outcome", ""),
+            "delivery_transport": last_attempt.get("transport", ""),
+            "delivery_error": last_attempt.get("error", ""),
+            "last_attempt_at": last_attempt.get("at", ""),
             "sent_at": invitation.sent_at.isoformat() if invitation.sent_at else None,
             "delivered_at": invitation.delivered_at.isoformat() if invitation.delivered_at else None,
             "read_at": invitation.read_at.isoformat() if invitation.read_at else None,
@@ -352,6 +396,9 @@ async def rfq_channels(session: AsyncSession, tenant: Tenant, rfq: RFQ) -> dict:
         "rfq_id": rfq.id,
         "items": items,
         "summary": summary,
+        # Whether email can leave at all: the screen says so in words instead of offering a send that
+        # cannot happen.
+        "email": await email_delivery.state(session, tenant),
         "mixed_channels": len({i["channel"] for i in items}) > 1,
         "channels_in_use": sorted({i["channel"] for i in items}),
         "available_channels": [

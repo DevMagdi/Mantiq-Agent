@@ -98,6 +98,13 @@ async def test_a_tenant_sender_is_stored_encrypted_and_loaded_back():
 
     async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
+        # The suite's autouse `tenant_email_sender` fixture gives every test a mailbox; remove it so
+        # "no sender" is the state under test.
+        from app.db.models.entities import TenantEmailConfig
+
+        for existing in (await session.execute(select(TenantEmailConfig))).scalars().all():
+            await session.delete(existing)
+        await session.commit()
         with pytest.raises(NotConfigured):
             await email_config.sender_for(session, tenant)
         row = await email_config.save(session, tenant, host="smtp.gmail.com", port=587,

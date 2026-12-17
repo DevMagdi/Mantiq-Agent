@@ -177,13 +177,18 @@ async def test_sending_on_whatsapp_and_a_structured_quote_request(client, buyer)
                              json={"supplier_id": scene["supplier_id"], "body": "Please quote",
                                    "locale": "ar", "kind": "text"})
     assert sent.status_code == 200, sent.text
-    assert sent.json()["ok"] is True
+    body = sent.json()
+    # The request is made and recorded; the answer says it did not leave, because no WhatsApp
+    # provider is configured.
+    assert body["ok"] is False and body["outcome"] == "not_configured", body
+    assert "provider is configured" in body["error"].lower(), body
     assert provider.last_outbound()["type"] == "text"
 
     quoted = await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=buyer["headers"],
                                json={"supplier_id": scene["supplier_id"], "body": "",
                                      "locale": "ar", "quote_request": True})
     assert quoted.status_code == 200, quoted.text
+    assert quoted.json()["outcome"] == "not_configured"
     assert provider.last_outbound()["type"] == "interactive"
 
 
@@ -360,7 +365,7 @@ async def test_the_inbox_lists_threads_and_guards_reply_permissions(client, buye
     events = await client.get(f"/api/v1/inbox/threads/{thread['thread_id']}/events",
                               headers=buyer["headers"])
     assert events.status_code == 200
-    assert any(row["kind"] == "sent" for row in events.json()["items"])
+    assert any(row["kind"] == "not_sent" for row in events.json()["items"])
 
     found = await client.get("/api/v1/inbox/search", headers=buyer["headers"],
                              params={"q": "Hello there"})
@@ -379,7 +384,8 @@ async def test_the_inbox_lists_threads_and_guards_reply_permissions(client, buye
     assert forbidden.status_code == 403
 
 
-async def test_a_reply_from_the_inbox_is_sent_and_audited(client, buyer):
+async def test_a_reply_no_channel_can_carry_is_refused_recorded_and_explained(client, buyer):
+    """The attempt is kept and the refusal is a 409 with the reason, not a silent 200."""
     scene = await _scene()
     provider = _fake()
     await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=buyer["headers"],
@@ -391,9 +397,17 @@ async def test_a_reply_from_the_inbox_is_sent_and_audited(client, buyer):
 
     reply = await client.post(f"/api/v1/inbox/threads/{thread_id}/reply", headers=buyer["headers"],
                               json={"body": "Any update on the quotation?", "locale": "en"})
-    assert reply.status_code == 200, reply.text
-    assert reply.json()["ok"] is True
+    assert reply.status_code == 409, reply.text
+    assert reply.json()["code"] == "channel_not_configured"
+    assert "provider is configured" in reply.json()["detail"].lower()
     assert provider.last_outbound()["type"] in {"text", "template"}
+
+    # The row survives the refusal: the inbox shows a message that was not sent, with its reason.
+    detail = await client.get(f"/api/v1/inbox/threads/{thread_id}", headers=buyer["headers"])
+    assert detail.status_code == 200, detail.text
+    latest = detail.json()["messages"][-1]
+    assert latest["status"] == "not_sent" and latest["delivery_status"] == "not_configured"
+    assert latest["delivery"]["error"]
 
 
 # ------------------------------------------------------------------ feature flags off
@@ -443,4 +457,8 @@ async def test_every_gated_endpoint_fails_closed_when_its_flag_is_off(client, ad
     # ... and the capability comes straight back when the flag is restored.
     working = await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=buyer["headers"],
                                 json={"supplier_id": scene["supplier_id"], "body": "Restored"})
-    assert working.json()["ok"] is True
+    restored = working.json()
+    # The flag no longer blocks it. It still does not leave: this deployment has no WhatsApp account,
+    # and the answer says so rather than showing a green tick for a message nobody received.
+    assert "BLOCK_FEATURE_OFF" not in (restored.get("codes") or []), restored
+    assert restored["outcome"] == "not_configured", restored

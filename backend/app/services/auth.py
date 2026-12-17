@@ -329,16 +329,26 @@ async def request_password_reset(session: AsyncSession, email: str, ip: str = ""
     settings_json["password_resets"] = resets
     tenant.settings = settings_json
     session.add(tenant)
-    from app.adapters.base import registry
+    from app.services import email_delivery
 
     link = f"{settings.public_app_url}/reset-password?token={token}"
-    await registry.resolve("email").send(
-        to=user.email, subject="Reset your ProcureAI password",
-        body=f"Use this link within one hour to reset your password:\n{link}\n\nIf you did not request it, ignore this email.",
+    # The tenant's own mailbox, like every other outbound message. The answer says whether the link
+    # was handed to a server; the token is stored either way, so a later retry still works.
+    attempt = await email_delivery.deliver(
+        session, tenant, to=user.email, subject="Reset your ProcureAI password",
+        body=("Use this link within one hour to reset your password:\n"
+              f"{link}\n\nIf you did not request it, ignore this email."),
     )
     await audit(session, tenant_id=tenant.id, action="auth.password_reset_requested", actor_type="user",
-                actor_id=user.id, actor_label=user.email, ip=ip)
+                actor_id=user.id, actor_label=user.email,
+                # The response is deliberately the same for every address (no enumeration), so the
+                # truth about the attempt lives here: which transport, and whether a server took it.
+                after={"outcome": attempt.outcome, "transport": attempt.transport,
+                       "error": attempt.error[:300]},
+                ip=ip)
     await session.flush()
+    # The same answer for every address, known or not: the attempt's outcome is in the audit row, not
+    # in a return value a caller could use to enumerate accounts.
     return {"sent": True}
 
 

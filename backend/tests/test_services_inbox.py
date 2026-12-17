@@ -112,7 +112,9 @@ async def test_the_reply_goes_out_on_the_channel_the_supplier_used():
         provider.clear()
         result = await inbox.reply(session, tenant, thread, body="بالتأكيد، سيصلك الآن",
                                    author_id="u1")
-        assert result["ok"] is True, result
+        # The supplier answered on WhatsApp and the reply is addressed to WhatsApp; with no WhatsApp
+        # provider configured, the reply is recorded and refused instead of reported as sent.
+        assert result["ok"] is False and result["outcome"] == "not_configured", result
         assert result["channel"] == "whatsapp"
         assert result["switched_from"] == "email"
         assert provider.last_outbound()["type"] in {"text", "template"}
@@ -130,7 +132,7 @@ async def test_a_buyer_can_force_a_different_channel_and_it_is_recorded():
         await session.flush()
         result = await inbox.reply(session, tenant, thread, body="A quick follow-up",
                                    channel="whatsapp", author_id="u1")
-        assert result["ok"] is True, result
+        assert result["ok"] is False and result["outcome"] == "not_configured", result
         assert result["channel"] == "whatsapp"
         assert result["switched_from"] == "email"
         await session.rollback()
@@ -197,7 +199,7 @@ async def test_the_thread_carries_the_policy_and_channel_events_for_the_auditor(
         await session.flush()
         reply = await inbox.reply(session, tenant, thread, body="Second attempt", channel="whatsapp",
                                   author_id="u1")
-        assert reply["ok"] is True, reply
+        assert reply["ok"] is False and reply["outcome"] == "not_configured", reply
         detail = await inbox.thread_detail(session, tenant, thread)
         assert detail["messages"]
         assert detail["current_channel"] == "whatsapp"
@@ -206,5 +208,5 @@ async def test_the_thread_carries_the_policy_and_channel_events_for_the_auditor(
         assert detail["reply_channel"] == "whatsapp"
         assert detail["resolved_channel"]["channel"] == "email"
         kinds = {event["kind"] for event in detail["events"]}
-        assert kinds, "channel events must be visible on the thread"
+        assert "not_sent" in kinds, "the refused attempt is part of the record"
         await session.rollback()

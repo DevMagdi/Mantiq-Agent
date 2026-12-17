@@ -183,8 +183,10 @@ async def test_the_cycle_runs_on_whatsapp_email_and_voice_up_to_posted_accounts(
     })
     assert rfq.status_code in {200, 201}, rfq.text
     rfq_id, rfq_code = rfq.json()["id"], rfq.json()["code"]
+    # Per-supplier channels: the RFQ's own channel is WhatsApp, and this deployment has no WhatsApp
+    # account, so the email and voice suppliers are dispatched on the channels they can be reached on.
     dispatched = await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"],
-                                   json={})
+                                   json={"channels": {email_id: "email", voice_id: "voice"}})
     assert dispatched.status_code == 200, dispatched.text
 
     channel_rows = {row["supplier_id"]: row for row in
@@ -193,7 +195,12 @@ async def test_the_cycle_runs_on_whatsapp_email_and_voice_up_to_posted_accounts(
     assert channel_rows[wa_id]["channel"] == "whatsapp"
     assert channel_rows[email_id]["channel"] == "email"
     assert channel_rows[voice_id]["channel"] == "voice"
-    assert channel_rows[wa_id]["comm_status"] in {"sent", "delivered", "read"}
+    # One row really left (email, through the tenant's mailbox) and one honestly did not: this
+    # deployment has no WhatsApp account, so that supplier is not marked as reached.
+    assert channel_rows[email_id]["comm_status"] in {"sent", "delivered", "read"}
+    # Nothing was transmitted on WhatsApp (no account, and no approved template), so that supplier is
+    # neither "sent" nor "delivered": it is pending, with the reason on the row.
+    assert channel_rows[wa_id]["comm_status"] not in {"sent", "delivered", "read"}
 
     # 4a. The WhatsApp supplier replies in Arabic through the webhook — a real inbound message.
     inbound = await _whatsapp_reply(

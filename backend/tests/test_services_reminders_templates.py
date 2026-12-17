@@ -16,6 +16,7 @@ from app.adapters.base import registry
 from app.adapters.whatsapp import FakeWhatsAppProvider
 from app.db.models.entities import (
     RFQ,
+    ChannelMessage,
     ExtractedField,
     ExtractionResult,
     MessageTemplate,
@@ -38,13 +39,13 @@ def _fake() -> FakeWhatsAppProvider:
 
 
 async def _scene(*, deadline_in: timedelta = timedelta(hours=6), opt_in: bool = True,
-                 language: str = "ar") -> dict:
+                 language: str = "ar", preferred: str = "whatsapp") -> dict:
     async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         suffix = uuid.uuid4().hex[:6]
         supplier = Supplier(tenant_id=tenant.id, name=f"Reminder Supplier {suffix}",
                             name_ar=f"مورد التذكير {suffix}", status="approved",
-                            preferred_language=language, preferred_channel="whatsapp",
+                            preferred_language=language, preferred_channel=preferred,
                             secondary_channels=["email"])
         rfq = RFQ(tenant_id=tenant.id, code=f"RFQ-REM-{suffix}", title=f"Reminder RFQ {suffix}",
                   status="sent", currency="EGP", deadline=datetime.now(UTC) + deadline_in,
@@ -68,27 +69,36 @@ async def _scene(*, deadline_in: timedelta = timedelta(hours=6), opt_in: bool = 
                 "tenant_slug": tenant.slug, "phone": phone}
 
 
-async def test_a_reminder_goes_out_on_whatsapp_when_that_is_the_supplier_channel():
+async def test_a_whatsapp_reminder_is_attempted_and_the_row_says_not_sent():
+    """The template is rendered and handed to the adapter; nothing claims it was delivered."""
     scene = await _scene()
     provider = _fake()
     provider.clear()
     async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
-        result = await rfq_service.send_reminders(session, tenant)
-        assert result["reminders_sent"] >= 1
+        await rfq_service.send_reminders(session, tenant)
         invitation = (await session.execute(
             select(RFQSupplier).where(RFQSupplier.id == scene["invitation_id"])
         )).scalar_one()
-        assert invitation.reminder_count == 1
-        assert invitation.channel == "whatsapp"
-        assert invitation.comm_status == "sent"
-        assert invitation.last_reminder_at is not None
+        # No WhatsApp provider is configured, so the reminder neither counts nor advances the row.
+        assert invitation.reminder_count == 0
+        assert invitation.last_reminder_at is None
+        assert invitation.sent_at is not None  # the invitation itself was sent, days ago
+        message = (await session.execute(
+            select(ChannelMessage).where(ChannelMessage.supplier_id == scene["supplier_id"],
+                                         ChannelMessage.direction == "outbound")
+        )).scalars().first()
+        assert message is not None
+        assert message.status == "not_sent" and message.delivery_status == "not_configured"
+        assert message.sent_at is None
+        assert message.extra["delivery"]["outcome"] == "not_configured"
         await session.commit()
 
-    outbound = provider.last_outbound()
-    assert outbound["type"] in {"template", "text"}
+    attempts = [row for row in provider.outbox if row["to"] == scene["phone"]]
+    assert attempts, "the reminder must still be rendered and handed to the adapter"
+    assert attempts[-1]["type"] in {"template", "text"}
     # The rendered body carries the RFQ data, not the raw placeholders.
-    body = outbound.get("body") or ""
+    body = attempts[-1].get("body") or ""
     assert "{{" not in body
 
 
@@ -104,11 +114,22 @@ async def test_a_supplier_who_declined_whatsapp_is_reminded_by_email():
         )).scalar_one()
         assert invitation.channel == "email"
         await session.commit()
-    assert provider.outbox == [], "an opted-out supplier must not receive a WhatsApp reminder"
+    attempts = [row for row in provider.outbox if row["to"] == scene["phone"]]
+    assert attempts == [], "an opted-out supplier must not receive a WhatsApp reminder"
+    async with bound_session(slug="nile") as session:
+        reminder = (await session.execute(
+            select(ChannelMessage).where(ChannelMessage.supplier_id == scene["supplier_id"],
+                                         ChannelMessage.direction == "outbound")
+        )).scalars().first()
+        assert reminder is not None and reminder.channel == "email"
+        assert reminder.status == "sent" and reminder.delivery_status == "sent"
+        assert reminder.provider_message_id
 
 
 async def test_the_reminder_cadence_stops_at_two_and_respects_the_two_day_gap():
-    scene = await _scene(deadline_in=timedelta(days=5))
+    # The cadence counts reminders that were actually delivered, so this supplier is reminded by
+    # email — the channel this deployment really has.
+    scene = await _scene(deadline_in=timedelta(days=5), preferred="email")
     t0 = datetime.now(UTC)
     async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()

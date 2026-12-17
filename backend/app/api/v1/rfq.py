@@ -230,6 +230,8 @@ async def get_rfq(rfq_id: str, ctx: Context = Depends(require("rfq:read"))):
                     "is_low_confidence": o.is_low_confidence, "extraction_id": o.extraction_id}
                    for o in offers],
         "messages": [{"id": m.id, "direction": m.direction, "channel": m.channel, "status": m.status,
+                      "delivery_status": m.delivery_status,
+                      "delivery": (m.extra or {}).get("delivery", {}),
                       "body": m.body[:4000], "author_type": m.author_type, "created_at": m.created_at}
                      for m in messages],
         "policy": {
@@ -459,6 +461,12 @@ async def rfq_messages(rfq_id: str, ctx: Context = Depends(require("rfq:read")),
         "id": m.id, "supplier_id": m.supplier_id, "direction": m.direction, "channel": m.channel,
         "author_type": m.author_type, "status": m.status, "subject": m.subject, "body": m.body,
         "body_ar": m.body_ar, "created_at": m.created_at,
+        # The transport's answer, not the intent: `delivery_status` is what the inbox prints, and the
+        # attempt says which server took it or why nothing was sent.
+        "delivery_status": m.delivery_status,
+        "sent_at": m.sent_at.isoformat() if m.sent_at else None,
+        "provider_message_id": m.provider_message_id,
+        "delivery": (m.extra or {}).get("delivery", {}),
     } for m in rows]}
 
 

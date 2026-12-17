@@ -11,7 +11,7 @@ from app.adapters.base import registry
 from app.api.deps import Context, require, tenant_row
 from app.api.v1.uploads import read_upload
 from app.api.validation import CleanText
-from app.core.errors import NotFound, ValidationFailed
+from app.core.errors import AppError, NotFound, ValidationFailed
 from app.db.models.entities import (
     RFQ,
     AssistantSession,
@@ -305,6 +305,13 @@ class ReplyIn(BaseModel):
     locale: str = Field("ar", pattern="^(ar|en)$")
 
 
+class ChannelNotConfigured(AppError):
+    """No transport is configured for this channel, so the reply could not leave."""
+
+    status_code = 409
+    code = "channel_not_configured"
+
+
 @router.post("/inbox/threads/{thread_id}/reply", summary="Reply on the channel the supplier used")
 async def reply(thread_id: str, payload: ReplyIn, ctx: Context = Depends(require("inbox:reply"))):
     thread = (await ctx.session.execute(
@@ -317,7 +324,18 @@ async def reply(thread_id: str, payload: ReplyIn, ctx: Context = Depends(require
                                subject=payload.subject, channel=payload.channel,
                                author_id=ctx.user_id, locale=payload.locale)
     if not result.get("ok"):
-        await ctx.session.rollback()
+        outcome = result.get("outcome", "")
+        await audit(ctx.session, tenant_id=ctx.tenant_id, action="inbox.reply_not_sent",
+                    actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="message_thread",
+                    entity_id=thread.id,
+                    after={"channel": result.get("channel"), "outcome": outcome,
+                           "error": (result.get("error") or "")[:300]},
+                    ip=ctx.ip, request_id=ctx.request_id)
+        # The attempt is committed rather than rolled back: a reply that did not leave is part of the
+        # record, and the inbox has to show it instead of a thread that looks quiet.
+        await ctx.session.commit()
+        if outcome == "not_configured":
+            raise ChannelNotConfigured(result.get("error") or "no channel is configured")
         raise ValidationFailed(result.get("error", "send_failed"),
                                extra={"reasons": result.get("reasons", [])})
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="inbox.replied", actor_id=ctx.user_id,

@@ -343,6 +343,41 @@ async def auditor(client) -> dict:
             "headers": {"authorization": f"Bearer {data['access_token']}"}}
 
 
+@pytest.fixture(scope="session")
+def mail_sink():
+    """One listening SMTP server for the whole run.
+
+    The product's only email transport is SMTP, so a test that dispatches an RFQ hands the message to a
+    real server and can assert on the bytes it received. A fake adapter is not a transport and the
+    suite no longer pretends otherwise.
+    """
+    from smtp_sink import SmtpSink
+
+    with SmtpSink() as server:
+        yield server
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def tenant_email_sender(mail_sink):
+    """Give the demo tenant a real mailbox before every test.
+
+    Without a sender every outbound message in the suite is `not_configured` — honest, but it would
+    leave the sending path unexercised. With it, the dispatch flows prove delivery against a listening
+    server. A test that needs the unconfigured state deletes the row itself (see
+    `test_a_tenant_without_a_sender_cannot_send_and_the_reason_is_available`), and
+    `_no_tenant_email_config_leaks` clears it again after each test.
+    """
+    from app.services import email_config
+
+    async with tenant_db.bound_session(slug=tenant_db.DEMO_TENANT_SLUG) as session:
+        tenant = (await session.execute(
+            select(Tenant).where(Tenant.slug == tenant_db.DEMO_TENANT_SLUG))).scalar_one()
+        await email_config.save(session, tenant, host=mail_sink.host, port=mail_sink.port,
+                               from_address="buyer@nile.example.com", from_name="شركة النيل",
+                               username="", secret="", use_tls=False)
+        await session.commit()
+
+
 @pytest_asyncio.fixture
 async def second_tenant() -> Tenant:
     """A second tenant used by isolation tests."""

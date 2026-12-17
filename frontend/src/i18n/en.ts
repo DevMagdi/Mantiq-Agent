@@ -915,11 +915,18 @@ const en: typeof ar = {
     unavailableHint: "The channel is not available right now: {{reasons}}",
     delivery: {
       pending: "Pending",
-      sent: "Sent",
+      sent: "Accepted by the provider",
       delivered: "Delivered",
       read: "Read",
       failed: "Failed",
+      not_configured: "Not sent — no provider configured",
+      not_sent: "Not sent",
+      manual: "Manual — the platform sent nothing",
     },
+    // The one sentence a demo must never be without: nothing leaves until a mailbox exists.
+    noMailbox: "No mailbox is configured, so nothing can be sent to a supplier.",
+    noMailboxHint: "Set the sender under Settings → Email (host, port, from address and credential). Until then a message is recorded as not sent.",
+    notSentReason: "Why it was not sent",
     featureSaved: "Switch updated",
     featuresTitle: "Channel and AI-voice switches",
     featuresHint: "Each switch is per tenant; the platform operator can disable a capability entirely.",
@@ -928,6 +935,8 @@ const en: typeof ar = {
     featureOff: "Disabled",
     status: {
       pending: "Not sent",
+      not_sent: "Not sent",
+      manual: "Manual",
       sent: "Sent",
       delivered: "Delivered",
       read: "Read",

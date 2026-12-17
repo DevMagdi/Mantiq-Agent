@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.providers import FAKE_PROVIDERS
 from app.core.security import sign_payload
 from app.db.models.entities import (
     RFQ,
@@ -24,6 +25,7 @@ from app.db.models.entities import (
     Tenant,
     WebFormToken,
 )
+from app.services import email_delivery
 from app.services import integrations as integration_adapters
 from app.services import numbers
 from app.services.common import meter, notify
@@ -33,6 +35,15 @@ from app.services.suppliers import contact_pii, primary_contact
 log = logging.getLogger("procureai.messaging")
 
 DAILY_CAP = 400
+
+#: How a channel is named to the buyer in a notification, in both languages.
+CHANNEL_NAMES = {
+    "email": ("email", "البريد الإلكتروني"),
+    "whatsapp": ("WhatsApp", "واتساب"),
+    "sms": ("SMS", "الرسائل النصية"),
+    "web_form": ("web form", "نموذج الويب"),
+    "voice": ("voice", "المكالمات"),
+}
 
 #: Keywords that stop a channel. Arabic and English, because suppliers answer in both.
 OPT_OUT_KEYWORDS = {"stop", "unsubscribe", "opt out", "optout", "cancel", "إلغاء", "الغاء", "ايقاف",
@@ -216,6 +227,10 @@ async def send_message(
         (channel == "email" and bool(email))
         or (channel == "whatsapp" and bool(phone))
         or (channel == "sms" and bool(phone))   # Twilio SMS: the fallback for a phone-only supplier
+        # `voice` is a call: the platform does not transmit it, it produces the script for a human, and
+        # that is a real way to reach a supplier who has a phone. It used to be blocked here as an
+        # unreachable channel with a reason that was not true.
+        or (channel == "voice" and bool(phone))
         or channel == "web_form"
         or channel == "phone"
     )
@@ -250,85 +265,171 @@ async def send_message(
 
     provider_id = ""
     error = ""
+    #: `sent` | `failed` | `not_configured` | `manual`. A message may not be recorded as sent unless a
+    #: transport accepted it, and a fake adapter is not a transport: that difference is the whole point
+    #: of this path.
+    outcome = "manual"
+    transport = ""
+    attempt: dict | None = None
+
     if channel == "email":
-        provider = await integration_adapters.adapter_for(session, tenant, "email")
-        result = await provider.send(to=email, subject=subject, body=body, html=_html(body),
-                                     reply_to=settings.smtp_from)
-        provider_id, error = result.provider_message_id, result.error
-    elif channel == "whatsapp":
-        provider = await integration_adapters.adapter_for(session, tenant, "whatsapp")
-        if interactive:
-            result = await provider.send_interactive(
-                to=phone, body=interactive.get("body", body),
-                options=interactive.get("options", []), flow=interactive.get("flow", ""),
-            )
-            message.media_type = "interactive"
-        elif attachments:
-            result = await provider.send_document(
-                to=phone, filename=attachments[0]["filename"], data=attachments[0]["data"],
-                caption=body, mime=attachments[0].get("mime", ""),
-            )
-            message.media_type = "document"
-        elif template_code and getattr(provider, "supports_templates", True):
-            template_row = await pick_template(session, tenant, template_code, "whatsapp", locale)
-            if template_row and template_row.whatsapp_template_name:
-                result = await provider.send_template(
-                    to=phone, template=template_row.whatsapp_template_name,
-                    variables=[supplier.name, body[:300]],
+        # The tenant's own mailbox, through the product's single SMTP client. A send that was not
+        # accepted leaves `sent` alone instead of stamping the row.
+        delivered = await email_delivery.deliver(
+            session, tenant, to=email, subject=subject, body=body, html=_html(body),
+            attachments=attachments)
+        outcome, provider_id, error = delivered.outcome, delivered.provider_message_id, delivered.error
+        transport = delivered.transport
+        attempt = delivered.as_dict()
+    elif channel in {"whatsapp", "sms"}:
+        provider = await integration_adapters.adapter_for(session, tenant, channel)
+        if channel == "whatsapp":
+            if interactive:
+                result = await provider.send_interactive(
+                    to=phone, body=interactive.get("body", body),
+                    options=interactive.get("options", []), flow=interactive.get("flow", ""),
                 )
-                message.template_code = template_code
+                message.media_type = "interactive"
+            elif attachments:
+                result = await provider.send_document(
+                    to=phone, filename=attachments[0]["filename"], data=attachments[0]["data"],
+                    caption=body, mime=attachments[0].get("mime", ""),
+                )
+                message.media_type = "document"
+            elif template_code and getattr(provider, "supports_templates", True):
+                template_row = await pick_template(session, tenant, template_code, "whatsapp", locale)
+                if template_row and template_row.whatsapp_template_name:
+                    result = await provider.send_template(
+                        to=phone, template=template_row.whatsapp_template_name,
+                        variables=[supplier.name, body[:300]],
+                    )
+                    message.template_code = template_code
+                else:
+                    result = await provider.send_text(to=phone, body=body)
             else:
                 result = await provider.send_text(to=phone, body=body)
         else:
+            # SMS has no rich media and no template registry: the rendered text is the message.
             result = await provider.send_text(to=phone, body=body)
-        provider_id, error = result.provider_message_id, result.error
-    elif channel == "sms":
-        # SMS has no rich media and no template registry: the rendered text is the message.
-        provider = await integration_adapters.adapter_for(session, tenant, "sms")
-        result = await provider.send_text(to=phone, body=body)
-        provider_id, error = result.provider_message_id, result.error
+        # A fake adapter records the request in memory and answers ok=True. The request shape is worth
+        # keeping (that is what the payload tests read); the claim is not: nothing left the process, so
+        # the row says not configured rather than sent.
+        if provider_is_fake(provider):
+            outcome, provider_id, error = (email_delivery.NOT_CONFIGURED, "",
+                                           no_provider_message(channel))
+            transport = getattr(provider, "name", "") or "fake"
+        else:
+            outcome, provider_id, error, transport = _provider_outcome(result, provider)
     elif channel == "web_form":
         link = await create_web_form_link(session, tenant, rfq, supplier.id)
         provider_id = link
+        transport = "link"
+        attempt = {"outcome": "manual", "transport": "link", "from": "", "to": [],
+                   "provider_message_id": link, "response": "", "error": "",
+                   "at": datetime.now(UTC).isoformat(),
+                   "note": "a form link the buyer shares with the supplier; nothing is transmitted"}
     else:
         provider_id = "manual"
+        transport = "manual"
+        attempt = {"outcome": "manual", "transport": "manual", "from": "", "to": [],
+                   "provider_message_id": "manual", "response": "", "error": "",
+                   "at": datetime.now(UTC).isoformat(),
+                   "note": "a script for a human call; the platform transmits nothing"}
 
-    message.status = "sent" if not error else "failed"
-    message.delivery_status = "sent" if not error else "failed"
-    message.sent_at = datetime.now(UTC)
+    # `manual` is a channel with no transport by design (a link to share, a call script). It is its own
+    # delivery state, not a send: the platform transmitted nothing, and the label says so.
+    manual = outcome == "manual"
+    sent = outcome == "sent"
+    not_configured = outcome == email_delivery.NOT_CONFIGURED
+    now = datetime.now(UTC)
+    message.status = "sent" if sent else ("manual" if manual else
+                                          "not_sent" if not_configured else "failed")
+    message.delivery_status = "sent" if sent else ("manual" if manual else
+                                                   "not_configured" if not_configured else "failed")
+    message.sent_at = now if sent else None
     message.provider_message_id = provider_id
-    thread.last_message_at = datetime.now(UTC)
+    message.extra = {**(message.extra or {}),
+                     "delivery": attempt or {"outcome": outcome, "transport": transport,
+                                             "provider_message_id": provider_id, "error": error,
+                                             "at": now.isoformat()}}
+    if sent:
+        thread.last_message_at = now
     await record_channel_event(
-        session, tenant_id=tenant.id, kind="sent" if not error else "failed", channel=channel,
-        rfq_id=rfq.id, supplier_id=supplier.id, thread_id=thread.id, message_id=message.id,
-        actor_type=author_type, actor_id=author_id,
+        session, tenant_id=tenant.id,
+        kind=("sent" if sent else "manual" if manual else
+              "not_sent" if not_configured else "failed"),
+        channel=channel, rfq_id=rfq.id, supplier_id=supplier.id, thread_id=thread.id,
+        message_id=message.id, actor_type=author_type, actor_id=author_id,
         detail={"media_type": message.media_type, "template_code": message.template_code,
-                "locale": message.locale, "provider_id": provider_id, "error": error[:200]},
+                "locale": message.locale, "outcome": outcome, "transport": transport,
+                "provider_id": provider_id, "error": error[:200]},
     )
     invitation = (await session.execute(
         select(RFQSupplier).where(RFQSupplier.rfq_id == rfq.id, RFQSupplier.supplier_id == supplier.id)
     )).scalar_one_or_none()
-    if invitation is not None and not error and invitation.comm_status in {"pending", ""}:
+    if invitation is not None and sent and invitation.comm_status in {"pending", ""}:
         invitation.comm_status = "sent"
-    if channel == "email" and not error:
-        rfq_supplier = (await session.execute(
-            select(RFQSupplier).where(RFQSupplier.rfq_id == rfq.id, RFQSupplier.supplier_id == supplier.id)
-        )).scalar_one_or_none()
-        if rfq_supplier:
-            rfq_supplier.sent_at = rfq_supplier.sent_at or datetime.now(UTC)
-            rfq_supplier.channel = channel
-    session.add(OutboxEvent(tenant_id=tenant.id, topic="message.sent",
-                            payload={"message_id": message.id, "channel": channel, "supplier_id": supplier.id},
-                            status="published", published_at=datetime.now(UTC)))
-    await meter(session, tenant_id=tenant.id, kind="message", ref_type="channel_message", ref_id=message.id)
+    if channel == "email" and sent:
+        if invitation is not None:
+            invitation.sent_at = invitation.sent_at or now
+            invitation.channel = channel
+    # The event says what happened. A `message.sent` that no server accepted was the second lie on
+    # this row: nothing consumes that topic, so it could only ever mislead a reader of the outbox.
+    session.add(OutboxEvent(
+        tenant_id=tenant.id, topic=("message.sent" if sent else
+                                    "message.manual" if manual else "message.not_sent"),
+        payload={"message_id": message.id, "channel": channel, "supplier_id": supplier.id,
+                 "outcome": outcome, "transport": transport, "provider_id": provider_id},
+        # A manual row is a completed action (the link exists, the script is written), not a delivery
+        # that could not happen: `dead` would say the platform tried and gave up.
+        status="published" if (sent or manual) else "dead",
+        published_at=now if (sent or manual) else None,
+        last_error="" if (sent or manual) else error[:400]))
+    if sent:
+        await meter(session, tenant_id=tenant.id, kind="message", ref_type="channel_message",
+                    ref_id=message.id)
     await session.flush()
-    if error:
-        log.warning("message provider error: %s", error)
-        await notify(session, tenant_id=tenant.id, user_id=None, kind="message_failed",
-                     title=f"Message to {supplier.name} failed", title_ar=f"فشل إرسال رسالة إلى {supplier.name}",
-                     body=error[:300], link=f"/rfqs/{rfq.id}", severity="warning")
-    return {"ok": not error, "message_id": message.id, "provider_id": provider_id, "error": error,
-            "policy": decision.as_dict()}
+    if not sent and not manual:
+        # A manual outcome is deliberate and carries no error, so it is not a failure and does not warn:
+        # the buyer is told by the RFQ that the link is ready to share.
+        log.warning("message not delivered (%s, %s): %s", outcome, transport, error)
+        name_en, name_ar = CHANNEL_NAMES.get(channel, (channel, channel))
+        if not_configured:
+            title = f"No {name_en} channel: the message to {supplier.name} was not sent"
+            title_ar = f"لا توجد قناة {name_ar}: لم تُرسل الرسالة إلى {supplier.name}"
+        else:
+            title = f"The message to {supplier.name} was not sent"
+            title_ar = f"لم تُرسل الرسالة إلى {supplier.name}"
+        await notify(session, tenant_id=tenant.id, user_id=None,
+                     kind="message_not_sent" if not_configured else "message_failed",
+                     title=title, title_ar=title_ar, body=error[:300], link=f"/rfqs/{rfq.id}",
+                     severity="warning")
+    return {"ok": sent, "message_id": message.id, "provider_id": provider_id, "error": error,
+            "outcome": outcome, "transport": transport, "policy": decision.as_dict()}
+
+
+def provider_is_fake(provider: object) -> bool:
+    """True when the resolved adapter is a test double rather than a transport."""
+    return (getattr(provider, "name", "") or "").lower() in FAKE_PROVIDERS
+
+
+def _provider_outcome(result: object, provider: object) -> tuple[str, str, str, str]:
+    """(outcome, provider id, error, transport) from the adapter's own answer.
+
+    `ok` decides, not the error string: an adapter that answers ok=False without a message must not be
+    recorded as sent.
+    """
+    name = getattr(provider, "name", "") or ""
+    if bool(getattr(result, "ok", False)) and not getattr(result, "error", ""):
+        return "sent", getattr(result, "provider_message_id", "") or "", "", name
+    return ("failed", getattr(result, "provider_message_id", "") or "",
+            getattr(result, "error", "") or "the provider refused the message", name)
+
+
+def no_provider_message(channel: str) -> str:
+    name_en, _name_ar = CHANNEL_NAMES.get(channel, (channel, channel))
+    return (f"No {name_en} provider is configured, so nothing was sent. Add the provider under "
+            "Settings → Integrations.")
 
 
 def _html(body: str) -> str:
@@ -372,6 +473,10 @@ async def apply_delivery_status(session: AsyncSession, *, tenant_id: str, provid
     status = (status or "").strip().lower()
     if status not in DELIVERY_RANK:
         return {"updated": False, "reason": "unknown_status"}
+    if not (provider_message_id or "").strip():
+        # A message that no provider accepted has no id to match on. Without this guard an empty id
+        # matches every unsent row and a stray webhook could mark them delivered.
+        return {"updated": False, "reason": "unknown_message"}
     message = (await session.execute(
         select(ChannelMessage).where(ChannelMessage.tenant_id == tenant_id,
                                      ChannelMessage.provider_message_id == provider_message_id)

@@ -37,6 +37,10 @@ def _message_view(message: ChannelMessage, supplier_name: str = "", supplier_nam
         "author_id": message.author_id,
         "status": message.status,
         "delivery_status": message.delivery_status,
+        # The recorded attempt, so the timeline can say "not sent: no mailbox is configured" instead
+        # of leaving a bare status chip.
+        "delivery": (message.extra or {}).get("delivery", {}),
+        "delivery_error": ((message.extra or {}).get("delivery") or {}).get("error", ""),
         "delivered_at": message.delivered_at.isoformat() if message.delivered_at else None,
         "read_at": message.read_at.isoformat() if message.read_at else None,
         "subject": message.subject,
