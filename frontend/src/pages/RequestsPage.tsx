@@ -8,6 +8,8 @@ import { DataTable } from "@/components/DataTable";
 import { BudgetCoding } from "@/components/BudgetCoding";
 import { Badge, Card, cn, Drawer, EmptyState, ErrorState, InlineError, LoadingBlock, Progress, Spinner, StatusChip, useToast } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
+import { PERM } from "@/lib/permissions";
+import { useAuth } from "@/lib/session";
 import { date, money, num, percent, relative } from "@/lib/format";
 import type { AppLang } from "@/i18n";
 import type { Clarification, PRLine, Page, PurchaseRequest } from "@/lib/types";
@@ -18,6 +20,7 @@ export default function RequestsPage() {
   const lang = (i18n.language === "ar" ? "ar" : "en") as AppLang;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { can } = useAuth();
   const toast = useToast();
   const [intakeOpen, setIntakeOpen] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -130,7 +133,10 @@ export default function RequestsPage() {
           detail.data ? (
             <div className="flex items-center justify-between gap-2">
               <Badge tone={detail.data.status === "ready" ? "ok" : "warn"}>{t(`requests.statuses.${detail.data.status}`)}</Badge>
-              {detail.data.status === "ready" ? (
+              {/* Sourcing is procurement's job: a requester holds pr:create and rfq:read but not
+                  rfq:create, so offering them this button took them into a drawer that answered 403
+                  on save. The action appears only for someone who can actually create the RFQ. */}
+              {detail.data.status === "ready" && can(PERM.rfqCreate) ? (
                 <button
                   type="button"
                   className="btn-primary"

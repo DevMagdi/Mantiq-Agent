@@ -352,13 +352,21 @@ jobs:
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 5s --health-retries 20
     env:
-      DATABASE_URL: postgresql+asyncpg://procureai:change-me@localhost:5432/procureai
+      # Migrations, bootstrap and the seed run as the database owner. The API does not: it runs as
+      # procureai_login, which inherits procureai_app and is therefore subject to every tenant
+      # policy, with AUTH_DATABASE_URL on procureai_auth for the pre-tenant sign-in lookup. A
+      # superuser API bypasses row-level security, which is why this job could pass for months
+      # without ever exercising a policy.
+      OWNER_DATABASE_URL: postgresql+asyncpg://procureai:change-me@localhost:5432/procureai
+      DATABASE_URL: postgresql+asyncpg://procureai_login:app-change-me@localhost:5432/procureai
+      AUTH_DATABASE_URL: postgresql+asyncpg://procureai_auth:auth-change-me@localhost:5432/procureai
       SECRET_KEY: ci-secret-key-0123456789abcdef0123456789
       ENCRYPTION_MASTER_KEY: ci-only-master-key-0123456789abcdef0123456789
       REDIS_URL: redis://localhost:6379/0
       WS_FANOUT_ENABLED: "true"
       RATE_LIMIT_BACKEND: redis
       ACCOUNTING_ENABLED: "true"
+      E2E_BASE_URL: http://127.0.0.1:5173
     defaults:
       run:
         working-directory: backend
@@ -382,20 +390,51 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Migrate, bootstrap and seed the demo tenant
+      # The least-privilege roles the compose stack uses, created the same way it creates them.
+      - name: Create the application roles
+        env:
+          POSTGRES_USER: procureai
+          POSTGRES_DB: procureai
+          PGPASSWORD: change-me
+        run: |
+          psql -h localhost -U procureai -d procureai -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'procureai_app') THEN
+              CREATE ROLE procureai_app NOLOGIN;
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'procureai_login') THEN
+              CREATE ROLE procureai_login LOGIN PASSWORD 'app-change-me';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'procureai_auth') THEN
+              CREATE ROLE procureai_auth LOGIN PASSWORD 'auth-change-me' BYPASSRLS;
+            END IF;
+          END $$;
+          GRANT procureai_app TO procureai_login;
+          GRANT CONNECT ON DATABASE procureai TO procureai_login, procureai_auth;
+          GRANT USAGE ON SCHEMA public TO procureai_app, procureai_auth;
+          SQL
+
+      - name: Migrate, bootstrap and seed the demo tenant (as the owner)
+        env:
+          DATABASE_URL: ${{ env.OWNER_DATABASE_URL }}
         run: |
           alembic upgrade head
           python -m app.cli bootstrap --demo
           python -m app.cli seed-demo
+          # A second tenant for the cross-tenant proof. Its users' addresses come from its slug.
+          python -m app.cli create-tenant "E2E Two" e2e-two
+          python -m app.cli seed-demo --slug e2e-two
 
-      - name: Start the API
+      # Fails loudly rather than falling back to the owner: a stack that cannot run as the
+      # application role is a deployment bug, and running the suite as a superuser would hide it.
+      - name: Start the API as the application role
         run: |
-          uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning &
+          uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning > /tmp/api.log 2>&1 &
           for attempt in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8000/health > /dev/null; then exit 0; fi
             sleep 1
           done
-          echo "the API never became healthy"; exit 1
+          echo "the API never became healthy as procureai_login"; tail -50 /tmp/api.log; exit 1
 
       # The browser suite reads frontend/e2e/.seeded-rfq.json: verification-drawer.spec.ts loads it at
       # module scope, so a missing file aborts collection before any spec runs. The file is gitignored
@@ -411,12 +450,50 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      # The built bundle, not the dev server: `vite preview` is what a deployment ships, and it
+      # needs its own proxy block (see frontend/vite.config.ts) or every /api call 404s.
+      - name: Build the frontend and serve the bundle
+        working-directory: frontend
+        run: |
+          npm run build
+          npx vite preview --port 5173 --strictPort > /tmp/preview.log 2>&1 &
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:5173/ > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          echo "the built frontend never came up"; tail -30 /tmp/preview.log; exit 1
+
       # The browser ships through the npm registry (@sparticuz/chromium), not cdn.playwright.dev:
       # the suite is identical, the runner needs no browser CDN and no apt step. The same command
       # (`npm run e2e:local`) is what developers on CDN-blocked networks use; see docs/E2E.md §2.
-      - name: Run the browser suite (CDN-less Chromium)
+      # Scoped to the journey legs that exist today. The other specs (auth, screens, integrations,
+      # realtime, verification drawer) join this list once each has been run against the built
+      # bundle as the application role; adding them blind would make the job red for reasons nobody
+      # had verified.
+      - name: Run the journey against the built bundle (CDN-less Chromium)
         working-directory: frontend
-        run: npm run e2e:local
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: e2e-results.json
+        run: npm run e2e:local -- e2e/journey.spec.ts e2e/sourcing.spec.ts e2e/cross-tenant.spec.ts --reporter=line,json
+
+      # A skipped spec is a leg that did not run, and a green job that quietly skipped the leg just
+      # added is the failure this job exists to catch. `test.fixme` left in after a fix is the usual
+      # way it happens, so the run is counted, not trusted.
+      - name: Fail if any journey step was skipped
+        working-directory: frontend
+        run: |
+          node -e '
+            const r = require("./e2e-results.json");
+            const skipped = r.stats.skipped || 0;
+            const unexpected = r.stats.unexpected || 0;
+            const flaky = r.stats.flaky || 0;
+            console.log(`expected ${r.stats.expected}, skipped ${skipped}, unexpected ${unexpected}, flaky ${flaky}`);
+            if (skipped > 0) { console.error("a journey step was skipped instead of run"); process.exit(1); }
+            if (unexpected > 0) { console.error("a journey step failed"); process.exit(1); }
+            // A pass on the second attempt is not a pass: the retry hides a real intermittent
+            // failure, and "1 flaky, 31 passed" is exactly the green this gate exists to refuse.
+            if (flaky > 0) { console.error("a journey step only passed on retry"); process.exit(1); }
+          '
 
       # Emits one ::error:: workflow command per failing spec so the failures surface as
       # check-run annotations (visible via the API even where job logs are not downloadable).

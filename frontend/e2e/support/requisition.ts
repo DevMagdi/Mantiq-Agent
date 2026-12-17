@@ -44,6 +44,8 @@ export async function createReadyRequisition(page: Page): Promise<string> {
   }
   const submit = page.getByRole("button", { name: /Submit to create RFQ/i });
   if ((await submit.count()) > 0 && (await submit.isEnabled())) await submit.click();
-  await expect(page.getByRole("button", { name: "New RFQ" })).toBeVisible({ timeout: 20_000 });
+  // Ready to source. The requester does not get the RFQ action - sourcing belongs to procurement -
+  // so the state is what this asserts, not the button.
+  await expect(detail).toContainText(/Ready/i, { timeout: 20_000 });
   return code;
 }

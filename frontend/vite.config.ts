@@ -21,6 +21,20 @@ export default defineConfig({
       "/ws": { target: process.env.VITE_API_TARGET ?? "http://127.0.0.1:8000", ws: true, changeOrigin: true },
     },
   },
+  // `vite preview` serves the built bundle a deployment ships, and it does not inherit the dev
+  // server's proxy: without this block the preview answers /api itself and every call 404s, which is
+  // why the browser suite used to run against `npm run dev` instead of what customers get.
+  preview: {
+    host: "0.0.0.0",
+    port: 5173,
+    proxy: {
+      "/api": { target: process.env.VITE_API_TARGET ?? "http://127.0.0.1:8000", changeOrigin: true, ws: true },
+      "/health": { target: process.env.VITE_API_TARGET ?? "http://127.0.0.1:8000", changeOrigin: true },
+      "/ready": { target: process.env.VITE_API_TARGET ?? "http://127.0.0.1:8000", changeOrigin: true },
+      "/metrics": { target: process.env.VITE_API_TARGET ?? "http://127.0.0.1:8000", changeOrigin: true },
+      "/ws": { target: process.env.VITE_API_TARGET ?? "http://127.0.0.1:8000", ws: true, changeOrigin: true },
+    },
+  },
   build: {
     outDir: "dist",
     sourcemap: false,

@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { DEMO, login, openLanguage } from "./support/auth";
-import { REQUEST_TEXT } from "./support/requisition";
+import { createReadyRequisition } from "./support/requisition";
 
 /**
  * One continuous journey through the interface, the way a person would do it.
@@ -28,42 +27,15 @@ test.describe("procurement journey", () => {
       if (message.type() === "error") consoleErrors.push(message.text());
     });
 
-    await login(page, DEMO.requester);
-    await openLanguage(page, "en");
+    // The shared helper is the requester's leg: intake, budget coding, clarifications, submit, and
+    // the requisition is Ready. It is the same flow the sourcing spec starts from, so there is one
+    // copy of it and a change in the product only has to be followed once.
+    const code = await createReadyRequisition(page);
+    expect(code).toMatch(/^PR-\d{4}-\d+$/);
 
-    // 1. The requester types what they need; the platform reads it into lines.
-    await page.goto("/requests");
-    await page.getByRole("button", { name: "New request" }).first().click();
-    await page.locator("#intake-text").fill(REQUEST_TEXT);
-    await page.getByRole("button", { name: /Analyse request/i }).click();
-
-    // The drawer closes and the new requisition is selected: a code of its own, and a total.
-    const detail = page.locator("main, [role='main']").first();
-    await expect(detail).toContainText(/REQ-|PR-/, { timeout: 30_000 });
-    await expect(detail).not.toContainText(/Something went wrong|حدث خطأ/i);
-
-    // 2. Budget coding: the screen says a request that is not coded is never checked against a
-    //    budget, so a person codes it before submitting.
-    await page.getByRole("combobox", { name: "Cost centre" }).selectOption({ index: 1 });
-    await page.getByRole("combobox", { name: "Category" }).selectOption({ label: "Steel & Rebar" });
-    await page.getByRole("button", { name: "Save coding" }).click();
-
-    // 3. Answer the clarifications the way a requester would, then submit.
-    for (let guard = 0; guard < 5; guard += 1) {
-      const answer = page.getByPlaceholder(/Answer|answer/).first();
-      if ((await answer.count()) === 0) break;
-      await answer.fill("40 t, 12 mm, grade B500B, needed by the 28th");
-      await page.getByRole("button", { name: "Save", exact: true }).first().click();
-      await page.waitForTimeout(250);
-    }
-
-    const submit = page.getByRole("button", { name: /Submit to create RFQ/i });
-    if ((await submit.count()) > 0 && (await submit.isEnabled())) {
-      await submit.click();
-      await expect(page.getByText(/Request submitted/i)).toBeVisible({ timeout: 20_000 });
-    }
-    // Whether it submitted on the last answer or on the button, it must now be ready to source.
-    await expect(page.getByRole("button", { name: "New RFQ" })).toBeVisible({ timeout: 20_000 });
+    // A requester cannot source: rfq:create is not theirs, so the action is not offered. The
+    // sourcing spec proves the buyer can take it from here.
+    await expect(page.getByRole("button", { name: "New RFQ" })).toHaveCount(0);
 
     expect(consoleErrors, "console errors during the journey").toEqual([]);
   });

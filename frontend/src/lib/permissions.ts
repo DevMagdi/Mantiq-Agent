@@ -9,6 +9,7 @@ export const PERM = {
   prRead: "pr:read",
   prCreate: "pr:create",
   rfqRead: "rfq:read",
+  rfqCreate: "rfq:create",
   rfqSend: "rfq:send",
   supplierRead: "supplier:read",
   comparisonRead: "comparison:read",

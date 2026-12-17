@@ -464,7 +464,10 @@ async def suppliers(ctx: Context = Depends(require("supplier:read")), q: str = "
 
 
 class SupplierIn(BaseModel):
-    name: str
+    # The column is VARCHAR(240): an unbounded string here reached PostgreSQL as an insert that
+    # failed there and nowhere else, and the client got a 500 for its own input. The validator now
+    # enforces what the column enforces.
+    name: str = Field(min_length=1, max_length=240)
     name_ar: str = ""
     country: str = "EG"
     city: str = ""
