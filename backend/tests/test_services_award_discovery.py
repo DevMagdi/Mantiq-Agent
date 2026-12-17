@@ -250,3 +250,43 @@ async def test_when_every_offer_is_low_confidence_nobody_is_best_value():
             "nobody is best value when every offer is low-confidence"
         assert matrix["blocked_for_low_confidence"] is True
         await session.rollback()
+
+
+async def test_the_recommendation_never_names_a_flagged_offer():
+    """The panel prints "#1 <supplier>, score, TCO". Under a banner saying none of these prices can be
+    trusted, that sentence is the screen recommending what it just disclaimed."""
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        rfq = await _rfq_with_offers(session, tenant)
+        offers = list((await session.execute(
+            select(Offer).where(Offer.rfq_id == rfq.id).order_by(Offer.total_base.asc())
+        )).scalars().all())
+        cheapest = offers[0]
+        cheapest.is_low_confidence = True
+        await session.flush()
+
+        result = await comparison.recommend(session, tenant, rfq, actor_id=None)
+        named = [entry["offer_id"] for entry in result["recommended"]]
+        assert named, "a trusted offer exists and must still be recommended"
+        assert cheapest.id not in named, "a low-confidence offer must not be named as the recommendation"
+        # The order among the trusted offers is the weighted score's, not this fixture's; what this
+        # test is about is that the flagged one is out of the list and the first name is a trusted one.
+        assert named[0] != cheapest.id
+        assert named[0] in {offer.id for offer in offers if offer.id != cheapest.id}
+        await session.rollback()
+
+
+async def test_the_recommendation_names_nobody_when_every_offer_is_flagged():
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        rfq = await _rfq_with_offers(session, tenant)
+        for offer in (await session.execute(select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all():
+            offer.is_low_confidence = True
+        await session.flush()
+
+        result = await comparison.recommend(session, tenant, rfq, actor_id=None)
+        assert result["recommended"] == [], "nobody is recommended while nothing can be trusted"
+        assert "verify" in result["justification_en"].lower()
+        assert result["justification_ar"], "the Arabic panel says the same thing"
+        assert result["agent_run_id"] is None, "no model was asked to justify a recommendation that does not exist"
+        await session.rollback()

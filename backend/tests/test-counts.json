@@ -124,7 +124,7 @@
     "test_services_approval_auth": 20,
     "test_services_approval_authority": 8,
     "test_services_assistant": 11,
-    "test_services_award_discovery": 11,
+    "test_services_award_discovery": 13,
     "test_services_budget": 11,
     "test_services_channels": 12,
     "test_services_extraction": 12,
@@ -154,5 +154,5 @@
     "test_ws_fanout": 6,
     "test_ws_hub": 3
   },
-  "total": 1620
+  "total": 1622
 }

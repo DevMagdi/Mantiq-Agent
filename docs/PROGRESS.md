@@ -117,6 +117,18 @@ CDN-less (`npm run e2e:local`): every spec passes.
 | Assistant natural language | Nothing — by design the intent classifier is keyword/rule based (`assistant.classify`), the answers are assembled from approved data, and no LLM is in the loop | A wider variety of phrasings falls back to `help`; the upside is that the RBAC and forbidden-action guarantees cannot be prompt-injected away |
 | AI voice free-form dialogue | Deliberately absent | Same reason as above: `voice_agent.classify_question` is deterministic, so a supplier cannot talk the agent past the guardrail. The approved answer set is `approved-data-v1` |
 
+## Known limitations (measured, not yet designed away)
+
+**A partial quote can win the comparison.** Rank and TCO are computed over the lines a supplier did
+quote; line coverage is not part of either. So a supplier who prices one line of a two-line RFQ can
+take the best-value badge with a small total: on the seeded RFQ-2026-00003 the bearings house quotes
+only the bearing line and ranks first at about 59,190 EGP against two steel houses that priced both
+lines at about 13.9 and 14.1 million. The comparison is honest about the cells (the line nobody quoted
+is empty, not filled in), but "best value" currently means "cheapest offer", not "cheapest offer that
+covers the request". This is a design question - award per line, a coverage weight, or refusing to
+rank a partial quote above a complete one - and it is deliberately not changed here; the ranking
+logic is untouched and this note is the record.
+
 ## Not implemented (deliberate, documented, no fake screens)
 
 OIDC sign-in is implemented (`app/services/oidc.py`) and stays off until `SSO_ENABLED` plus a real issuer. SAML is not implemented.

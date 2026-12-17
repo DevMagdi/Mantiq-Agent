@@ -212,6 +212,10 @@ async def build_matrix(session: AsyncSession, tenant: Tenant, rfq: RFQ) -> dict:
     # recommendation names it, so a 2,000-times typo was being recommended in the same frame that
     # flagged it. When every offer in the matrix is low-confidence, nobody is best value - the absence
     # is the truth, and the notice above the table says why.
+    # Known limitation, recorded in docs/PROGRESS.md: "best value" is the cheapest *trustworthy*
+    # offer, and it does not weigh how many lines that offer actually covers. A supplier who prices
+    # one line of a multi-line RFQ can therefore lead on a small total. Deliberate: changing what
+    # best value means is a design decision, not a fix.
     trusted = [cost for cost in costs
                if cost["status"] != "rejected" and not cost["is_low_confidence"]]
     best_offer = min(trusted, key=lambda c: Decimal(c["tco_total"]), default=None)
@@ -292,8 +296,26 @@ def validate_numbers(text: str, allowed: list[Decimal], tolerance: Decimal = Dec
 
 async def recommend(session: AsyncSession, tenant: Tenant, rfq: RFQ, *, actor_id: str | None = None) -> dict:
     matrix = await build_matrix(session, tenant, rfq)
-    ranked = matrix["ranking"][:3]
+    # The recommendation names a supplier as number one. A quote whose numbers are still unverified
+    # cannot be that supplier: the panel would print "#1, score, TCO" directly under the notice that
+    # says none of these prices can be trusted, which is the screen arguing with itself. Filtering the
+    # ranking is the fix; marking a flagged entry is not, because a marked recommendation is still a
+    # recommendation. When nothing is trustworthy the answer says so and names nobody.
+    flagged_ids = {column["offer_id"] for column in matrix["columns"] if column["is_low_confidence"]}
+    trusted_ranking = [row for row in matrix["ranking"] if row.get("offer_id") not in flagged_ids]
+    ranked = trusted_ranking[:3]
     if not ranked:
+        if flagged_ids:
+            return {
+                "recommended": [],
+                "justification_en": ("No recommendation: every offer on this RFQ is below the confidence "
+                                     "threshold. Verify the flagged prices, then ask again."),
+                "justification_ar": ("لا توجد توصية: كل العروض على هذا الطلب أقل من حد الثقة. راجع الأسعار "
+                                     "المُعلَّمة ثم أعد الطلب."),
+                "number_violations": [],
+                "matrix": matrix,
+                "agent_run_id": None,
+            }
         return {"recommended": [], "justification_en": "", "justification_ar": "", "matrix": matrix}
     llm = await llm_for(session, tenant)
     run = AgentRun(tenant_id=tenant.id, kind="recommendation", status="running", ref_type="rfq",

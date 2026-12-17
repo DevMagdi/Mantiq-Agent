@@ -233,8 +233,42 @@ describe("rfq detail", () => {
     fireEvent.click(tabAt(1));
 
     expect(await screen.findByText(/أفضل قيمة/)).toBeTruthy();
+    // No column wears the gold badge: the tint follows is_best_value, and removing the fallback to
+    // the first column is only proven by asserting that nothing carries it.
+    const rankChips = Array.from(document.querySelectorAll(".chip")).filter((node) =>
+      (node.textContent ?? "").startsWith("الترتيب"),
+    );
+    expect(rankChips.length).toBe(2);
+    expect(rankChips.filter((node) => (node as HTMLElement).className.includes("bg-gold/10"))).toHaveLength(0);
     // The claim is about this RFQ, so it must not be made while the matrix says nobody can be trusted.
     expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+  });
+
+  it("says it has no recommendation rather than naming an untrusted offer", async () => {
+    mockApiVariant({
+      comparison: {
+        blocked_for_low_confidence: true,
+        columns: [
+          { ...comparison.columns[0], is_best_value: false, is_low_confidence: true },
+          { ...comparison.columns[0], offer_id: "o2", supplier_name: "Delta Steel", rank: 2,
+            is_best_value: false, is_low_confidence: true },
+        ],
+      },
+    });
+    apiMock.post.mockResolvedValueOnce({
+      recommended: [],
+      justification_en: "No recommendation: every offer is below the confidence threshold.",
+      justification_ar: "لا توجد توصية: كل العروض أقل من حد الثقة.",
+      number_violations: [],
+    });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    fireEvent.mouseDown(tabAt(1));
+    fireEvent.click(tabAt(1));
+    fireEvent.click(await screen.findByRole("button", { name: /التوصية/ }));
+
+    expect((await screen.findAllByText(/لا توجد توصية/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/^التوصية: /)).toBeNull();
   });
 
   it("does not offer to record an offer on an RFQ that is closed", async () => {

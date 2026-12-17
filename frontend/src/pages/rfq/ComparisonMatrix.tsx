@@ -187,18 +187,30 @@ export function ComparisonMatrix({
       {recommendation ? (
         <Card className="p-4">
           <div className="flex items-start gap-3">
-            <ThumbsUp className="mt-0.5 size-5 text-gold" aria-hidden />
+            {recommendation.recommended.length === 0 ? (
+              <AlertTriangle className="mt-0.5 size-5 text-gold" aria-hidden />
+            ) : (
+              <ThumbsUp className="mt-0.5 size-5 text-gold" aria-hidden />
+            )}
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-ink">
-                {t("rfqs.recommend")}: {recommendation.recommended[0]?.supplier_name ?? "—"}
-              </p>
-              <ol className="mt-1 space-y-1 text-xs text-ink-muted">
-                {recommendation.recommended.map((entry) => (
-                  <li key={entry.offer_id}>
-                    {`#${entry.rank} ${entry.supplier_name} · ${percent(entry.weighted_score)} · ${money(entry.tco_total, data.rfq.currency, lang)}`}
-                  </li>
-                ))}
-              </ol>
+              {/* When nothing can be trusted the panel says that and names nobody: a supplier printed
+                  as #1 under the notice above it is the screen recommending what it just disclaimed. */}
+              {recommendation.recommended.length > 0 ? (
+                <>
+                  <p className="text-sm font-semibold text-ink">
+                    {t("rfqs.recommend")}: {recommendation.recommended[0]?.supplier_name ?? "—"}
+                  </p>
+                  <ol className="mt-1 space-y-1 text-xs text-ink-muted">
+                    {recommendation.recommended.map((entry) => (
+                      <li key={entry.offer_id}>
+                        {`#${entry.rank} ${entry.supplier_name} · ${percent(entry.weighted_score)} · ${money(entry.tco_total, data.rfq.currency, lang)}`}
+                      </li>
+                    ))}
+                  </ol>
+                </>
+              ) : (
+                <p className="text-sm font-semibold text-ink">{t("rfqs.noRecommendation")}</p>
+              )}
               <p className="mt-2 whitespace-pre-wrap text-xs text-ink" dir="auto">
                 {lang === "ar" ? recommendation.justification_ar : recommendation.justification_en}
               </p>

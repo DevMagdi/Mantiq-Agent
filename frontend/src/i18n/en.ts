@@ -270,6 +270,7 @@ const en: typeof ar = {
     validity: "Validity",
     score: "Score",
     lowConfidence: "At least one quoted price is below the confidence threshold. Verify the extraction before comparing or awarding.",
+    noRecommendation: "No recommendation",
     noBestValue: "No offer is marked best value: none of them can be trusted yet. Verify the flagged prices first.",
     lowConfidenceShort: "low confidence",
     target: "Target",
