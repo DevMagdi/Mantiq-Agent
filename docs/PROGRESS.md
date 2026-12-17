@@ -129,6 +129,13 @@ covers the request". This is a design question - award per line, a coverage weig
 rank a partial quote above a complete one - and it is deliberately not changed here; the ranking
 logic is untouched and this note is the record.
 
+**The recommendation does not exclude a rejected offer.** `comparison.recommend` filters the ranking
+for low-confidence offers; `Offer.status` can also be `rejected`, and nothing in the product writes
+that status today - the comparison and the award path only read it as an exclusion. So the gap is
+latent rather than reachable: if a reject action ever lands, `recommend` must exclude rejected offers
+alongside the low-confidence ones, or the panel would name an offer somebody has already thrown out.
+Recorded here so whoever adds that action sees it in the same place as the limitation above.
+
 ## Not implemented (deliberate, documented, no fake screens)
 
 OIDC sign-in is implemented (`app/services/oidc.py`) and stays off until `SSO_ENABLED` plus a real issuer. SAML is not implemented.
