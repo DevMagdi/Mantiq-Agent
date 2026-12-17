@@ -42,7 +42,7 @@ async def test_the_phone_number_lookup_runs_on_the_cross_tenant_connection(clien
 
 def test_a_non_ascii_signature_is_a_bad_signature_not_a_500(monkeypatch):
     """compare_digest raises TypeError on a non-ASCII str; a malformed header must be a refusal."""
-    from app.api.v1.rfq import _email_webhook_refusal
+    from app.api.v1.rfq_extraction import _email_webhook_refusal
 
     monkeypatch.setattr(settings, "inbound_email_secret", "relay-secret")
     assert _email_webhook_refusal(b"{}", "sha256=ключ") == "bad_signature"

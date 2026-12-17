@@ -11,6 +11,7 @@ from app.api.v1 import (
     accounting,
     admin,
     admin_email,
+    approvals,
     budget,
     channels,
     documents,
@@ -18,6 +19,9 @@ from app.api.v1 import (
     intake,
     orders,
     rfq,
+    rfq_comparison,
+    rfq_extraction,
+    rfq_voice,
 )
 from app.core.config import settings
 
@@ -29,6 +33,10 @@ def build_api_router(*, accounting_enabled: bool | None = None) -> APIRouter:
     router.include_router(identity.router)
     router.include_router(intake.router)
     router.include_router(rfq.router)
+    router.include_router(rfq_extraction.router)
+    router.include_router(rfq_comparison.router)
+    router.include_router(approvals.router)
+    router.include_router(rfq_voice.router)
     router.include_router(orders.router)
     router.include_router(budget.router)
     router.include_router(documents.router)
