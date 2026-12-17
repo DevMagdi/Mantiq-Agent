@@ -13,10 +13,16 @@ name: Stack E2E
 # job: `Prove the API runs as the least-privilege role with RLS enforced` and
 # `Prove the web container serves the built bundle`.
 #
-# Dispatch-only on purpose. A push trigger would rebuild a stack on every commit, and the runs worth
-# pointing at are the ones somebody asked for; three dispatches of this workflow are three runs.
+# Where it runs: main (the commit that ships), `ci/**` (where this job is built and where the runs
+# that prove it live), and on demand. Not on every feature branch: one of these runs builds four
+# images and a full stack, and the branches that carry product work already get the full ci.yml
+# matrix. The prefix list follows the convention ci.yml already uses.
 
 on:
+  push:
+    branches:
+      - main
+      - "ci/**"
   workflow_dispatch:
     inputs:
       note:
