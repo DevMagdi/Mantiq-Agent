@@ -336,6 +336,16 @@ async def reply(thread_id: str, payload: ReplyIn, ctx: Context = Depends(require
 
 @router.get("/inbox/threads/{thread_id}/events", summary="The channel event trail of one thread")
 async def thread_events(thread_id: str, ctx: Context = Depends(require("inbox:read"))):
+    # Refuse a thread that is not this tenant's, the same way the thread detail does. Filtering the
+    # events by tenant alone answers 200 with an empty list for someone else's thread id, which
+    # tells the caller the endpoint exists and says nothing about the row - two different answers
+    # for the same question, and the weaker one is the one an attacker can probe.
+    thread = (await ctx.session.execute(
+        select(MessageThread).where(MessageThread.id == thread_id,
+                                    MessageThread.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if not thread:
+        raise NotFound("Conversation not found.")
     rows = list((await ctx.session.execute(
         select(ChannelEvent).where(ChannelEvent.tenant_id == ctx.tenant_id,
                                    ChannelEvent.thread_id == thread_id)
