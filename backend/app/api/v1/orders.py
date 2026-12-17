@@ -9,7 +9,7 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 
 from app.api.deps import Context, require
@@ -316,6 +316,18 @@ async def confirm_receipt(receipt_id: str, payload: ConfirmationIn,
 
 
 # ------------------------------------------------------------------ invoices & 3-way match
+def _decimal_text(value: str, *, field: str, positive: bool = False) -> str:
+    """A money or quantity field that must be a number the ledger can hold."""
+    parsed = numbers.parse_decimal(value)
+    if parsed is None:
+        raise ValueError(f"{field} must be a decimal number")
+    if parsed < 0:
+        raise ValueError(f"{field} must not be negative")
+    if positive and parsed == 0:
+        raise ValueError(f"{field} must be greater than zero")
+    return str(parsed)
+
+
 class InvoiceLineIn(BaseModel):
     # Same rule as the receipt line: an unknown field is a 422, not a silent zero.
     model_config = ConfigDict(extra="forbid")
@@ -325,6 +337,19 @@ class InvoiceLineIn(BaseModel):
     uom: str = ""
     quantity: str
     unit_price: str
+
+    # The service parses these with `parse_decimal(...) or Decimal("0")`, so a typo used to become a
+    # zero: an invoice line of "10x" quantities and "20 500" prices was recorded as 0 and then
+    # three-way matched as 0. The payload refuses what it cannot read instead.
+    @field_validator("quantity")
+    @classmethod
+    def _quantity_is_a_number(cls, value: str) -> str:
+        return _decimal_text(value, field="quantity", positive=True)
+
+    @field_validator("unit_price")
+    @classmethod
+    def _unit_price_is_a_number(cls, value: str) -> str:
+        return _decimal_text(value, field="unit_price")
 
 
 class InvoiceIn(BaseModel):
@@ -337,6 +362,13 @@ class InvoiceIn(BaseModel):
     invoice_date: datetime | None = None
     due_date: datetime | None = None
     notes: str = ""
+
+    @field_validator("tax_amount", "subtotal", "total")
+    @classmethod
+    def _amounts_are_numbers(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _decimal_text(value, field="amount")
 
 
 @router.get("/purchase-orders/{po_id}/invoices", summary="Supplier invoices for a purchase order")
