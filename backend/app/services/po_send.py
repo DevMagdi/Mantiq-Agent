@@ -11,10 +11,10 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.audit import audit
 from app.db.models.entities import RFQ, PurchaseOrder, Supplier, SupplierContact, Tenant
-from app.services import documents, email_config, email_provider, messages
+from app.services import documents, email_config, email_provider, text_catalog
 from app.services import po as po_service
+from app.services.audit import audit
 from app.services.suppliers import contact_pii
 
 log = logging.getLogger("procureai.po_send")
@@ -51,8 +51,8 @@ async def send_purchase_order(session: AsyncSession, tenant: Tenant, po: Purchas
         if po.rfq_id else None
     pdf = po_service.po_pdf(po.document_html or "", po, tenant=tenant, rfq=rfq, supplier=supplier)
     language = documents.language(tenant)
-    subject = messages.render("po_send_subject", language).format(code=po.code)
-    body = messages.render("po_send_body", language).format(code=po.code, tenant=tenant.name)
+    subject = text_catalog.message("po_send_subject", language).format(code=po.code)
+    body = text_catalog.message("po_send_body", language).format(code=po.code, tenant=tenant.name)
     try:
         result = email_provider.send(
             sender, to=[address], subject=subject, body=body, reply_to=sender.reply_to,

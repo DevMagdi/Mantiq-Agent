@@ -20,7 +20,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.entities import Notification, OutboxEvent, Tenant, User
-from app.services import documents, email_config, email_provider, notifications
+from app.services import documents, email_config, email_provider, text_catalog
 
 log = logging.getLogger("procureai.outbox")
 
@@ -151,7 +151,7 @@ async def deliver_notification(session: AsyncSession, event: OutboxEvent) -> Non
         if _in_window(now_local, *window):
             raise Deferred(_window_end(now_local, *window))
     language = documents.language(tenant)
-    subject, body = notifications.render(language, payload.get("key") or event.topic,
+    subject, body = text_catalog.notification(language, payload.get("key") or event.topic,
                                          payload.get("values") or {}, payload.get("body") or "")
     sender = await email_config.sender_for(session, tenant)  # NotConfigured when the tenant has none
     email_provider.send(sender, to=[user.email], subject=subject, body=body,
