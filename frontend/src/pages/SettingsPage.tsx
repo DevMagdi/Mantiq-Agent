@@ -436,7 +436,7 @@ function Billing({ lang }: { lang: AppLang }) {
   );
 }
 
-function Retention() {
+export function Retention() {
   const { t } = useTranslation();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -449,10 +449,12 @@ function Retention() {
   const [edits, setEdits] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState<string | null>(null);
 
-  const save = async (entity: string) => {
+  const save = async (entity: string, value: number) => {
     setBusy(entity);
     try {
-      await api.put("/api/v1/retention", { entity, retain_days: edits[entity] });
+      // Send the value the row is showing, not the edit buffer: an untouched row has no edit, and
+      // sending `undefined` dropped the field and made the API refuse a save the screen had enabled.
+      await api.put("/api/v1/retention", { entity, retain_days: value });
       await queryClient.invalidateQueries({ queryKey: ["retention"] });
       toast.push(t("common.save"), "ok");
     } catch (error) {
@@ -501,7 +503,7 @@ function Retention() {
                     type="button"
                     className="btn-ghost text-2xs"
                     disabled={busy === entity || value < 30 || value > 3650}
-                    onClick={() => void save(entity)}
+                    onClick={() => void save(entity, value)}
                   >
                     {busy === entity ? <Spinner /> : <Save className="size-3" aria-hidden />}
                     {t("common.save")}
