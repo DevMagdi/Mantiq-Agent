@@ -22,7 +22,7 @@
     "test_api_budget_routes": 19,
     "test_api_capabilities_honesty": 2,
     "test_api_channels": 18,
-    "test_api_documents": 5,
+    "test_api_documents": 6,
     "test_api_email_config_off_loop": 1,
     "test_api_feature_flags": 12,
     "test_api_flow": 5,
@@ -150,5 +150,5 @@
     "test_ws_fanout": 6,
     "test_ws_hub": 3
   },
-  "total": 1584
+  "total": 1585
 }

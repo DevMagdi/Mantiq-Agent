@@ -5,15 +5,21 @@ the product could show an invoice on screen and could not hand anyone the docume
 the produced bytes over HTTP: a real PDF, the right file name, and the right language, which is the
 tenant's own and not a request parameter.
 
-The language assertion reads the PDF text with `pdftotext` when the binary is present, because
-"different bytes" would also be true of a different font. Where it is absent the test still checks the
-two renders differ and says so.
+The language is checked twice, in two tests. The bytes must differ between the Arabic and the English
+render, and the Arabic document's text must carry no English header: "different bytes" would also be
+true of a different font, so the byte comparison alone cannot say the header was translated. Both run
+everywhere. The text is read with `pdftotext` when poppler is installed and, where it is not, out of
+the PDF itself, which is what the CI image has: a test that returns quietly when the tool is missing
+is a test that passes without looking.
 """
 from __future__ import annotations
 
+import base64
+import re
 import shutil
 import subprocess
 import tempfile
+import zlib
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -82,18 +88,104 @@ async def _set_locale(locale: str) -> None:
         await session.commit()
 
 
-def _text_of(pdf: bytes) -> str | None:
-    """The PDF's text, or None when poppler is not installed on this machine."""
-    if not shutil.which("pdftotext"):
-        return None
-    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as handle:
-        handle.write(pdf)
-        path = handle.name
-    try:
-        result = subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True, timeout=30)
-        return result.stdout.decode("utf-8", errors="replace")
-    finally:
-        Path(path).unlink(missing_ok=True)
+def _text_of(pdf: bytes) -> str:
+    """The document's text: through `pdftotext` when poppler is here, read here when it is not.
+
+    `pdftotext` reads every glyph run, Arabic included, so it is used when it is installed. It is not
+    installed on the CI image, and the repository's count gate fails the production-shape job on any
+    skip, so the fallback reads the document rather than skipping it: the text its Latin font draws,
+    and the title the renderer took from the tenant's own label. Those are the facts the assertions
+    need - the header word in the tenant's language, and its absence from the Arabic document. What
+    the fallback cannot do is read a run of Arabic glyphs, so the Arabic-presence check reads the
+    title, which carries the same label.
+    """
+    if shutil.which("pdftotext"):
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as handle:
+            handle.write(pdf)
+            path = handle.name
+        try:
+            result = subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True,
+                                    timeout=30)
+            return result.stdout.decode("utf-8", errors="replace")
+        finally:
+            Path(path).unlink(missing_ok=True)
+    return f"{_drawn_text(pdf)} {_document_title(pdf)}"
+
+
+def _decode_stream(head: bytes, raw: bytes) -> bytes:
+    """Undo the filters reportlab puts on a stream: ASCII85 first, then deflate."""
+    data = raw
+    if b"/ASCII85Decode" in head:
+        body = data.strip()
+        if body.endswith(b"~>"):
+            body = body[:-2]
+        data = base64.a85decode(body, adobe=False)
+    if b"/FlateDecode" in head:
+        data = zlib.decompressobj().decompress(data)
+    return data
+
+
+def _drawn_text(pdf: bytes) -> str:
+    """The text the document draws in its Latin font, which is stored literally.
+
+    Arabic runs are written as glyph codes in an embedded subset font and are not readable here; that
+    is what `pdftotext` is for, and what the title check stands in for.
+    """
+    pieces: list[str] = []
+    position = 0
+    while True:
+        start = pdf.find(b"stream", position)
+        if start < 0:
+            break
+        head = pdf[max(0, start - 300):start]
+        body = start + len(b"stream")
+        if pdf[body:body + 2] == b"\r\n":
+            body += 2
+        elif pdf[body:body + 1] in {b"\n", b"\r"}:
+            body += 1
+        end = pdf.find(b"endstream", body)
+        if end < 0:
+            break
+        try:
+            data = _decode_stream(head, pdf[body:end])
+        except Exception:  # noqa: BLE001 - a stream that will not decode carries no text to assert on
+            data = b""
+        if b"BT" in data:
+            pieces.append(data.decode("latin-1", "replace"))
+        position = end + len(b"endstream")
+    return " ".join(pieces)
+
+
+def _document_title(pdf: bytes) -> str:
+    """The title the renderer set on the document, from the same label it draws in the band."""
+    found = re.search(rb"/Title\s*\(((?:[^()\\]|\\.)*)\)", pdf)
+    if not found:
+        return ""
+    raw = _unescaped(found.group(1))
+    if raw.startswith(b"\xfe\xff"):
+        return raw[2:].decode("utf-16-be", "replace")
+    return raw.decode("latin-1", "replace")
+
+
+def _unescaped(raw: bytes) -> bytes:
+    """A PDF literal string with its backslash escapes resolved, octal ones included."""
+    out = bytearray()
+    index = 0
+    while index < len(raw):
+        char = raw[index:index + 1]
+        if char != b"\\":
+            out += char
+            index += 1
+            continue
+        octal = re.match(rb"[0-7]{1,3}", raw[index + 1:])
+        if octal:
+            out.append(int(octal.group(0), 8) & 0xFF)
+            index += 1 + len(octal.group(0))
+            continue
+        nxt = raw[index + 1:index + 2]
+        out += {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"\b", b"f": b"\f"}.get(nxt, nxt)
+        index += 2
+    return bytes(out)
 
 
 def _has_arabic(text: str) -> bool:
@@ -126,7 +218,8 @@ async def test_the_document_downloads_as_a_pdf_named_after_the_record(client, ma
     assert entry is not None, "downloading a document must leave a trail"
 
 
-async def test_the_document_is_written_in_the_tenants_language(client, manager, warehouse, finance):
+async def _renders_in_both_languages(client, manager, warehouse, finance) -> tuple[bytes, bytes]:
+    """The same invoice downloaded with the tenant set to Arabic and then to English."""
     ids = await _receipt_and_invoice(client, manager, warehouse, finance)
     path = f"/api/v1/invoices/{ids['invoice_id']}/document"
 
@@ -137,12 +230,24 @@ async def test_the_document_is_written_in_the_tenants_language(client, manager, 
         english = (await client.get(path, headers=manager["headers"])).content
     finally:
         await _set_locale("ar-EG")
+    return arabic, english
 
+
+async def test_the_document_is_written_in_the_tenants_language(client, manager, warehouse, finance):
+    """The renderer follows the tenant's language, not a request parameter: the bytes differ."""
+    arabic, english = await _renders_in_both_languages(client, manager, warehouse, finance)
     assert arabic != english, "the tenant language must reach the renderer"
+
+
+async def test_the_arabic_document_has_no_english_header(client, manager, warehouse, finance):
+    """The same fact read out of the PDF's text: the header is translated, not merely re-rendered."""
+    arabic, english = await _renders_in_both_languages(client, manager, warehouse, finance)
+    if not shutil.which("pdftotext"):
+        assert _drawn_text(arabic).strip(), (
+            "the fallback reader found no drawn text; 'no English header' would then be proven by the "
+            "document title alone"
+        )
     arabic_text, english_text = _text_of(arabic), _text_of(english)
-    if arabic_text is None or english_text is None:  # pragma: no cover - environment without poppler
-        print("pdftotext is not installed here: language checked by bytes only")
-        return
     assert "Invoice" in english_text, english_text[:400]
     assert "Invoice" not in arabic_text, "an Arabic document must carry no English header"
     assert _has_arabic(arabic_text), arabic_text[:400]
