@@ -195,9 +195,15 @@ is the **supplier's** invoice, recorded by the buyer. So:
   this role explicitly — there is no default — because filing a purchase as a sale is a false tax
   document.
 
-If the client is buyer-only, the useful ETA feature for supplier invoices is received-document
-reconciliation (`Search Documents` with `direction=Received`), not submission; that is a different
-build and is not implemented here.
+If the client is buyer-only, the right feature is not submission at all: it is **received-document
+reconciliation**. The buyer's ETA profile receives every invoice its suppliers file against its
+registration number, and `GET /api/v1.0/documents/search` with `direction=Received` (plus the
+`Get Document Details` call for the validation results) lets the platform pull each one and match it
+to the recorded supplier invoice by issuer registration number, `internalID` and total — so a
+supplier invoice that was never filed, or was filed with different amounts, is caught before payment
+instead of after. That is the ETA feature a buyer-side deployment needs; it is a different build from
+this one, it needs the same Client ID/secret (no eSeal, because the buyer signs nothing), and it is
+not implemented here.
 
 ## 7. Sources
 
