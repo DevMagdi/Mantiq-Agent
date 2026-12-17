@@ -42,32 +42,52 @@ async def test_next_code_never_repeats_an_existing_code():
         await session.rollback()
 
 
-async def test_an_inbound_reply_survives_two_rfqs_with_one_code(monkeypatch):
-    """Historical duplicates exist in installs that ran before the unique index; they must not lose a reply."""
-    from sqlalchemy import text
+async def test_an_inbound_reply_survives_a_duplicate_code_attempt(monkeypatch):
+    """The unique code the installs now carry, and a reply that still finds its own RFQ.
+
+    The original form of this test dropped ``uq_rfq_tenant_code`` to reproduce a pre-fix install with
+    two RFQs sharing one code. That is not reproducible as the application role: the index belongs to
+    the migration owner, so ``DROP INDEX`` is refused with "must be owner of index uq_rfq_tenant_code",
+    and the test could only have passed on a connection that bypasses the policies. The pre-fix shape
+    is covered by the migration history, so this asserts what a deployment actually enforces - the
+    database refuses a second RFQ with the same code for one tenant - and that the inbound reply still
+    resolves to the RFQ the supplier was invited to instead of raising MultipleResultsFound.
+    """
+    from sqlalchemy.exc import IntegrityError
 
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         invite = (await session.execute(select(RFQSupplier).limit(1))).scalars().first()
+        assert invite is not None, "the demo seed must invite a supplier to an RFQ"
         rfq = (await session.execute(select(RFQ).where(RFQ.id == invite.rfq_id))).scalar_one()
-        supplier = (await session.execute(select(Supplier).where(Supplier.id == invite.supplier_id))).scalar_one()
-        await session.execute(text("DROP INDEX IF EXISTS uq_rfq_tenant_code"))  # the state of a pre-fix install
-        twin = RFQ(**{c.name: getattr(rfq, c.name) for c in RFQ.__table__.columns
-                      if c.name not in {"id", "created_at", "updated_at"}})
-        session.add(twin)
-        await session.flush()
+        rfq_id, supplier_id, rfq_code = rfq.id, invite.supplier_id, rfq.code
+
+        twin = RFQ(**{column.name: getattr(rfq, column.name) for column in RFQ.__table__.columns
+                      if column.name not in {"id", "created_at", "updated_at"}})
+        # A savepoint, so the refusal costs only the duplicate: the outer transaction stays usable
+        # and the reply below is matched on the same session.
+        try:
+            async with session.begin_nested():
+                session.add(twin)
+                await session.flush()
+        except IntegrityError:
+            pass
+        else:
+            raise AssertionError("a second RFQ with the same code for one tenant was accepted")
+
+        rfq = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
+        supplier = (await session.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one()
 
         async def fake_match_supplier(_session, _tenant, _sender):
             return supplier
 
         monkeypatch.setattr("app.services.extraction.match_supplier", fake_match_supplier)
-        inbound = InboundMessage(external_id=unique("ext"), channel="email", sender="x@example.com", subject=f"Re: {rfq.code}", body="Our price is 100")
-        found_rfq, found_supplier = await match_inbound(session, tenant, inbound)  # used to raise MultipleResultsFound
-        assert found_rfq is not None and found_rfq.id == rfq.id, "the RFQ this supplier was invited to must win"
-        assert found_supplier.id == supplier.id
+        inbound = InboundMessage(external_id=unique("ext"), channel="email", sender="x@example.com",
+                                 subject=f"Re: {rfq_code}", body="Our price is 100")
+        found_rfq, found_supplier = await match_inbound(session, tenant, inbound)
+        assert found_rfq is not None and found_rfq.id == rfq_id, "the RFQ this supplier was invited to must win"
+        assert found_supplier.id == supplier_id
         await session.rollback()
-        await session.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_rfq_tenant_code ON rfq (tenant_id, code)"))
-        await session.commit()
 
 
 async def _payable_invoice(client, finance, controller):
