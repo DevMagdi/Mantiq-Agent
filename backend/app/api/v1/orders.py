@@ -303,6 +303,11 @@ async def confirm_receipt(receipt_id: str, payload: ConfirmationIn,
 
 
 # ------------------------------------------------------------------ invoices & 3-way match
+#: The largest amount an invoice line may carry. Well above any real document and far below the point
+#: where quantizing a Decimal raises.
+MAX_AMOUNT = numbers.Decimal("1e15")
+
+
 def _decimal_text(value: str, *, field: str, positive: bool = False) -> str:
     """A money or quantity field that must be a number the ledger can hold."""
     parsed = numbers.parse_decimal(value)
@@ -310,6 +315,10 @@ def _decimal_text(value: str, *, field: str, positive: bool = False) -> str:
         raise ValueError(f"{field} must be a decimal number")
     if parsed < 0:
         raise ValueError(f"{field} must not be negative")
+    if abs(parsed) >= MAX_AMOUNT:
+        # `parse_decimal` reads "1e999999" as a Decimal the ledger cannot quantize, and the quantize
+        # raised InvalidOperation — a 500 for a typo. A trillion is already beyond any real invoice.
+        raise ValueError(f"{field} is out of range")
     if positive and parsed == 0:
         raise ValueError(f"{field} must be greater than zero")
     return str(parsed)
