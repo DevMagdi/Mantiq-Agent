@@ -27,6 +27,11 @@ from app.db.base import (
     UUIDMixin,
 )
 
+# Predicates of the partial unique indexes 0020 and 0021 create. They are repeated here because the
+# ORM must describe the same index the migration built, partial predicate included.
+OPEN_RFQ_PREDICATE = "status IN ('draft', 'sent', 'replied', 'negotiating') AND pr_id IS NOT NULL"
+PAYMENT_REFERENCE_PREDICATE = "kind = 'payment' AND reference <> ''"
+
 
 def money() -> Numeric:
     return Numeric(18, 4)
@@ -197,6 +202,9 @@ class Supplier(Base, UUIDMixin, AuditMixin, TenantMixin):
     legal_name: Mapped[str] = mapped_column(String(240), default="")
     country: Mapped[str] = mapped_column(String(2), default="EG")
     city: Mapped[str] = mapped_column(String(120), default="")
+    # 0025 added the Arabic city; without it in the model the PO renderer's getattr(supplier, "city_ar")
+    # always returned None and Arabic purchase orders printed the English city.
+    city_ar: Mapped[str | None] = mapped_column(String(120))
     address: Mapped[str] = mapped_column(String(255), default="")
     website: Mapped[str] = mapped_column(String(255), default="")
     domain: Mapped[str | None] = mapped_column(String(160), index=True)
@@ -275,6 +283,8 @@ class SupplierRatingHistory(Base, UUIDMixin, TimestampMixin):
 # =====================================================================  requisition & RFQ
 class PurchaseRequisition(Base, UUIDMixin, AuditMixin, TenantMixin):
     __tablename__ = "purchase_requisition"
+    # 0020 enforces this in the database; declaring it here keeps autogenerate from proposing to drop it.
+    __table_args__ = (Index("uq_purchase_requisition_tenant_code", "tenant_id", "code", unique=True),)
     code: Mapped[str] = mapped_column(String(40), index=True)
     title: Mapped[str] = mapped_column(String(240))
     source: Mapped[str] = mapped_column(String(24), default="manual")  # excel|text|voice|ocr|email|erp|manual
@@ -320,6 +330,13 @@ class PRLine(Base, UUIDMixin, AuditMixin, TenantMixin):
 
 class RFQ(Base, UUIDMixin, AuditMixin, TenantMixin):
     __tablename__ = "rfq"
+    __table_args__ = (
+        Index("uq_rfq_tenant_code", "tenant_id", "code", unique=True),
+        Index(
+            "uq_rfq_one_open_per_pr", "tenant_id", "pr_id", unique=True,
+            postgresql_where=text(OPEN_RFQ_PREDICATE), sqlite_where=text(OPEN_RFQ_PREDICATE),
+        ),
+    )
     code: Mapped[str] = mapped_column(String(40), index=True)
     title: Mapped[str] = mapped_column(String(240))
     pr_id: Mapped[str | None] = mapped_column(String(36), index=True)
@@ -802,6 +819,7 @@ class Approval(Base, UUIDMixin, AuditMixin, TenantMixin):
 
 class PurchaseOrder(Base, UUIDMixin, AuditMixin, TenantMixin):
     __tablename__ = "purchase_order"
+    __table_args__ = (Index("uq_purchase_order_tenant_code", "tenant_id", "code", unique=True),)
     code: Mapped[str] = mapped_column(String(40), index=True)
     rfq_id: Mapped[str] = mapped_column(String(36), index=True)
     supplier_id: Mapped[str] = mapped_column(String(36), index=True)
@@ -892,6 +910,13 @@ class SupplierLedgerEntry(Base, UUIDMixin, TimestampMixin):
     """Double-entry-lite ledger: an invoice debits the supplier (we owe), a payment credits it."""
 
     __tablename__ = "supplier_ledger_entry"
+    __table_args__ = (
+        Index(
+            "uq_payment_reference", "tenant_id", "reference", unique=True,
+            postgresql_where=text(PAYMENT_REFERENCE_PREDICATE),
+            sqlite_where=text(PAYMENT_REFERENCE_PREDICATE),
+        ),
+    )
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     supplier_id: Mapped[str] = mapped_column(String(36), index=True)
     po_id: Mapped[str | None] = mapped_column(String(36), index=True)
@@ -1165,6 +1190,8 @@ class AuditLog(Base, UUIDMixin):
     0010), and the application role has no UPDATE/DELETE grant.
     """
     __tablename__ = "audit_log"
+    # Verification walks the chain per tenant in (created_at, id) order; 0018 built this index.
+    __table_args__ = (Index("ix_audit_log_chain", "tenant_id", "created_at", "id"),)
     tenant_id: Mapped[str | None] = mapped_column(String(36), index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
     actor_type: Mapped[str] = mapped_column(String(16), default="user")
