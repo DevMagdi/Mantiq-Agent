@@ -272,13 +272,14 @@ async def scenario_approval_decision(client, headers) -> None:
         await session.commit()
         approval_id = approval.id
 
-    async def decide(_index: int) -> int:
+    async def decide(_index: int) -> tuple[int, str]:
         response = await client.post(f"/api/v1/approvals/{approval_id}/decide",
                                      headers=headers["manager"],
                                      json={"decision": "approve", "comment": "race"})
-        return response.status_code
+        return response.status_code, response.text[:200]
 
-    statuses = await asyncio.gather(*(decide(index) for index in range(5)))
+    answers = await asyncio.gather(*(decide(index) for index in range(5)))
+    statuses = [code for code, _ in answers]
     successes = sum(1 for code in statuses if code == 200)
     async with SessionLocal() as session:
         stored = (await session.execute(
@@ -288,7 +289,8 @@ async def scenario_approval_decision(client, headers) -> None:
     # status codes tell those apart (422/403 is the request, 409/500 is the race).
     record("approval decision: exactly one decision wins",
            successes == 1 and stored.status == "approved",
-           f"{successes}/5 decisions accepted, statuses {sorted(statuses)}, final status {stored.status}")
+           f"{successes}/5 decisions accepted, statuses {sorted(statuses)}, final status {stored.status}, "
+           f"first answer {answers[0][1]!r}")
 
 
 async def main() -> int:
