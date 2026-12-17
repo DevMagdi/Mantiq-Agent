@@ -103,8 +103,13 @@ async def _clone_into(session, model, tenant_id: str):
     return clone
 
 
-def _routes() -> list[tuple[str, str]]:
-    """The GET surface, read from the OpenAPI schema (the routers are mounted, not flattened)."""
+def _routes() -> list[tuple[str, str, list[str]]]:
+    """The GET surface, read from the OpenAPI schema (the routers are mounted, not flattened).
+
+    Required query parameters are collected too. A route that demands one answers 422 before its body
+    runs, so without them the sweep would score a refusal for a check that never happened:
+    `/rfqs/{rfq_id}/manual-script` needs a `supplier_id` and was never actually exercised.
+    """
     out = []
     for path, operations in app.openapi()["paths"].items():
         if "get" not in operations:
@@ -113,7 +118,12 @@ def _routes() -> list[tuple[str, str]]:
             continue
         params = [seg[1:-1] for seg in path.split("/") if seg.startswith("{") and seg.endswith("}")]
         if len(params) == 1 and params[0] in PARAM_MODEL and PARAM_MODEL[params[0]] is not None:
-            out.append((path, params[0]))
+            required_query = [
+                parameter["name"]
+                for parameter in operations["get"].get("parameters", [])
+                if parameter.get("in") == "query" and parameter.get("required")
+            ]
+            out.append((path, params[0], required_query))
     return sorted(out)
 
 
@@ -121,20 +131,32 @@ async def test_no_read_route_returns_another_tenants_row(client, manager, second
     ids = await _second_tenant_ids()
     assert ids, "the second tenant must have seeded rows for this sweep to prove anything"
 
-    leaks, broken, skipped = [], [], []
-    for path, param in _routes():
+    leaks, broken, skipped, unproven = [], [], [], []
+    for path, param, required_query in _routes():
         if param not in ids:
             skipped.append((path, param))
             continue
         url = path.replace("{" + param + "}", ids[param])
+        if required_query:
+            url += "?" + "&".join(f"{name}=00000000-0000-0000-0000-000000000000"
+                                  for name in required_query)
         resp = await client.get(url, headers=manager["headers"])
         if resp.status_code == 200:
             leaks.append((url, resp.text[:120]))
+        elif resp.status_code in {403, 422}:
+            # A 403 is the permission layer answering and a 422 is the body being rejected; neither
+            # says anything about the tenant check. Scoring them as refusals is how a sweep keeps
+            # passing after require() is made impossible for everyone.
+            unproven.append((url, resp.status_code, resp.text[:100]))
         elif resp.status_code >= 500:
             broken.append((url, resp.status_code, resp.text[:120]))
 
     assert not leaks, f"cross-tenant reads returned 200: {leaks}"
     assert not broken, f"routes broke on a foreign id instead of refusing it: {broken}"
+    assert not unproven, (
+        "these reads were refused for a reason that has nothing to do with the tenant, so their "
+        f"tenant check is unproven: {unproven}"
+    )
     assert not skipped, (
         "these routes take an id the sweep could not build for the second tenant, so they are "
         f"unproven: {skipped}"
@@ -144,37 +166,62 @@ async def test_no_read_route_returns_another_tenants_row(client, manager, second
 
 # Write routes that take another tenant's row id. Each must refuse before it mutates anything.
 WRITE_PROBES = [
-    ("post", "/api/v1/invoices/{invoice_id}/approve", {"invoice_id": "invoice_id"}),
-    ("post", "/api/v1/invoices/{invoice_id}/match", {"invoice_id": "invoice_id"}),
-    ("post", "/api/v1/purchase-orders/{po_id}/send", {"po_id": "po_id"}),
-    ("post", "/api/v1/purchase-orders/{po_id}/close", {"po_id": "po_id"}),
-    ("post", "/api/v1/rfqs/{rfq_id}/dispatch", {"rfq_id": "rfq_id"}),
-    ("post", "/api/v1/rfqs/{rfq_id}/close", {"rfq_id": "rfq_id"}),
-    ("post", "/api/v1/rfqs/{rfq_id}/request-approval", {"rfq_id": "rfq_id"}),
-    ("post", "/api/v1/receipts/{receipt_id}/confirm", {"receipt_id": "receipt_id"}),
-    ("post", "/api/v1/invoices/{invoice_id}/payments", {"invoice_id": "invoice_id"}),
-    ("post", "/api/v1/approvals/{approval_id}/decide", {"approval_id": "approval_id"}),
-    ("post", "/api/v1/budgets/{budget_id}/overrides", {"budget_id": "budget_id"}),
-    ("post", "/api/v1/inbox/threads/{thread_id}/reply", {"thread_id": "thread_id"}),
+    # (method, path, path params, body, persona). Body and persona are part of the probe: an empty
+    # body answers 422 before the handler runs and a persona without the permission answers 403, and
+    # either way the tenant check is never reached. Five of these probes used to pass on exactly
+    # that, testing nothing.
+    ("post", "/api/v1/invoices/{invoice_id}/approve", {"invoice_id": "invoice_id"}, {}, "manager"),
+    ("post", "/api/v1/invoices/{invoice_id}/match", {"invoice_id": "invoice_id"}, {}, "manager"),
+    ("post", "/api/v1/purchase-orders/{po_id}/send", {"po_id": "po_id"}, {}, "manager"),
+    ("post", "/api/v1/purchase-orders/{po_id}/close", {"po_id": "po_id"}, {}, "manager"),
+    ("post", "/api/v1/rfqs/{rfq_id}/dispatch", {"rfq_id": "rfq_id"}, {}, "manager"),
+    ("post", "/api/v1/rfqs/{rfq_id}/close", {"rfq_id": "rfq_id"}, {}, "manager"),
+    ("post", "/api/v1/receipts/{receipt_id}/confirm", {"receipt_id": "receipt_id"}, {}, "manager"),
+    ("post", "/api/v1/invoices/{invoice_id}/payments", {"invoice_id": "invoice_id"},
+     {"amount": "1.00", "method": "bank_transfer", "reference": "SWEEP-1"}, "finance"),
+    ("post", "/api/v1/approvals/{approval_id}/decide", {"approval_id": "approval_id"},
+     {"decision": "approve", "comment": ""}, "manager"),
+    ("post", "/api/v1/inbox/threads/{thread_id}/reply", {"thread_id": "thread_id"},
+     {"body": "sweep"}, "buyer"),
+]
+
+# These two cannot be probed with a stub body: the body is validated against a real second-tenant
+# document (an offer, a budget) before the tenant check runs, so a stub answers 422 and proves
+# nothing. Listed rather than dropped, so the gap stays visible and cannot grow unnoticed. Closing it
+# needs an offer and a budget built for the second tenant in _second_tenant_ids.
+WRITE_PROBES_BODY_BOUND = [
+    ("post", "/api/v1/rfqs/{rfq_id}/request-approval", "needs offer_ids belonging to the second tenant"),
+    ("post", "/api/v1/budgets/{budget_id}/overrides", "needs an override body valid for the budget"),
 ]
 
 
-async def test_no_write_route_acts_on_another_tenants_row(client, manager, second_tenant):
+async def test_no_write_route_acts_on_another_tenants_row(
+        client, manager, buyer, finance, second_tenant):
+    personas = {"manager": manager, "buyer": buyer, "finance": finance}
     ids = await _second_tenant_ids()
-    leaks, broken, ran = [], [], 0
-    for method, template, params in WRITE_PROBES:
+    leaks, broken, unproven, ran = [], [], [], 0
+    for method, template, params, body, persona in WRITE_PROBES:
         if any(ids.get(key) is None for key in params.values()):
             continue
         url = template
         for placeholder, key in params.items():
             url = url.replace("{" + placeholder + "}", ids[key])
-        resp = await getattr(client, method)(url, headers=manager["headers"], json={})
+        resp = await getattr(client, method)(url, headers=personas[persona]["headers"], json=body)
         ran += 1
         if resp.status_code < 400:
             leaks.append((url, resp.status_code, resp.text[:120]))
+        elif resp.status_code in {403, 422}:
+            unproven.append((url, resp.status_code, resp.text[:100]))
         elif resp.status_code >= 500:
             broken.append((url, resp.status_code, resp.text[:120]))
     assert ran >= 6, f"the write sweep must cover a real surface, ran {ran}"
+    assert len(WRITE_PROBES) >= 10, (
+        f"the write sweep shrank to {len(WRITE_PROBES)} probes; routes must be covered, not dropped"
+    )
+    assert not unproven, (
+        "these writes were refused for a reason that has nothing to do with the tenant, so their "
+        f"tenant check is unproven: {unproven}"
+    )
     assert not leaks, f"cross-tenant writes were accepted: {leaks}"
     assert not broken, f"write routes broke on a foreign id instead of refusing it: {broken}"
 

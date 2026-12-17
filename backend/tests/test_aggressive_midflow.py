@@ -10,6 +10,7 @@ success, a 500, or a silent partial write.
 from __future__ import annotations
 
 import asyncio
+import uuid
 
 import pytest
 from sqlalchemy import select
@@ -24,16 +25,25 @@ async def _supplier_payload(name: str) -> dict:
     return {"name": name, "country": "EG", "city": "Cairo", "categories": ["MRO & General"]}
 
 
-async def _stored_supplier_names() -> list[str]:
+async def _tenant_id_of(user_id: str) -> str:
+    async with SessionLocal() as session:
+        return (await session.execute(select(User.tenant_id).where(User.id == user_id))).scalar_one()
+
+
+async def _stored_supplier_names(tenant_id: str) -> list[str]:
     """Read the rows, not the list endpoint.
 
     Asserting on a list response would only prove the endpoint's own filter, and a page that hides a
-    row would make the assertion pass for the wrong reason.
+    row would make the assertion pass for the wrong reason. The session is bound to the tenant
+    because under row-level security an unbound session sees no rows at all, which would make every
+    "the name is not there" assertion true for the wrong reason again.
     """
     from app.db.models.entities import Supplier
 
     async with SessionLocal() as session:
-        rows = (await session.execute(select(Supplier.name))).scalars().all()
+        session.info["tenant_id"] = tenant_id
+        rows = (await session.execute(
+            select(Supplier.name).where(Supplier.tenant_id == tenant_id))).scalars().all()
     return list(rows)
 
 
@@ -58,7 +68,7 @@ async def test_a_permission_taken_away_mid_flow_is_refused_on_the_next_action(cl
         second = await client.post("/api/v1/suppliers", headers=buyer["headers"],
                                    json=await _supplier_payload("Midflow Refused Co"))
         assert second.status_code == 403, second.text
-        assert "Midflow Refused Co" not in await _stored_supplier_names()
+        assert "Midflow Refused Co" not in await _stored_supplier_names(await _tenant_id_of(buyer["user"]["id"]))
     finally:
         # The fixtures are session-scoped: leave the buyer able to buy for the tests that follow.
         async with SessionLocal() as session:
@@ -83,11 +93,22 @@ async def test_a_session_that_stops_being_valid_mid_flow_is_refused(client, requ
         user.is_active = False
         await session.commit()
 
+    from app.db.models.entities import PurchaseRequisition
+
+    async with SessionLocal() as session:
+        session.info["tenant_id"] = await _tenant_id_of(requester["user"]["id"])
+        before_rows = len((await session.execute(select(PurchaseRequisition.id))).scalars().all())
+
     try:
         after = await client.post("/api/v1/intake/text", headers=requester["headers"],
                                   json={"text": "We need 5 tonnes of 8mm rebar for the Sadat plant, "
                                                 "needed within two weeks."})
         assert after.status_code == 401, after.text
+
+        async with SessionLocal() as session:
+            session.info["tenant_id"] = await _tenant_id_of(requester["user"]["id"])
+            after_rows = len((await session.execute(select(PurchaseRequisition.id))).scalars().all())
+        assert after_rows == before_rows, "a deactivated account's request created a requisition anyway"
     finally:
         async with SessionLocal() as session:
             user = (await session.execute(select(User).where(User.id == requester["user"]["id"]))).scalar_one()
@@ -102,16 +123,24 @@ async def test_a_session_that_stops_being_valid_mid_flow_is_refused(client, requ
         '{"name": "Truncated Co", "country": ',        # cut mid-value
         "",                                            # empty
         '{"name": null}',                              # present but not a string
-        '{"name": "x" * 5000}',                        # absurd length
+        '{"name": "' + "x" * 5000 + '"}',              # 5000 characters where a name belongs
     ],
 )
 async def test_a_broken_body_is_refused_without_a_server_error(client, buyer, body: str) -> None:
-    """Malformed input is the client's problem: 4xx, never 500, and nothing half-created."""
+    """Malformed input is the client's problem: 4xx, never 500, and nothing half-created.
+
+    The positive control comes first on purpose: if the route were forbidden for everyone, every
+    parameter below would still be a 4xx and the whole test would prove nothing.
+    """
+    control = await client.post("/api/v1/suppliers", headers=buyer["headers"],
+                                json=await _supplier_payload(f"Control {uuid.uuid4().hex[:6]}"))
+    assert control.status_code == 201, control.text
+
     response = await client.post("/api/v1/suppliers", headers={**buyer["headers"],
                                                                "content-type": "application/json"},
                                  content=body.encode())
     assert 400 <= response.status_code < 500, f"{response.status_code}: {response.text[:300]}"
-    assert "Truncated Co" not in await _stored_supplier_names()
+    assert "Truncated Co" not in await _stored_supplier_names(await _tenant_id_of(buyer["user"]["id"]))
 
 
 async def test_the_same_create_fired_twice_at_once_does_not_corrupt_anything(client, buyer) -> None:
@@ -129,11 +158,11 @@ async def test_the_same_create_fired_twice_at_once_does_not_corrupt_anything(cli
         return response.status_code
 
     statuses = await asyncio.gather(create(), create())
-    assert all(code < 500 for code in statuses), statuses
-
-    names = await _stored_supplier_names()
-    rows = names.count("Double Fire Co")
     assert all(code < 500 for code in statuses), f"a simultaneous duplicate produced a server error: {statuses}"
+    assert 201 in statuses, f"neither create was accepted, so this proves nothing: {statuses}"
+
+    names = await _stored_supplier_names(await _tenant_id_of(buyer["user"]["id"]))
+    rows = names.count("Double Fire Co")
     assert rows == statuses.count(201), (
         f"{rows} stored rows for {statuses.count(201)} accepted creates: {statuses} - a write was "
         "lost or duplicated beyond what the responses said"
