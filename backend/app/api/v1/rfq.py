@@ -672,15 +672,40 @@ def _email_webhook_refusal(body: bytes, signature: str) -> str:
 
     secret = settings.inbound_email_secret
     if not secret:
-        if settings.is_prod or settings.strict_providers:
+        # Gate on the deployment itself, not on the fake-adapter switch: a staging stack with
+        # ALLOW_FAKE_PROVIDERS set has strict_providers False, and "no secret means no check" is exactly
+        # the state this route must never reach outside dev and test.
+        if settings.app_env.strip().lower() in {"prod", "production", "staging"}:
             return "INBOUND_EMAIL_SECRET is not configured, so this webhook cannot be authenticated"
         return ""
     if not signature:
         return "missing x-inbound-signature"
     expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     provided = signature.split("sha256=")[-1].strip().lower()
-    if not hmac.compare_digest(expected, provided):
+    try:
+        matched = hmac.compare_digest(expected, provided)
+    except (TypeError, ValueError):
+        # compare_digest raises on a non-ASCII str; a malformed header is a bad signature, not a 500.
         return "bad_signature"
+    if not matched:
+        return "bad_signature"
+    return ""
+
+
+def _tenant_slug_from_recipient(payload: dict) -> str:
+    """The tenant an inbound e-mail was addressed to: ``rfq+<slug>@<domain>``.
+
+    The address is the only tenant selector a relay cannot forge without knowing the slug, and it is the
+    address `GET /auth/me` advertises as this tenant's inbound mailbox. A header is caller-supplied and
+    is not used in a strict deployment.
+    """
+    import re
+
+    for key in ("to", "recipient", "To"):
+        value = str((payload or {}).get(key) or "")
+        match = re.search(r"rfq\+([a-z0-9][a-z0-9-]*)@", value, re.IGNORECASE)
+        if match:
+            return match.group(1).lower()
     return ""
 
 
@@ -714,11 +739,11 @@ async def inbound(channel: str, request: Request):
             json_payload = await request.json() if body else {}
         except Exception:  # noqa: BLE001 - a form payload is not JSON
             json_payload = {}
+        # The body is form-encoded or JSON, and the content type is what says which. Parsing the form for
+        # every non-WhatsApp channel meant a JSON relay payload was parsed as a form, came out empty, and
+        # was then ingested as an empty message: the reply was silently replaced by nothing.
         form_payload: dict[str, str] | None = None
-        if channel not in {"whatsapp", "sms"} or (
-            not whatsapp_channel.phone_number_id(json_payload)
-            and "application/x-www-form-urlencoded" in request.headers.get("content-type", "")
-        ):
+        if "application/x-www-form-urlencoded" in request.headers.get("content-type", ""):
             form_payload = {key: values[-1] for key, values in
                             parse_qs(body.decode(errors="replace"), keep_blank_values=True).items()}
 
@@ -748,14 +773,24 @@ async def inbound(channel: str, request: Request):
                 return {"processed": 0, "statuses": [], "results": [],
                         "reason": "unknown_phone_number_id"}
         if tenant is None:
-            slug = header_slug or ("" if settings.strict_providers else "nile")
+            # The recipient address decides the tenant; a caller-supplied header is only honoured where
+            # the deployment already trusts its callers (dev, test, a local relay).
+            slug = _tenant_slug_from_recipient(payload if isinstance(payload, dict) else {})
+            if not slug and not settings.strict_providers:
+                slug = header_slug or "nile"
             if not slug:
-                # Strict deployment, non-Meta provider and no explicit tenant header: refuse rather
-                # than fall back to a demo tenant that may not even exist.
+                # Strict deployment, no address and no trustworthy header: refuse rather than fall back
+                # to a demo tenant that may not even exist.
                 raise NotFound("Tenant not found.")
             tenant = (await session.execute(select(Tenant).where(Tenant.slug == slug))).scalar_one_or_none()
             if not tenant:
                 raise NotFound("Tenant not found.")
+
+        # Bind the session to the tenant before touching a tenant-scoped row. Row-level security reads
+        # this GUC; without it every read returns zero rows and every write is refused, so an unbound
+        # session fails silently instead of loudly — which is how the webhook "worked" while processing
+        # nothing.
+        session.info["tenant_id"] = tenant.id
 
         # The provider is resolved *for this tenant*: a signature must be checked with the credentials
         # that tenant saved on the Integrations screen, not with whatever the platform default is.
