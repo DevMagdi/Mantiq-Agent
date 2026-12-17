@@ -167,7 +167,9 @@ services:
   # docs/DECISIONS.md #5, `AWS_STORAGE_BUCKET` empty and LocalStorage in use) must be able to start
   # the rest of the stack. The retry loop covers the race with the gateway's own startup.
   minio-init:
-    image: amazon/aws-cli:latest
+    # Pinned like the gateway: an unpinned tag is the exact class that killed the first run of the
+    # stack job (minio/minio:latest stopped existing).
+    image: amazon/aws-cli:2.44.2@sha256:8e55a5c3781f1955396e0192a05385a2f654796a17f77dee5180ea34a7dac315
     environment:
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-procureai}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-procureai-secret}

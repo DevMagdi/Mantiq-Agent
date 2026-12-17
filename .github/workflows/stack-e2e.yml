@@ -130,12 +130,16 @@ jobs:
           set -eu
           docker compose up -d --build
           docker compose ps -a
-          running=$(docker compose ps --services --status running | sort | tr '\n' ' ')
-          echo "running: $running"
+          running=$(docker compose ps --services --status running | sort)
+          echo "running:"; echo "$running"
           # Every service the deployment needs, including the object store: a stack that comes up
           # without it would pass a browser suite and fail the first upload at a client.
+          #
+          # `grep -qxF`, not `-qw`: a word boundary falls on the hyphen, so `-w minio` matches
+          # `minio-init` and the loop walked straight past a dead gateway whose one-shot init
+          # container happened to be running.
           for service in db redis minio api worker beat web otel-collector; do
-            echo "$running" | grep -qw "$service" || { echo "::error::$service is not running"; exit 1; }
+            echo "$running" | grep -qxF "$service" || { echo "::error::$service is not running"; docker compose ps -a; exit 1; }
           done
 
       # `/ready`, not `/api/v1/ready`: the readiness probe is mounted on the app itself
@@ -587,7 +591,7 @@ jobs:
           mkdir -p stack-artifacts
           docker compose ps -a > stack-artifacts/compose-ps.txt 2>&1 || true
           docker compose logs --no-color --timestamps > stack-artifacts/stack.log 2>&1 || true
-          for service in db redis migrate api worker beat web otel-collector; do
+          for service in db redis minio minio-init migrate api worker beat web otel-collector; do
             docker compose logs --no-color --timestamps "$service" > "stack-artifacts/$service.log" 2>&1 || true
           done
           ls -l stack-artifacts
