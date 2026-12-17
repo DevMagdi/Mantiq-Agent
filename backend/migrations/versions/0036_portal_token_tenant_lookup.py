@@ -37,6 +37,11 @@ used to enumerate tokens or to walk a tenant's token list.
 `tests/test_portal_public_routes_bind_their_tenant.py` asserts both halves: the function answers the
 right tenant for a live token, and `procureai_login` still cannot select from either token table
 without a tenant bound.
+The function only resolves anything while the role running this migration is a superuser or has
+BYPASSRLS: FORCE row-level security applies to a plain owner too, so a plain owner reads no rows
+directly and none through its own SECURITY DEFINER function either. Compose and CI both migrate as the
+superuser; a deployment that migrates as a plain owner would silently 404 every public link again.
+Migration 0033 already depends on the same property.
 """
 from __future__ import annotations
 
