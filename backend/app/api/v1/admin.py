@@ -161,6 +161,25 @@ async def agent_run_detail(run_id: str, ctx: Context = Depends(require("audit:re
 
 
 # ------------------------------------------------------------------ notifications & comments
+#: A notification outlives the role that produced it: a person who held `finance_approver` when an
+#: approval was raised still has "Approval required: RFQ-7 (EGP 1,232,000)" in their inbox after the
+#: role is taken away, with a link into the approval. What a notification may name is therefore
+#: re-checked when it is read, not only when it was written.
+NOTIFICATION_PERMISSIONS: dict[str, str] = {
+    "approval_required": "approval:read",
+    "approval_rejected": "approval:read",
+    "approval_revision": "approval:read",
+    "approval_completed": "approval:read",
+    "approval_delegated": "approval:read",
+    "approval_escalation": "approval:read",
+}
+
+
+def _visible_notification(ctx: Context, kind: str) -> bool:
+    required = NOTIFICATION_PERMISSIONS.get(kind or "")
+    return required is None or ctx.can(required)
+
+
 @router.get("/notifications", summary="Notification centre")
 async def notifications(ctx: Context = Depends(current_context), unread_only: bool = False):
     query = select(Notification).where(Notification.tenant_id == ctx.tenant_id,
@@ -170,11 +189,14 @@ async def notifications(ctx: Context = Depends(current_context), unread_only: bo
     rows = list((await ctx.session.execute(
         query.order_by(Notification.created_at.desc()).limit(50)
     )).scalars().all())
-    unread = (await ctx.session.execute(
-        select(func.count()).select_from(Notification).where(
+    rows = [row for row in rows if _visible_notification(ctx, row.kind)]
+    unread_rows = (await ctx.session.execute(
+        select(Notification.kind, func.count()).where(
             Notification.tenant_id == ctx.tenant_id, Notification.read_at.is_(None),
             (Notification.user_id == ctx.user_id) | Notification.user_id.is_(None))
-    )).scalar_one()
+        .group_by(Notification.kind)
+    )).all()
+    unread = sum(count for kind, count in unread_rows if _visible_notification(ctx, kind))
     return {"items": [{"id": n.id, "kind": n.kind, "title": n.title, "title_ar": n.title_ar,
                        "body": n.body, "link": n.link, "severity": n.severity, "read_at": n.read_at,
                        "created_at": n.created_at} for n in rows], "unread": int(unread)}
@@ -182,9 +204,13 @@ async def notifications(ctx: Context = Depends(current_context), unread_only: bo
 
 @router.post("/notifications/{notification_id}/read", summary="Mark one notification read")
 async def mark_read(notification_id: str, ctx: Context = Depends(current_context)):
+    # Yours, or one addressed to the whole tenant. Without the owner filter any user of the tenant could
+    # clear a colleague's inbox item by id, which is also how a notification disappears before the person
+    # it was written for ever saw it.
     row = (await ctx.session.execute(
         select(Notification).where(Notification.id == notification_id,
-                                   Notification.tenant_id == ctx.tenant_id)
+                                   Notification.tenant_id == ctx.tenant_id,
+                                   (Notification.user_id == ctx.user_id) | Notification.user_id.is_(None))
     )).scalar_one_or_none()
     if not row:
         raise NotFound("Notification not found.")
