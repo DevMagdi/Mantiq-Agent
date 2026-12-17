@@ -5,15 +5,18 @@ second tenant with a full demo dataset, takes one real id of every tenant-scoped
 and calls every GET route that accepts such an id as a normal user of the first tenant. A 200 is a
 leak: the caller just read a row that belongs to somebody else.
 
-403/404/409/422 are all acceptable refusals (the choice is the endpoint's), and a 5xx is reported
-separately because it is a different bug - the row was found and the handler broke on it.
+Only a 404 counts as a refusal, and the caller is the strongest principal in the first tenant, because
+a 403 proves nothing: it means the caller was stopped before the row was looked up, so the sweep would
+pass on a route whose tenant check never runs (demand a permission nobody holds and every route
+answers 403 while the sweep stays green). A 422 is reported on its own for the same reason - the
+request never reached the handler. A 5xx is a different bug: the row was found and the handler broke.
 """
 from __future__ import annotations
 
 from sqlalchemy import select
 
 from app.db.models import entities as E
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, bind_tenant
 from app.main import app
 from app.services import seed
 
@@ -50,10 +53,31 @@ PARAM_MODEL = {
 # Routes that are cross-tenant by design (platform operator only) or public by token.
 EXEMPT_PREFIXES = ("/api/v1/platform", "/api/v1/public", "/api/v1/auth", "/api/v1/meta", "/api/v1/inbound")
 
+# A route whose tenant check runs *after* a required query parameter: without the parameter FastAPI
+# answers 422 and the handler is never entered, so the probe has to carry one.
+PROBE_QUERY = {"/api/v1/rfqs/{rfq_id}/manual-script": {"supplier_id": "supplier_id"}}
+
+# Bodies that get a write probe past its own validation. Without them the handler never runs, the
+# tenant check never runs, and the 422 looks like a refusal.
+WRITE_BODIES = {
+    "/api/v1/rfqs/{rfq_id}/request-approval": {"offer_ids": ["sweep-probe"]},
+    "/api/v1/approvals/{approval_id}/decide": {"decision": "approve"},
+    "/api/v1/budgets/{budget_id}/overrides": {"ref_type": "requisition", "ref_id": "sweep-probe",
+                                              "amount": "1", "reason": "sweep probe"},
+    "/api/v1/inbox/threads/{thread_id}/reply": {"body": "sweep probe"},
+    "/api/v1/invoices/{invoice_id}/payments": {"amount": "1", "method": "bank_transfer",
+                                               "reference": "sweep-probe"},
+}
+
 
 async def _second_tenant_ids() -> dict[str, str]:
     async with SessionLocal() as session:
         tenant = (await session.execute(select(E.Tenant).where(E.Tenant.slug == "isolation-co"))).scalar_one()
+        first = (await session.execute(select(E.Tenant).where(E.Tenant.slug == "nile"))).scalar_one()
+        # Everything below belongs to the second tenant, and a least-privilege connection cannot write
+        # a tenant-scoped row with no tenant bound: the WITH CHECK clause refuses it. Binding here is
+        # what lets this sweep run against the same role a deployment uses.
+        await bind_tenant(session, tenant.id)
         if not (tenant.settings or {}).get("demo_seeded"):
             await seed.seed_demo(session, tenant)
             tenant.settings = {**(tenant.settings or {}), "demo_seeded": True}
@@ -66,7 +90,7 @@ async def _second_tenant_ids() -> dict[str, str]:
                 select(model).where(model.tenant_id == tenant.id).limit(1)
             )).scalars().first()
             if row is None:
-                row = await _clone_into(session, model, tenant.id)
+                row = await _clone_into(session, model, tenant.id, source_tenant_id=first.id)
             if row is None:
                 row = await _minimal_row(session, model, tenant.id)
             if row is not None:
@@ -75,14 +99,19 @@ async def _second_tenant_ids() -> dict[str, str]:
     return ids
 
 
-async def _clone_into(session, model, tenant_id: str):
+async def _clone_into(session, model, tenant_id: str, source_tenant_id: str):
     """A row of `model` that belongs to the second tenant, cloned from the first tenant's.
 
     The sweep only needs an id that really belongs to the other tenant; the endpoint must refuse it
     before it reads any field, so the values do not matter. Cloning keeps the fixture honest (a real
     row, real foreign keys) without hand-building seven models' worth of required columns.
     """
+    # Read the source under the first tenant's binding, then write under the second's: with the
+    # policies in force a session sees one tenant at a time, and this sweep has to run as the role a
+    # deployment uses, not as an owner that bypasses them.
+    await bind_tenant(session, source_tenant_id)
     source = (await session.execute(select(model).limit(1))).scalars().first()
+    await bind_tenant(session, tenant_id)
     if source is None:
         return None
     values = {}
@@ -117,24 +146,38 @@ def _routes() -> list[tuple[str, str]]:
     return sorted(out)
 
 
-async def test_no_read_route_returns_another_tenants_row(client, manager, second_tenant):
+async def test_no_read_route_returns_another_tenants_row(client, admin, second_tenant):
     ids = await _second_tenant_ids()
     assert ids, "the second tenant must have seeded rows for this sweep to prove anything"
 
-    leaks, broken, skipped = [], [], []
+    leaks, broken, refused_on_permission, unreached, skipped = [], [], [], [], []
     for path, param in _routes():
         if param not in ids:
             skipped.append((path, param))
             continue
         url = path.replace("{" + param + "}", ids[param])
-        resp = await client.get(url, headers=manager["headers"])
+        query = {name: ids[key] for name, key in PROBE_QUERY.get(path, {}).items()}
+        resp = await client.get(url, headers=admin["headers"], params=query)
         if resp.status_code == 200:
             leaks.append((url, resp.text[:120]))
         elif resp.status_code >= 500:
             broken.append((url, resp.status_code, resp.text[:120]))
+        elif resp.status_code == 403:
+            refused_on_permission.append(url)
+        elif resp.status_code != 404:
+            unreached.append((url, resp.status_code, resp.text[:120]))
 
     assert not leaks, f"cross-tenant reads returned 200: {leaks}"
     assert not broken, f"routes broke on a foreign id instead of refusing it: {broken}"
+    assert not refused_on_permission, (
+        "these routes answered 403 for another tenant's id, and a permission refusal cannot stand in "
+        "for an isolation proof: the caller was stopped before the row was looked up. Probe as a "
+        f"principal that holds the permission: {refused_on_permission}"
+    )
+    assert not unreached, (
+        "these routes answered neither 200, 403, 404 nor 5xx, so the request never reached the tenant "
+        f"check (a 422 is a missing parameter or body field): {unreached}"
+    )
     assert not skipped, (
         "these routes take an id the sweep could not build for the second tenant, so they are "
         f"unproven: {skipped}"
@@ -159,24 +202,36 @@ WRITE_PROBES = [
 ]
 
 
-async def test_no_write_route_acts_on_another_tenants_row(client, manager, second_tenant):
+async def test_no_write_route_acts_on_another_tenants_row(client, admin, second_tenant):
     ids = await _second_tenant_ids()
-    leaks, broken, ran = [], [], 0
+    leaks, broken, refused_on_permission, unreached, ran = [], [], [], [], 0
     for method, template, params in WRITE_PROBES:
         if any(ids.get(key) is None for key in params.values()):
             continue
         url = template
         for placeholder, key in params.items():
             url = url.replace("{" + placeholder + "}", ids[key])
-        resp = await getattr(client, method)(url, headers=manager["headers"], json={})
+        resp = await getattr(client, method)(url, headers=admin["headers"],
+                                             json=WRITE_BODIES.get(template, {}))
         ran += 1
         if resp.status_code < 400:
             leaks.append((url, resp.status_code, resp.text[:120]))
         elif resp.status_code >= 500:
             broken.append((url, resp.status_code, resp.text[:120]))
+        elif resp.status_code == 403:
+            refused_on_permission.append(url)
+        elif resp.status_code != 404:
+            unreached.append((url, resp.status_code, resp.text[:120]))
     assert ran >= 6, f"the write sweep must cover a real surface, ran {ran}"
     assert not leaks, f"cross-tenant writes were accepted: {leaks}"
     assert not broken, f"write routes broke on a foreign id instead of refusing it: {broken}"
+    assert not refused_on_permission, (
+        "these write routes answered 403, which is the permission gate and not the tenant check: "
+        f"{refused_on_permission}"
+    )
+    assert not unreached, (
+        f"these write routes never reached the handler, so nothing was proven: {unreached}"
+    )
 
 
 async def _minimal_row(session, model, tenant_id: str):
