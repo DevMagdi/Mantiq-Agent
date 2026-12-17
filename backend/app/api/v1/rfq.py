@@ -33,7 +33,7 @@ from app.db.models.entities import (
     VoiceCall,
 )
 from app.services import comparison, negotiation, numbers, voice
-from app.services.approval import ApprovalError
+from app.services.approval import award_commitment, offers_for_award
 from app.services.approval import decide as approval_decide
 from app.services.approval import delegate as approval_delegate
 from app.services.approval import escalate_overdue, request_approval
@@ -1050,12 +1050,14 @@ async def start_approval(rfq_id: str, payload: RequestApprovalIn,
                          ctx: Context = Depends(require("comparison:read", "rfq:update"))):
     rfq = await _tenant_rfq(ctx, rfq_id)
     declared = numbers.parse_decimal(payload.amount) if payload.amount else None
-    try:
-        approvals_rows = await request_approval(ctx.session, ctx.tenant, rfq, offer_ids=payload.offer_ids,
-                                                amount=declared, requested_by=ctx.user_id,
-                                                split=payload.split)
-    except ApprovalError as exc:
-        raise ValidationFailed(str(exc), code=exc.code) from exc
+    if declared is None:
+        # No amount from the client: the chain approves what the named offers commit, which is the same
+        # number the award will check itself against.
+        offers, _foreign = await offers_for_award(ctx.session, ctx.tenant, rfq, payload.offer_ids)
+        declared = await award_commitment(ctx.session, ctx.tenant, rfq, offers)
+    approvals_rows = await request_approval(ctx.session, ctx.tenant, rfq, offer_ids=payload.offer_ids,
+                                            amount=declared, requested_by=ctx.user_id,
+                                            split=payload.split)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="approval.requested", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="rfq", entity_id=rfq.id,
                 after={"amount": str(approvals_rows[0].amount if approvals_rows else ""),

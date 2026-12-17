@@ -79,7 +79,8 @@ async def test_a_client_amount_below_the_award_is_refused(client, buyer, request
     response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
                                  json={"offer_ids": [offer_id], "amount": "1"})
     assert response.status_code == 422, response.text
-    assert response.json()["code"] == "APPROVAL_AMOUNT_MISMATCH"
+    # The service refuses a request that asks for less than the offers commit, and names the ceiling.
+    assert response.json()["code"] == "approval_award_exceeds_approved_amount"
     assert await _approval_count(rfq_id) == 0
 
 
