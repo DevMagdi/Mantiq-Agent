@@ -55,7 +55,7 @@ def page_of_every_list(client: httpx.Client, headers: dict[str, str]) -> None:
 
 
 def llm_key_survives_a_save_without_it(client: httpx.Client, headers: dict[str, str]) -> None:
-    """The screen posts api_key: "" when nobody retyped it; the stored key must survive that."""
+    """A save that does not retype the key must keep it, whether the field is empty or absent."""
     base = {"provider": "anthropic", "model": "claude-sonnet-4-5", "base_url": "",
             "is_self_hosted": False, "monthly_token_budget": 1000000}
     first = client.put("/api/v1/llm-config", headers=headers, json={**base, "api_key": "sk-smoke-key"})
@@ -64,6 +64,12 @@ def llm_key_survives_a_save_without_it(client: httpx.Client, headers: dict[str, 
     second = client.put("/api/v1/llm-config", headers=headers, json={**base, "api_key": ""})
     check("PUT /llm-config without a key keeps it",
           second.status_code == 200 and second.json().get("has_key") is True, second.text[:200])
+    # The settings screen no longer posts an empty string at all: it omits the field when nobody
+    # retyped the key. Both shapes have to keep the stored key, or the fix depends on which one the
+    # browser happens to send.
+    omitted = client.put("/api/v1/llm-config", headers=headers, json=base)
+    check("PUT /llm-config with no api_key field keeps it",
+          omitted.status_code == 200 and omitted.json().get("has_key") is True, omitted.text[:200])
     listed = client.get("/api/v1/llm-config", headers=headers).json()["items"]
     check("GET /llm-config still reports a stored key", any(row["has_key"] for row in listed),
           str(listed)[:200])

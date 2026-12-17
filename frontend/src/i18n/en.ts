@@ -390,6 +390,7 @@ const en: typeof ar = {
     billing: "Usage & invoices",
     createKey: "Create key",
     keyOnce: "API key authentication is not enabled yet: keys are reserved for a future release and no request can use one today.",
+    keyDismiss: "I have saved it",
     keyShownOnce: "This key cannot be shown again.",
     keyName: "Key name",
     keyNameHint: "ERP integration",

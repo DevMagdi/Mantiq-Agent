@@ -142,6 +142,48 @@ describe("API key panel", () => {
     expect(await screen.findByText("تم إلغاء المفتاح.")).toBeTruthy();
   });
 
+  it("cannot start a second revoke while the first is in flight", async () => {
+    apiMock.get.mockResolvedValue({ items: [key], total: 1, page: 1, page_size: 50 });
+    let settle: (value: unknown) => void = () => undefined;
+    apiMock.delete.mockImplementation(
+      () => new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+
+    renderPage(<SettingsPage />);
+    const row = (await screen.findByRole("button", { name: "إلغاء المفتاح" })) as HTMLButtonElement;
+    fireEvent.click(row);
+    const dialog = await screen.findByRole("alertdialog");
+    const confirm = within(dialog).getAllByRole("button", { name: "إلغاء المفتاح" }).pop() as HTMLElement;
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(apiMock.delete).toHaveBeenCalledTimes(1));
+    // The row is held down until the request settles, so it cannot open a second confirmation.
+    await waitFor(() => expect(row.disabled).toBe(true));
+    fireEvent.click(row);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(apiMock.delete).toHaveBeenCalledTimes(1);
+
+    settle(undefined);
+    await waitFor(() => expect(row.disabled).toBe(false));
+  });
+
+  it("lets the admin dismiss the one-time key once it is stored", async () => {
+    apiMock.get.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 });
+    apiMock.post.mockResolvedValue({ id: "k2", api_key: "sk_live_zzz", note: "" });
+
+    renderPage(<SettingsPage />);
+    fireEvent.change(await screen.findByLabelText("اسم المفتاح"), { target: { value: "ERP" } });
+    fireEvent.click(screen.getByRole("button", { name: "إنشاء مفتاح" }));
+    await screen.findByText("sk_live_zzz");
+
+    // The plaintext should not stay in component state once the admin has stored it somewhere.
+    fireEvent.click(screen.getByRole("button", { name: "حفظته" }));
+
+    await waitFor(() => expect(screen.queryByText("sk_live_zzz")).toBeNull());
+  });
+
   it("says the copy failed instead of pretending it worked", async () => {
     apiMock.get.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 });
     apiMock.post.mockResolvedValue({ id: "k2", api_key: "sk_live_zzz", note: "" });

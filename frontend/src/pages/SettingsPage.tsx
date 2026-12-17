@@ -83,6 +83,9 @@ function ApiKeys({ lang }: { lang: AppLang }) {
   const [created, setCreated] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null);
+  // Which key is being revoked right now, so its row cannot open a second confirmation while the
+  // first request is still in flight.
+  const [revoking, setRevoking] = useState<string | null>(null);
 
   const { can } = useAuth();
   const keys = useQuery({
@@ -109,12 +112,15 @@ function ApiKeys({ lang }: { lang: AppLang }) {
   };
 
   const revoke = async (id: string) => {
+    setRevoking(id);
     try {
       await api.delete(`/api/v1/api-keys/${id}`);
       await queryClient.invalidateQueries({ queryKey: ["api-keys"] });
       toast.push(t("settings.keyRevoked"), "ok");
     } catch (error) {
       toast.push(errorMessage(error), "danger");
+    } finally {
+      setRevoking(null);
     }
   };
 
@@ -160,6 +166,9 @@ function ApiKeys({ lang }: { lang: AppLang }) {
                 >
                   <Copy className="size-4" />
                 </button>
+                <button type="button" className="btn-ghost" onClick={() => setCreated(null)}>
+                  {t("settings.keyDismiss")}
+                </button>
               </div>
             </div>
           ) : null}
@@ -196,7 +205,9 @@ function ApiKeys({ lang }: { lang: AppLang }) {
                         type="button"
                         className="btn-ghost text-2xs text-[color:var(--danger-ink)]"
                         onClick={() => setRevokeTarget(key)}
+                        disabled={revoking === key.id}
                       >
+                        {revoking === key.id ? <Spinner /> : null}
                         {t("settings.revoke")}
                       </button>
                     )}
