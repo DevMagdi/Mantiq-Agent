@@ -538,9 +538,10 @@ async def review_package(package_id: str, payload: PackageReviewIn,
 @router.get("/purchase-orders/{po_id}/lifecycle", summary="Eleven-stage purchase-to-pay status")
 async def po_lifecycle(po_id: str, ctx: Context = Depends(require("po:read"))):
     po = await _tenant_po(ctx, po_id)
-    lifecycle = await p2p.lifecycle(ctx.session, ctx.tenant_id, po, record=True, actor_id=ctx.user_id,
+    # A read route does not write: `record=True` persisted stage events and committed on every GET, so a
+    # cached or retried request mutated the lifecycle it was reading.
+    lifecycle = await p2p.lifecycle(ctx.session, ctx.tenant_id, po, record=False, actor_id=ctx.user_id,
                                     source="read")
-    await ctx.session.commit()
     return lifecycle
 
 

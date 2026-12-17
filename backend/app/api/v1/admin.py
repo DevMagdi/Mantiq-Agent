@@ -720,7 +720,7 @@ async def execute_erasure(request_id: str, ctx: Context = Depends(require("setti
 
 
 @router.get("/data-export", summary="Data-subject export (JSON bundle)")
-async def data_export(ctx: Context = Depends(require("settings:read")), subject_email: str = Query(...)):
+async def data_export(ctx: Context = Depends(require("settings:update")), subject_email: str = Query(...)):
     from app.services.privacy import export_subject_data
 
     data = await export_subject_data(ctx.session, ctx.tenant, subject_email)

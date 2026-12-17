@@ -148,14 +148,37 @@ class RfqPatch(BaseModel):
     stage: str | None = Field(None, pattern="^(draft|sent|replied|negotiating|closed|cancelled|expired)$")
 
 
+#: Where an RFQ may move from where it is. A board drag is not a licence to reopen a closed request or to
+#: send one that was cancelled: every move here is a state transition a supplier may already have seen.
+RFQ_STAGE_MOVES: dict[str, set[str]] = {
+    "draft": {"sent", "cancelled"},
+    "sent": {"replied", "negotiating", "closed", "cancelled", "expired"},
+    "replied": {"negotiating", "closed", "cancelled"},
+    "negotiating": {"closed", "cancelled"},
+    "closed": set(),
+    "cancelled": set(),
+    "expired": set(),
+}
+
+
 @router.patch("/rfqs/{rfq_id}", summary="Update RFQ settings / move stage on the board")
 async def patch_rfq(rfq_id: str, payload: RfqPatch, ctx: Context = Depends(require("rfq:update"))):
     rfq = await _tenant_rfq(ctx, rfq_id)
     changes = payload.model_dump(exclude_none=True)
     stage = changes.pop("stage", None)
+    if changes.get("mode") in {"semi_auto", "auto"} and "negotiation:auto" not in ctx.permissions:
+        # Enabling autonomous negotiation is a separate permission on PUT /policy; it is one here too.
+        raise ValidationFailed("Your role cannot enable semi-auto or auto negotiation.")
     for key, value in changes.items():
         setattr(rfq, key, value)
     if stage and stage != rfq.status:
+        if stage not in RFQ_STAGE_MOVES.get(rfq.status, set()):
+            raise Conflict(
+                f"An RFQ in '{rfq.status}' cannot move to '{stage}'.",
+                code="rfq_stage_transition_refused",
+                extra={"from": rfq.status, "to": stage,
+                       "allowed": sorted(RFQ_STAGE_MOVES.get(rfq.status, set()))},
+            )
         if stage == "closed":
             await close_rfq(ctx.session, rfq, ctx.user_id, "manual")
         else:
@@ -206,7 +229,6 @@ async def get_rfq(rfq_id: str, ctx: Context = Depends(require("rfq:read"))):
             "name_ar": suppliers[i.supplier_id].name_ar if i.supplier_id in suppliers else "",
             "channel": i.channel, "status": i.status, "sent_at": i.sent_at,
             "reminder_count": i.reminder_count,
-            "token": i.token,
         } for i in invitations],
         "offers": [{"id": o.id, "supplier_id": o.supplier_id, "total_base": str(o.total_base),
                     "tco_total": str(o.tco_total), "currency": o.currency, "status": o.status,
@@ -1032,10 +1054,9 @@ async def approvals(ctx: Context = Depends(require("approval:read")), status: st
             "status": row.status, "approver_role": row.approver_role,
             "amount": str(row.amount), "currency": row.currency, "due_at": row.due_at,
             "created_at": row.created_at, "offer_id": row.offer_id,
-            "can_decide": row.status == "pending" and (
-                row.approver_role in (ctx.user.roles or []) or "admin" in (ctx.user.roles or [])
-                or ctx.user.is_superadmin
-            ),
+            # The service refuses an administrator who does not hold the step's role (there is no admin
+            # bypass in approval.decide), so the button must not be offered to one.
+            "can_decide": row.status == "pending" and row.approver_role in (ctx.user.roles or []),
             "chain": [{"step_no": a.step_no, "role": a.approver_role, "status": a.status,
                        "decided_at": a.decided_at} for a in chain],
         })
