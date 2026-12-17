@@ -312,6 +312,7 @@ const en: typeof ar = {
       noAccess: "You do not have access to supplier performance.",
       noEvidence: "No evidence yet",
       withheld: "Not enough evidence to score",
+      countOnly: "counted, not scored",
       basedOn: "Based on {{orders}} order(s), {{receipts}} receipt(s) and {{invoices}} invoice(s) over {{days}} days.",
       missingPromise: "{{count}} order(s) here have no promised date, so on-time delivery is not measured for them.",
       floor: "A score needs at least {{orders}} measured orders and {{receipts}} receipts.",

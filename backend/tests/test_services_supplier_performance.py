@@ -628,13 +628,15 @@ async def test_a_review_over_a_period_with_no_evidence_is_refused(db):
     assert "no evidence" in result["error"]
 
 
-async def test_a_partly_received_order_cannot_move_its_delivery_promise(db):
+async def test_an_order_with_goods_booked_cannot_move_its_delivery_promise(db):
     from app.services import receiving
 
     tenant = await _tenant(db)
     supplier = await _supplier(db, tenant)
     promised = datetime.now(UTC) - timedelta(days=9)
     po = await _po(db, tenant, supplier, promised_at=promised, status="partially_received")
+    await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=2),
+                   received="40", accepted="40")
 
     result = await receiving.mark_in_transit(db, tenant, po, actor_id=None, carrier="Nile",
                                              expected_at=datetime.now(UTC) + timedelta(days=5))
@@ -668,7 +670,9 @@ async def test_a_voided_invoice_that_was_wrong_still_counts_against_the_supplier
     assert accuracy["invoices_voided"] == 1
     assert accuracy["invoices_measured"] == 2
     assert accuracy["score"] == 50.0
-    assert accuracy["issue_counts"] == {"PRICE_VARIANCE": 1}
+    # The first run's issue list is not stored, so the code says what is known: it was mismatched when
+    # it arrived, whatever the latest run says after the rematch.
+    assert accuracy["issue_counts"] == {"VOIDED_AFTER_MISMATCH": 1}
 
 
 async def test_a_rating_written_while_an_override_was_in_force_cannot_launder_it_back(db):
@@ -705,3 +709,52 @@ async def test_a_period_below_the_floor_can_still_be_reviewed(db):
     assert result["ok"] is True
     assert result["review"]["score"] is None
     assert result["review"]["metrics"]["quality"]["receipts"] == 2
+
+
+async def test_a_wrong_invoice_billed_before_confirmation_still_counts(db):
+    """Billing early is promptness; billing early *and* wrong is an error and must be seen."""
+    tenant = await _tenant(db)
+    supplier = await _supplier(db, tenant)
+    po = await _po(db, tenant, supplier, promised_at=None, quantity="100", unit_price="100")
+    early = await invoicing.create_invoice(
+        db, tenant, po, number=unique("INV-PERF"), received_by=None,
+        lines=[{"line_no": 1, "quantity": "100", "unit_price": "140"}], tax_amount="0",
+        invoice_date=datetime.now(UTC) - timedelta(days=2))
+    assert early["match"]["status"] == "incomplete"
+    assert {issue["code"] for issue in early["match"]["issues"]} >= {"NO_CONFIRMED_RECEIPT", "PRICE_VARIANCE"}
+
+    accuracy = await supplier_performance.invoice_accuracy_metrics(
+        db, tenant.id, supplier.id, WINDOW_START, WINDOW_END)
+
+    # The receipt-dependent code is set aside; the price variance is not.
+    assert accuracy["invoices_measured"] == 1
+    assert accuracy["score"] == 0.0
+    assert accuracy["issue_counts"] == {"PRICE_VARIANCE": 1}
+    assert accuracy["invoices_billed_before_confirmation"] == 0
+
+
+async def test_the_live_floor_ignores_orders_promised_outside_the_window(db):
+    """The live rating and the scorecard must agree on which orders count."""
+    from app.services import receiving
+
+    tenant = await _tenant(db)
+    supplier = await _supplier(db, tenant, quality=60.0)
+    # Three orders promised two years ago and never delivered: not evidence about this year.
+    for _ in range(3):
+        await _po(db, tenant, supplier, promised_at=datetime.now(UTC) - timedelta(days=730))
+    # Two clean receipts on unpromised orders last month.
+    for _ in range(2):
+        po = await _po(db, tenant, supplier, promised_at=None)
+        receipt = await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=10),
+                                 received="10", accepted="10", status="received")
+        await receiving.confirm_receipt(db, tenant, receipt, confirmed_by=None,
+                                        checks={"quantity_ok": True, "quality_ok": True, "spec_ok": True},
+                                        decision="confirm")
+
+    card = await supplier_performance.scorecard(db, tenant, supplier,
+                                                period_start=WINDOW_START, period_end=WINDOW_END)
+
+    assert card["evidence"]["orders_measured"] == 0
+    assert card["score"] is None
+    assert supplier.rating_quality_derived is None
+    assert float(supplier.rating_quality) == 60.0

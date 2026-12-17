@@ -124,6 +124,11 @@ describe("supplier performance scorecard", () => {
     apiMock.get.mockResolvedValue({ ...scorecard, score: null, score_withheld: true });
     const { unmount } = renderWithProviders(<SupplierPerformancePanel supplierId="s1" />);
     expect(await screen.findByText("Not enough evidence to score")).toBeTruthy();
+    // A withheld period shows what each metric is made of, not a percentage with a full green bar.
+    expect(screen.queryByText("93.3")).toBeNull();
+    // Two metrics have a value and are shown as counts; the third has none and says "Not measured".
+    expect(screen.getAllByText("counted, not scored").length).toBe(2);
+    expect(screen.getByText("Not measured")).toBeTruthy();
     unmount();
 
     apiMock.get.mockResolvedValue({

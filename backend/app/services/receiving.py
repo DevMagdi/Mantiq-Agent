@@ -88,13 +88,6 @@ async def mark_in_transit(session: AsyncSession, tenant: Tenant, po: PurchaseOrd
         return {"ok": False, "error": ("Goods have already been booked against this order, so its "
                                         "delivery promise cannot be moved. Record the balance's expected "
                                         "date as a note instead.")}
-    if expected_at is not None and po.status == "partially_received":
-        # A partly received order already has a promise the first delivery is measured against.
-        # Accepting a fresh future ETA here would move that baseline after the lateness is known and
-        # turn a late order into an on-time one.
-        return {"ok": False, "error": ("This order is partly received: its delivery promise is already "
-                                        "the baseline on-time delivery is measured against and cannot be "
-                                        "moved. Record the balance's expected date as a note instead.")}
     po.status = "in_transit" if po.status == "issued" else po.status
     if expected_at is not None and po.promised_at is None:
         # The ETA the buyer was given when the supplier shipped is the promise OTIF is measured

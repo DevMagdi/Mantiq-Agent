@@ -336,6 +336,7 @@ async def invoice_accuracy_metrics(session: AsyncSession, tenant_id: str, suppli
     measured = 0
     voided = 0
     billed_early = 0
+    unchecked = 0
     for invoice in invoices:
         if invoice.status == "void":
             # A voided invoice is normally not a supplier failure: cancelling a wrong invoice and
@@ -345,8 +346,10 @@ async def invoice_accuracy_metrics(session: AsyncSession, tenant_id: str, suppli
             voided += 1
             if invoice.first_match_status == "mismatch":
                 measured += 1
-                codes = {issue.get("code") for issue in (invoice.match_result or {}).get("issues") or []
-                         if issue.get("code")} or {"VOIDED_AFTER_MISMATCH"}
+                # The first run's issue list is not stored, only its outcome, and match_result holds
+                # the latest run: claiming a specific code here would be claiming something the data
+                # does not hold. "Mismatched when it arrived" is what is known.
+                codes = {"VOIDED_AFTER_MISMATCH"}
                 for code in codes:
                     issue_counts[code] = issue_counts.get(code, 0) + 1
             continue
@@ -357,12 +360,23 @@ async def invoice_accuracy_metrics(session: AsyncSession, tenant_id: str, suppli
         if status == "incomplete":
             # "Incomplete" means nothing had been confirmed received when the invoice arrived. The
             # normal order of events is goods, invoice, then the requester's confirmation days later,
-            # so scoring this as inaccurate would punish a supplier for being prompt. Reported, not
-            # counted: accuracy is measured over invoices that could be matched.
-            billed_early += 1
+            # so the missing receipt on its own is not the supplier's fault. But the match may already
+            # have found real errors that do not depend on a receipt — a price variance, a currency or
+            # total mismatch — and dropping the whole invoice would make "bill early and bill wrong"
+            # the cheapest move. Only the receipt-dependent codes are set aside.
+            receipt_dependent = {"NO_CONFIRMED_RECEIPT", "QTY_EXCEEDS_RECEIPT"}
+            codes = {issue.get("code") for issue in result.get("issues") or []
+                     if issue.get("code")} - receipt_dependent
+            if not codes:
+                billed_early += 1
+                continue
+            measured += 1
+            for code in codes:
+                issue_counts[code] = issue_counts.get(code, 0) + 1
             continue
         if status not in {MATCHED, "mismatch"}:
-            continue  # never checked: not evidence either way
+            unchecked += 1  # never checked: not evidence either way
+            continue
         measured += 1
         if status == MATCHED:
             matched += 1
@@ -378,7 +392,7 @@ async def invoice_accuracy_metrics(session: AsyncSession, tenant_id: str, suppli
         "score": round(score, 2) if score is not None else None,
         "invoices_measured": measured,
         "invoices_matched": matched,
-        "invoices_unchecked": len(invoices) - measured - voided - billed_early,
+        "invoices_unchecked": unchecked,
         "invoices_voided": voided,
         "invoices_billed_before_confirmation": billed_early,
         "issue_counts": issue_counts,
@@ -388,17 +402,22 @@ async def invoice_accuracy_metrics(session: AsyncSession, tenant_id: str, suppli
 async def _measured_orders(session: AsyncSession, tenant_id: str, supplier_id: str,
                            start: datetime, end: datetime) -> int:
     """Orders in the window that could be measured for OTIF: promised, not cancelled."""
-    rows = list((await session.execute(
+    # The same membership rule the scorecard's OTIF uses: promised inside the window, or completed
+    # inside it. Without the lower bound, three orders promised two years ago and never delivered would
+    # clear the live floor while the scorecard for the same window withheld — one supplier, one day,
+    # two answers.
+    promised = list((await session.execute(
         select(PurchaseOrder.id).where(
             PurchaseOrder.tenant_id == tenant_id,
             PurchaseOrder.supplier_id == supplier_id,
             PurchaseOrder.status != "cancelled",
             PurchaseOrder.promised_at.is_not(None),
+            PurchaseOrder.promised_at >= start,
             PurchaseOrder.promised_at <= end,
         )
     )).all())
-    received = {row.po_id for row in await _receipts(session, tenant_id, supplier_id, start, end)}
-    return len({row[0] for row in rows} | received)
+    completed = {row.po_id for row in await _receipts(session, tenant_id, supplier_id, start, end)}
+    return len({row[0] for row in promised} | completed)
 
 
 # ------------------------------------------------------------------ the scorecard

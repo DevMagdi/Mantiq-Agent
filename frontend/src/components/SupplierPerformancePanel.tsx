@@ -104,6 +104,9 @@ export function SupplierPerformancePanel({ supplierId }: { supplierId: string })
 
   const data = card.data;
   const reviews = data.reviews ?? [];
+  // A number computed below the floor must not appear in the same visual language as one computed
+  // above it: no bar and no percentage until the period can carry a score.
+  const scoreable = data.score !== null;
   const metrics: { key: "quality" | "otif" | "invoice_accuracy"; label: string; sample: string }[] = [
     {
       key: "quality",
@@ -188,11 +191,17 @@ export function SupplierPerformancePanel({ supplierId }: { supplierId: string })
                 <span className="w-32 text-2xs text-ink-muted">{metric.label}</span>
                 {value === null ? (
                   <span className="text-2xs text-ink-subtle">{t("suppliers.performance.unmeasured")}</span>
-                ) : (
+                ) : scoreable ? (
                   <>
                     <Progress value={value} tone={value >= 80 ? "ok" : value >= 60 ? "warn" : "danger"} />
                     <span className="tabular text-2xs">{num(value, lang, 1)}</span>
                   </>
+                ) : (
+                  // Below the evidence floor the metric is shown as what it is made of — the count —
+                  // and not as a percentage with a bar. A perfect bar over one receipt reads as a
+                  // perfect score no matter what the badge above it says, and the badge is not what a
+                  // buyer scans.
+                  <span className="text-2xs text-ink-subtle">{t("suppliers.performance.countOnly")}</span>
                 )}
               </div>
               <p className="text-2xs text-ink-subtle">{metric.sample}</p>
