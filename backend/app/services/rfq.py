@@ -256,26 +256,17 @@ async def dispatch_rfq(session: AsyncSession, tenant: Tenant, rfq: RFQ, *,
             "sent": sum(1 for r in results if r.get("ok"))}
 
 
-async def send_reminders(session: AsyncSession, tenant: Tenant, *, now: datetime | None = None,
-                         rfq_id: str | None = None) -> dict:
-    """Reminder cadence for non-responding suppliers; auto-close at the deadline (FR-RFQ-4).
-
-    ``rfq_id`` narrows the sweep to one RFQ. That is the path the API route uses, and it never closes
-    anything: expiry belongs to the scheduled tenant sweep, not to a reminder someone asked for on one
-    request.
-    """
+async def send_reminders(session: AsyncSession, tenant: Tenant, *, now: datetime | None = None) -> dict:
+    """Reminder cadence for non-responding suppliers; auto-close at the deadline (FR-RFQ-4)."""
     now = now or datetime.now(UTC)
     cutoff = now + timedelta(days=2)
     sent = 0
     closed = 0
-    query = select(RFQ).where(RFQ.tenant_id == tenant.id, RFQ.status.in_(["sent", "replied"]))
-    if rfq_id is not None:
-        query = query.where(RFQ.id == rfq_id)
-    rfqs = list((await session.execute(query)).scalars().all())
+    rfqs = list((await session.execute(
+        select(RFQ).where(RFQ.tenant_id == tenant.id, RFQ.status.in_(["sent", "replied"]))
+    )).scalars().all())
     for rfq in rfqs:
         if rfq.deadline and now > rfq.deadline:
-            if rfq_id is not None:
-                continue
             append_stage(rfq, "expired", "scheduler")
             await notify(session, tenant_id=tenant.id, user_id=rfq.buyer_id, kind="rfq_expired",
                          title=f"RFQ {rfq.code} closed at deadline",
