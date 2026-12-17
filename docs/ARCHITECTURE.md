@@ -25,7 +25,7 @@ whether anything may be awarded.
                                     │                   │                       │
                             ┌───────▼──────┐   ┌────────▼────────┐   ┌──────────▼────────┐
                             │ PostgreSQL 16│   │ Redis + Celery  │   │ Object storage     │
-                            │ RLS, pg_trgm │   │ reminders, SLA, │   │ (MinIO in compose) │
+                            │ RLS, pg_trgm │   │ reminders, SLA, │   │ (VersityGW)        │
                             │ pgvector     │   │ discovery, purge│   │ quotes, POs        │
                             └──────────────┘   └─────────────────┘   └───────────────────┘
                                     │
@@ -140,7 +140,9 @@ on PostgreSQL, which keeps `alembic check` clean and comparisons correct in both
 
 `deploy/docker-compose.yml` runs: `api` (uvicorn), `worker` (Celery), `beat` (scheduler),
 `web` (nginx-served static build), `db` (PostgreSQL 16 with the three extensions), `redis`,
-`minio`, `otel-collector`. `deploy/helm/procureai` packages the same components for Kubernetes
+`minio`, `otel-collector`. `minio` is the service name the API resolves; what it runs is VersityGW,
+an Apache-2.0 S3 gateway over a POSIX directory (see `docs/DECISIONS.md` #5). `deploy/helm/procureai`
+packages the same components for Kubernetes
 with HPA, PodDisruptionBudget, secrets via `Secret` refs, and liveness/readiness probes wired to
 `/health` and `/ready`.
 

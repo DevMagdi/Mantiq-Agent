@@ -108,7 +108,7 @@ CDN-less (`npm run e2e:local`): every spec passes.
 | Real adapters | SMTP, Meta WhatsApp Cloud API, SerpAPI/Brave, Odoo, Stripe, tesseract/Whisper | Interfaces and clients are implemented and unit-tested against local servers; no live vendor account was available in this sandbox, so no call reached the vendor's own service |
 | Live vendor credentials | A Twilio account SID/token with a WhatsApp sender, and an Anthropic/OpenAI key | Everything except the vendor's own endpoint is proven locally; a live smoke test needs the credentials and outbound egress listed in `docs/ENVIRONMENT.md` |
 | Twilio at scale | WhatsApp template approval, media hosting for documents | Documents require a public `MediaUrl` (the adapter refuses rather than dropping them); templates need Meta approval of the Content template |
-| Object storage | S3/MinIO upload path | `LocalStorage` is the working default; the S3 client is behind credentials |
+| Object storage | S3 upload path, exercised against the VersityGW gateway in the compose stack | `LocalStorage` is the working default in dev; the S3 client is behind credentials |
 | Browser E2E | 28 Playwright specs pass (CI job `e2e`, and `npm run e2e:local` when the Playwright CDN is blocked) | `frontend/e2e`, `docs/E2E.md` |
 | WebSocket back-pressure | Bounded queue of 64 frames; a slow socket is dropped with `1013` and counted on `/metrics` | `tests/test_ws_hub.py` |
 | Real payment execution | Bank/PSP integration | Deliberately absent: the product records payments made outside it. `payment_suggestion.execution` is literally `outside_platform`, and there is no adapter seam to enable by accident |
@@ -136,8 +136,13 @@ All three images build (`docker build` in the container job), `helm lint` and `h
 GitHub-hosted runners. A dedicated CI job migrates a real PostgreSQL 16 (`pgvector/pgvector:pg16`)
 from scratch, runs `alembic check`, proves RLS isolation and (new in this phase) runs the concurrency
 proof `scripts/concurrency_check.py` against the live API.
-The compose file itself is only YAML-validated locally — no Docker daemon ran it. Redis, MinIO and
-the Celery workers are not executed here; their code paths run eagerly in the test suite.
+The compose file itself was only YAML-validated locally — no Docker daemon ran it — until the
+`Stack E2E` workflow (`.github/workflows/stack-e2e.yml`) started deploying it: that job brings the
+whole stack up on a runner (Postgres, Redis, the object store, migrations, API, worker, beat, nginx
+and the OTel collector), proves the API runs as the least-privilege role with RLS in force, and runs
+every browser spec against the nginx container. Running it for the first time is what found the
+broken migration working directory, the object-store image that no longer exists, and the collector
+that crash-looped on an unset endpoint.
 
 ## Known rough edges
 

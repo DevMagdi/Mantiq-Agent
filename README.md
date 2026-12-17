@@ -11,7 +11,7 @@ order.
 ```
 backend/   FastAPI + SQLAlchemy 2 (async) + Alembic + Celery  — 207 API operations
 frontend/  React 18 + Vite + TypeScript (strict) + Tailwind  — bilingual AR (RTL) / EN
-deploy/    Dockerfiles, compose stack (Postgres 16, Redis, MinIO, OTel), Helm chart
+deploy/    Dockerfiles, compose stack (Postgres 16, Redis, VersityGW object store, OTel), Helm chart
 docs/      Architecture, decisions, traceability, security, runbook, API, design system, agent design
 ```
 
