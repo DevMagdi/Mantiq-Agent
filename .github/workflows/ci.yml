@@ -85,7 +85,19 @@ jobs:
         # can run them is `rls` (and, once the harness moves, `postgres-suite`). Deselecting them is
         # not skipping a check: nothing else in this job covers that property, and pretending to on a
         # backend that cannot express it is the failure this marker exists to prevent.
-        run: pytest tests -q -m "not rls_shape" --cov=app --cov-report=term-missing --cov-report=xml
+        run: |
+          pytest tests -q -m "not rls_shape" --cov=app --cov-report=term-missing \
+            --cov-report=xml --junitxml=report.xml
+
+      # A red run is read through its check-run annotations: the job log and the step fragments are not
+      # downloadable without a session, so a pytest failure that names itself nowhere leaves only
+      # "Process completed with exit code 1" and the failing test has to be reproduced locally to be
+      # named. This turns the JUnit report the run writes into one annotation per failing test.
+      - name: A failing test names itself in the annotations
+        if: always()
+        # Reporting, not gating: whatever it finds, it must not be able to change this job's verdict.
+        continue-on-error: true
+        run: python scripts/junit_annotations.py --report report.xml
 
       - name: Enforce the coverage floor
         run: |
@@ -344,7 +356,18 @@ jobs:
                  tests/test_rls_policies.py tests/test_api_audit_operator_read.py \
                  tests/test_portal_public_routes_bind_their_tenant.py -q --no-header \
             -o asyncio_default_test_loop_scope=session \
-            -o asyncio_default_fixture_loop_scope=session
+            -o asyncio_default_fixture_loop_scope=session \
+            --junitxml=report.xml
+
+      # A red run is read through its check-run annotations: the job log and the step fragments are not
+      # downloadable without a session, so a pytest failure that names itself nowhere leaves only
+      # "Process completed with exit code 1" and the failing test has to be reproduced locally to be
+      # named. This turns the JUnit report the run writes into one annotation per failing test.
+      - name: A failing test names itself in the annotations
+        if: always()
+        # Reporting, not gating: whatever it finds, it must not be able to change this job's verdict.
+        continue-on-error: true
+        run: python scripts/junit_annotations.py --report report.xml
 
   postgres-suite:
     name: Whole suite on PostgreSQL as the least-privilege role (production shape)
@@ -504,6 +527,16 @@ jobs:
           pytest tests -q --no-header --junitxml=report.xml \
             -o asyncio_default_test_loop_scope=session \
             -o asyncio_default_fixture_loop_scope=session
+
+      # A red run is read through its check-run annotations: the job log and the step fragments are not
+      # downloadable without a session, so a pytest failure that names itself nowhere leaves only
+      # "Process completed with exit code 1" and the failing test has to be reproduced locally to be
+      # named. This turns the JUnit report the run writes into one annotation per failing test.
+      - name: A failing test names itself in the annotations
+        if: always()
+        # Reporting, not gating: whatever it finds, it must not be able to change this job's verdict.
+        continue-on-error: true
+        run: python scripts/junit_annotations.py --report report.xml
 
       # A total is the wrong gate: one module gaining tests hides another losing them, and a file that
       # stops being collected leaves a green total behind. This compares every module against the
