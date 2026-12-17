@@ -163,7 +163,11 @@ async def _limit_gate(session: AsyncSession, tenant: Tenant, po: PurchaseOrder,
                       user: User) -> dict:
     """The limit an award of this size would need, applied to a cancellation."""
     roles = [str(role) for role in (user.roles or [])]
-    limit = await approval_service.effective_limit(session, tenant, user, None)
+    # The same category the award gate would have used: a category-specific limit is the authority for
+    # that category, and ignoring it made a category-only tenant uncancellable.
+    pr = await _requisition(session, tenant, po)
+    limit = await approval_service.effective_limit(
+        session, tenant, user, (pr.category_code if pr is not None else None))
     reasons: list[str] = []
     codes: list[str] = []
     if not roles:
@@ -255,6 +259,10 @@ async def obligations(session: AsyncSession, tenant: Tenant, po: PurchaseOrder, 
             "refund": (numbers.parse_decimal(invoice.paid_amount) or Decimal("0")) > 0,
         })
 
+    open_commitment = await budget_service.open_commitment(
+        session, tenant, ref_type="purchase_order", ref_id=po.id,
+        consumed_refs=[("receipt", row["receipt_id"]) for row in returns])
+
     if returns and credits:
         route = ROUTE_RETURN_AND_CREDIT
     elif returns:
@@ -270,6 +278,12 @@ async def obligations(session: AsyncSession, tenant: Tenant, po: PurchaseOrder, 
         "goods_return_value": str(numbers.money(returns_value)),
         "invoice_credit_value": str(numbers.money(credits_value)),
         "currency": po.currency,
+        # What cancelling will actually hand back, read from the ledger rather than computed on a
+        # screen: zero when the order is not coded to a budget, when close_po already released the
+        # remainder, or when a receipt consumed its share.
+        "open_commitment": open_commitment["amount"],
+        "open_commitment_currency": open_commitment["currency"] or po.currency,
+        "budgeted": open_commitment["budgeted"],
         "nothing_to_unwind": route == ROUTE_NOTHING,
     }
 
@@ -350,6 +364,25 @@ async def cancel_purchase_order(session: AsyncSession, tenant: Tenant, po: Purch
     }
     await session.flush()
 
+    # An invoice that was already approved stays payable, and a payable invoice can be paid and then
+    # posted - the two money paths after approval. Moving every still-open invoice to `disputed` is
+    # what closes them: `record_payment` only pays approved/partially_paid, and a posting needs an
+    # approved or paid invoice. The paper is kept; its own status now says the money is not to leave
+    # against a cancelled order.
+    disputed: list[str] = []
+    for invoice in (await session.execute(
+            select(SupplierInvoice).where(SupplierInvoice.tenant_id == tenant.id,
+                                          SupplierInvoice.po_id == po.id,
+                                          SupplierInvoice.status.in_(OPEN_INVOICE_STATUSES))
+    )).scalars().all():
+        if invoice.status == "disputed":
+            continue
+        invoice.status = "disputed"
+        note = f"[order cancelled] {po.code}: {po.cancel_reason}"
+        invoice.notes = ((invoice.notes or "") + "\n" + note).strip()[:2000]
+        disputed.append(invoice.number)
+    await session.flush()
+
     # The commitment the order still holds goes back. What a receipt consumed does not: the goods are
     # here, so the money is spent until they go back or the supplier credits them. The receipts are
     # named because they are what consumed against the budget on this order's behalf.
@@ -370,10 +403,35 @@ async def cancel_purchase_order(session: AsyncSession, tenant: Tenant, po: Purch
                        "route": before["route"],
                        "goods_returns": [row["code"] for row in before["goods_returns"]],
                        "invoice_credits": [row["number"] for row in before["invoice_credits"]],
+                       "invoices_disputed": disputed,
+                       "erp_status": po.erp_status or "",
                        "released": released.get("amount", "0"),
                        "released_currency": released.get("currency", po.currency),
                        "consumed_kept": released.get("consumed_kept", "0"),
                        "authority": po.cancellation["authority"]}, ip=ip, request_id=request_id)
+
+    # The snapshot is what a screen reads later, so it carries what actually moved, not what the
+    # figures looked like before the release.
+    po.cancellation = {**(po.cancellation or {}),
+                       "budget": {"released": released.get("amount", "0"),
+                                  "currency": released.get("currency", po.currency),
+                                  "consumed_kept": released.get("consumed_kept", "0")}}
+    await session.flush()
+
+    if (po.erp_status or "") == "exported":
+        # The ERP holds an order the platform has given back. Nothing here can reach into it, so the
+        # reversal is raised as work for a human and left on the record rather than assumed.
+        await audit(session, tenant_id=tenant.id, action="po.cancel_erp_reversal_required",
+                    actor_id=user.id, actor_label=user.email, entity_type="purchase_order",
+                    entity_id=po.id, after={"code": po.code, "erp_status": po.erp_status},
+                    ip=ip, request_id=request_id)
+        await notify_role(session, tenant_id=tenant.id, role_code="procurement_manager",
+                          kind="po_cancelled_erp",
+                          title=f"PO {po.code} cancelled after it reached the ERP",
+                          title_ar=f"ألغي أمر الشراء {po.code} بعد ترحيله إلى نظام ERP",
+                          body=("The order was exported before it was cancelled. Reverse or cancel it "
+                                "in the ERP so the two systems agree."),
+                          link=f"/purchase-orders/{po.id}", severity="warning")
 
     body = (f"Cancelled by {user.email}: {po.cancel_reason}"
             + (f" · {released.get('amount')} {released.get('currency') or po.currency} released"
@@ -412,5 +470,6 @@ async def cancel_purchase_order(session: AsyncSession, tenant: Tenant, po: Purch
                    "currency": released.get("currency", po.currency),
                    "consumed_kept": released.get("consumed_kept", "0"),
                    "movements": released.get("movements", [])},
+        "invoices_disputed": disputed,
         "obligations": before,
     }

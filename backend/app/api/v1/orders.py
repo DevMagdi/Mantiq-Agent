@@ -562,6 +562,8 @@ async def po_excel_endpoint(po_id: str, ctx: Context = Depends(require("po:expor
 @router.post("/purchase-orders/{po_id}/export-erp", summary="Push the PO to the ERP connector")
 async def po_export_erp(po_id: str, ctx: Context = Depends(require("po:export"))):
     po = await _tenant_po(ctx, po_id)
+    if po.status == po_cancel.CANCELLED:
+        raise Conflict(f"Purchase order {po.code} was cancelled and cannot be pushed to the ERP.")
     result = await export_to_erp(ctx.session, ctx.tenant, po)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="po.exported", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="purchase_order", entity_id=po.id,

@@ -497,12 +497,14 @@ const en: typeof ar = {
     cancelGoodsReturn: "Goods to return",
     cancelInvoiceCredit: "Invoices to credit",
     cancelNothing: "Nothing has been delivered or invoiced, so there is nothing to unwind.",
+    cancelNotBudgeted: "This order is not coded to a budget, so cancelling returns nothing to one.",
     cancelBlocked: "You cannot cancel this order",
     cancelled: {
       title: "This order was cancelled",
       by: "Cancelled by",
       at: "on",
       reason: "Reason",
+      released: "Returned to the budget",
       fromStatus: "It was cancelled from",
       routeNothing: "Nothing had been delivered or invoiced, so there is nothing to unwind.",
       routeReturn: "Goods were received for this order. They have to go back to the supplier; until they do, the money they cost stays spent.",
@@ -683,6 +685,7 @@ const en: typeof ar = {
       approved: "Invoice approved",
       paid: "Payment recorded",
       closed: "Purchase order closed",
+      cancelled: "Purchase order cancelled",
     },
     documents: {
       invoice: "Invoice PDF",

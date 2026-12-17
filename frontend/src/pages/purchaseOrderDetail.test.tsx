@@ -29,7 +29,7 @@ vi.mock("@/lib/session", async () => {
       // A buyer: everything the order needs, and not the accounting module, which mounts two more
       // cards that read fields this fixture deliberately does not have.
       can: (permission: string) =>
-        ["po:read", "po:update", "po:export", "receipt:create", "receipt:confirm", "invoice:create", "invoice:approve", "payment:record"].includes(
+        ["po:read", "po:update", "po:cancel", "po:export", "receipt:create", "receipt:confirm", "invoice:create", "invoice:approve", "payment:record"].includes(
           permission,
         ),
     }),
@@ -70,6 +70,17 @@ const po = {
   amount: "1000.0000",
   currency: "EGP",
   can_close: true,
+  can_cancel: true,
+  cancel_blocked_reason: "",
+  cancellation_obligations: {
+    route: "nothing_to_unwind",
+    goods_returns: [],
+    invoice_credits: [],
+    goods_return_value: "0.0000",
+    invoice_credit_value: "0.0000",
+    currency: "EGP",
+    nothing_to_unwind: true,
+  },
   supplier: { name: "Suez Metal Works", name_ar: "مصنع السويس للمعادن" },
   supplier_balance: null,
   rfq: { code: "RFQ-2026-00007", title: "Rebar" },
@@ -233,5 +244,81 @@ describe("purchase order detail", () => {
     fireEvent.click(screen.getByRole("button", { name: "تسجيل السداد" }));
 
     expect(await screen.findByText("Internal Server Error")).toBeTruthy();
+  });
+
+  it("previews what cancelling moves and sends nothing until a reason is given", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "إلغاء الأمر" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("إلغاء أمر الشراء؟")).toBeTruthy();
+    // The money the cancellation moves is on screen before anyone confirms.
+    expect(within(dialog).getAllByText(/1,000/).length).toBeGreaterThan(0);
+    expect(apiMock.post).not.toHaveBeenCalled();
+
+    const confirm = within(dialog).getByRole("button", { name: "إلغاء الأمر" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(confirm);
+    expect(apiMock.post).not.toHaveBeenCalled();
+
+    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "wrong supplier" } });
+    await waitFor(() =>
+      expect((within(dialog).getByRole("button", { name: "إلغاء الأمر" }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "إلغاء الأمر" }));
+
+    await waitFor(() => expect(apiMock.post).toHaveBeenCalledTimes(1));
+    expect(apiMock.post.mock.calls[0]?.[0]).toBe("/api/v1/purchase-orders/po1/cancel");
+    expect(apiMock.post.mock.calls[0]?.[1]).toEqual({ reason: "wrong supplier" });
+  });
+
+  it("tells the truth about a cancelled order instead of offering the button again", async () => {
+    const cancelled = {
+      ...po,
+      status: "cancelled",
+      status_label: "Cancelled",
+      status_label_ar: "ملغى",
+      can_cancel: false,
+      can_close: false,
+      next_status: null,
+      cancelled_at: "2026-12-17T09:00:00Z",
+      cancelled_by: "u2",
+      cancelled_from_status: "partially_received",
+      cancel_reason: "wrong supplier was awarded",
+      cancellation: { cancelled_by_label: "manager@nile.example.com", route: "return_goods" },
+      cancellation_obligations: {
+        route: "return_goods",
+        goods_returns: [
+          {
+            receipt_id: "gr1",
+            code: "GR-2026-00009",
+            status: "received",
+            value: "500.0000",
+            currency: "EGP",
+            received_at: null,
+          },
+        ],
+        invoice_credits: [],
+        goods_return_value: "500.0000",
+        invoice_credit_value: "0.0000",
+        currency: "EGP",
+        nothing_to_unwind: false,
+      },
+    };
+    apiMock.get.mockImplementation((path: string) => {
+      const target = String(path);
+      if (target.endsWith("/lifecycle")) return Promise.reject(new Error("accounting disabled"));
+      if (target.startsWith("/api/v1/purchase-orders/po1")) return Promise.resolve(cancelled);
+      return Promise.resolve({ items: [] });
+    });
+    renderPage();
+
+    await screen.findByText("تم إلغاء هذا الأمر");
+    expect(screen.getByText("wrong supplier was awarded")).toBeTruthy();
+    expect(screen.getByText(/GR-2026-00009/)).toBeTruthy();
+    // No second cancellation, and no action that would pretend the order is still live.
+    expect(screen.queryByRole("button", { name: "إلغاء الأمر" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "إغلاق الأمر" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "تسجيل استلام" })).toBeNull();
   });
 });

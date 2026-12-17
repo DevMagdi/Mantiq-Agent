@@ -384,6 +384,11 @@ def po_excel(po: PurchaseOrder, tenant: Tenant | None = None) -> bytes:
 
 
 async def export_to_erp(session: AsyncSession, tenant: Tenant, po: PurchaseOrder) -> dict:
+    if po.status == "cancelled":
+        # Pushing a cancelled order would create a live order in the ERP for a commitment this
+        # platform has already given back: released here, counted there.
+        return {"ok": False, "error": (f"Purchase order {po.code} was cancelled and cannot be pushed "
+                                      "to the ERP.")}
     connector = registry.resolve("erp")
     payload = {"code": po.code, "rfq_code": "", "currency": po.currency, "amount": str(po.amount),
                "lines": po.lines, "supplier_id": po.supplier_id}

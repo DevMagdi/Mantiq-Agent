@@ -20,6 +20,7 @@ const FILTERS: { value: "all" | PoStatus; labelKey: string }[] = [
   { value: "received", labelKey: "purchaseOrders.statuses.received" },
   { value: "confirmed", labelKey: "purchaseOrders.statuses.confirmed" },
   { value: "closed", labelKey: "purchaseOrders.statuses.closed" },
+  { value: "cancelled", labelKey: "purchaseOrders.statuses.cancelled" },
 ];
 
 export default function PurchaseOrdersPage() {
@@ -46,7 +47,9 @@ export default function PurchaseOrdersPage() {
   });
 
   const items = useMemo(() => orders.data?.items ?? [], [orders.data]);
-  const open = items.filter((row) => row.status !== "closed");
+  // A cancelled order is not open work: its commitment is back and what is left is a return and a
+  // credit, so counting it here would put it in a queue nobody has to act on in this screen.
+  const open = items.filter((row) => row.status !== "closed" && row.status !== "cancelled");
   const awaitingReceipt = items.filter((row) => row.status === "issued" || row.status === "in_transit");
   const awaitingConfirmation = items.filter((row) => row.status === "received");
 

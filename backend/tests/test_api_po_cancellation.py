@@ -547,3 +547,132 @@ async def test_cancelling_a_closed_order_is_possible_and_releases_nothing_more(c
     assert Decimal(response.json()["budget"]["released"]) == Decimal("0")
     # The goods arrived, so the spend stays and the return is what has to happen.
     assert Decimal(response.json()["budget"]["consumed_kept"]) == order["amount"]
+
+
+# ------------------------------------------------------------------ what a cancellation closes
+async def test_an_invoice_approved_before_the_cancellation_can_no_longer_be_paid(
+        client, requester, buyer, manager, warehouse, finance):
+    """Approval happens before the cancellation; payment and posting happen after it.
+
+    `approve_invoice` refusing on a cancelled order closes only the first door. The invoice was
+    already approved, so `record_payment` and the posting path would still take it — money leaving
+    against an order that no longer stands. Cancelling moves the still-open invoice to `disputed`,
+    which is what both of them check.
+    """
+    order = await _order(client, requester, buyer)
+    receipt = await _receive(client, order["po_id"], warehouse, accepted=order["qty"])
+    await _confirm(client, receipt["receipt_id"], requester)
+    invoice = await _invoice(client, order, finance, quantity=order["qty"])
+    approved = await client.post(f"/api/v1/invoices/{invoice['invoice_id']}/approve",
+                                 headers=finance["headers"], json={"comment": "matched"})
+    assert approved.status_code == 200, approved.text
+
+    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+
+    async with SessionLocal() as session:
+        from app.db.models.entities import SupplierInvoice as InvoiceRow
+
+        row = (await session.execute(
+            select(InvoiceRow).where(InvoiceRow.id == invoice["invoice_id"]))).scalar_one()
+        assert row.status == "disputed", row.status
+        assert "[order cancelled]" in (row.notes or "")
+
+    payment = await client.post(
+        f"/api/v1/invoices/{invoice['invoice_id']}/payments", headers=finance["headers"],
+        json={"amount": str(order["amount"]), "method": "bank_transfer",
+              "reference": f"TRF-{uuid.uuid4().hex[:8]}"})
+    assert payment.status_code == 422, payment.text
+    assert "disputed" in payment.text.lower() or "approve" in payment.text.lower(), payment.text
+
+
+async def test_a_cancelled_order_cannot_be_pushed_to_the_erp(client, requester, buyer, manager):
+    order = await _order(client, requester, buyer)
+    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    export = await client.post(f"/api/v1/purchase-orders/{order['po_id']}/export-erp",
+                               headers=manager["headers"])
+    assert export.status_code == 409, export.text
+    assert "cancelled" in export.text.lower(), export.text
+
+
+async def test_the_erp_reversal_is_raised_when_the_order_had_already_been_exported(
+        client, requester, buyer, manager):
+    order = await _order(client, requester, buyer)
+    async with SessionLocal() as session:
+        po = (await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.id == order["po_id"]))).scalar_one()
+        po.erp_status = "exported"
+        await session.commit()
+
+    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    async with SessionLocal() as session:
+        rows = list((await session.execute(
+            select(AuditLog).where(AuditLog.entity_id == order["po_id"],
+                                   AuditLog.action == "po.cancel_erp_reversal_required"))).scalars().all())
+    assert rows, "the ERP still holds an order the platform gave back, and nothing said so"
+
+
+async def test_the_lifecycle_rail_says_cancelled_instead_of_in_progress(client, requester, buyer,
+                                                                      manager, warehouse):
+    order = await _order(client, requester, buyer)
+    await _receive(client, order["po_id"], warehouse, accepted=order["half"])
+    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+
+    view = (await client.get(f"/api/v1/purchase-orders/{order['po_id']}/lifecycle",
+                             headers=manager["headers"])).json()
+    assert view["cancelled"] is True, view
+    assert view["current_label_en"] == "Cancelled", view
+    assert view["current_label_ar"] == "ملغى", view
+    assert "cancelled" in view["next_action_en"].lower(), view
+    # A stage is done because it was recorded, not because the evidence reached further: the receipt
+    # happened, and nothing after it did.
+    states = {row["code"]: row["state"] for row in view["stages"]}
+    assert states["received_by_warehouse"] == "done", states
+    assert states["confirmed_by_requester"] == "pending", states
+    assert "current" not in states.values(), states
+
+
+async def test_the_obligations_carry_what_the_ledger_will_actually_hand_back(client, requester,
+                                                                           buyer, manager,
+                                                                           warehouse):
+    """The dialog promises money back, so the number comes from the ledger, not from the amount."""
+    order = await _order(client, requester, buyer)
+    detail = (await client.get(f"/api/v1/purchase-orders/{order['po_id']}",
+                              headers=manager["headers"])).json()
+    assert detail["cancellation_obligations"]["budgeted"] is True
+    assert Decimal(detail["cancellation_obligations"]["open_commitment"]) == order["amount"]
+
+    await _receive(client, order["po_id"], warehouse, accepted=order["half"])
+    detail = (await client.get(f"/api/v1/purchase-orders/{order['po_id']}",
+                              headers=manager["headers"])).json()
+    assert Decimal(detail["cancellation_obligations"]["open_commitment"]) == (
+        order["amount"] - order["half_value"])
+
+    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    detail = (await client.get(f"/api/v1/purchase-orders/{order['po_id']}",
+                              headers=manager["headers"])).json()
+    # After the fact the snapshot says what moved, and the live figure says nothing is left.
+    assert Decimal(detail["cancellation"]["budget"]["released"]) == (
+        order["amount"] - order["half_value"])
+    assert Decimal(detail["cancellation_obligations"]["open_commitment"]) == Decimal("0")
+
+
+async def test_an_order_outside_any_budget_says_so_instead_of_promising_money(client, buyer,
+                                                                             manager, requester):
+    """An uncoded order releases nothing, and the preview has to say that rather than the amount."""
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq = (await session.execute(
+            select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at))).scalars().first()
+        po = PurchaseOrder(tenant_id=tenant.id, code=f"PO-NOBUD-{uuid.uuid4().hex[:6]}",
+                           rfq_id=rfq.id, supplier_id="s-1", amount=Decimal("1000"),
+                           currency="EGP", status="issued", issued_at=datetime.now(UTC),
+                           lines=[{"description": "x", "quantity": "1", "uom": "ea",
+                                   "unit_price": "1000", "line_total": "1000"}])
+        session.add(po)
+        await session.commit()
+        po_id = po.id
+    detail = (await client.get(f"/api/v1/purchase-orders/{po_id}",
+                              headers=manager["headers"])).json()
+    obligations = detail["cancellation_obligations"]
+    assert obligations["budgeted"] is False, obligations
+    assert Decimal(obligations["open_commitment"]) == Decimal("0"), obligations

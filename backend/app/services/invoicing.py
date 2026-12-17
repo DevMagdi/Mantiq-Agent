@@ -396,6 +396,12 @@ def suggest_payment(*, invoice: SupplierInvoice, po: PurchaseOrder, supplier: Su
 async def approve_invoice(session: AsyncSession, tenant: Tenant, invoice: SupplierInvoice, *,
                           approved_by: str | None, comment: str = "", override_reason: str = "") -> dict:
     """Human sign-off. A mismatch needs an explicit, written override."""
+    order = (await session.execute(
+        select(PurchaseOrder).where(PurchaseOrder.id == invoice.po_id))).scalar_one_or_none()
+    if order is not None and order.status == "cancelled":
+        return {"ok": False, "code": "po_cancelled",
+                "error": (f"Purchase order {order.code} was cancelled, so invoice {invoice.number} "
+                          "cannot be approved for payment. Record a credit note against it instead.")}
     if invoice.status in ALREADY_APPROVED_STATUSES:
         return {"ok": False, "error": f"Invoice {invoice.number} is already {invoice.status}."}
     if invoice.status == "disputed":
@@ -404,15 +410,7 @@ async def approve_invoice(session: AsyncSession, tenant: Tenant, invoice: Suppli
     if not match["can_approve"] and not override_reason.strip():
         return {"ok": False, "error": "The three-way match is not clean; an override reason is required.",
                 "match": match}
-    po = (await session.execute(
-        select(PurchaseOrder).where(PurchaseOrder.id == invoice.po_id))).scalar_one_or_none()
-    if po is not None and po.status == "cancelled":
-        # Approving it would put a payable on the ledger for an order that no longer stands. The
-        # invoice stays recorded and matched so the paper is not lost, but the money is released by a
-        # credit note against the cancellation, never by an approval.
-        return {"ok": False, "code": "po_cancelled",
-                "error": (f"Purchase order {po.code} was cancelled, so invoice {invoice.number} cannot "
-                          "be approved for payment. Record a credit note against it instead.")}
+    po = order
     supplier = (await session.execute(select(Supplier).where(Supplier.id == invoice.supplier_id))).scalar_one_or_none()
     rfq = None
     if po:

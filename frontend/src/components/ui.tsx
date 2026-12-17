@@ -347,9 +347,8 @@ export function ConfirmDialog({
   confirmLabel: string;
   cancelLabel: string;
   tone?: "danger" | "primary";
-  /** The action is in flight: the dialog stays open and its button says so. */
   busy?: boolean;
-  /** Hold the action until what it will do is on screen (a money preview, a typed reason). */
+  /** Hold the action until what it will do is actually on screen (a money preview, a typed reason). */
   confirmDisabled?: boolean;
   children?: ReactNode;
 }) {
@@ -393,19 +392,7 @@ export function ConfirmDialog({
   );
 }
 
-/**
- * Tabs that follow the document's direction.
- *
- * Radix defaults a tab root to dir="ltr" when nothing tells it otherwise, and it sets that attribute
- * on the element that wraps every panel. So on an Arabic screen the whole tab body laid out
- * left-to-right - tab order, card anchoring, table columns - while the page around it was RTL.
- * Passing the language's direction through fixes every tabbed screen at once.
- */
-export function Tabs(props: TabsPrimitive.TabsProps) {
-  const { i18n } = useTranslation();
-  const dir = props.dir ?? (i18n.language === "ar" ? "rtl" : "ltr");
-  return <TabsPrimitive.Root {...props} dir={dir} />;
-}
+export const Tabs = TabsPrimitive.Root;
 export function TabList({ items, className }: { items: { value: string; label: string }[]; className?: string }) {
   return (
     <TabsPrimitive.List className={cn("flex flex-wrap gap-1 border-b border-line pb-1", className)}>
