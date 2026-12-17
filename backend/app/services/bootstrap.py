@@ -322,6 +322,11 @@ async def bootstrap(session: AsyncSession, *, force: bool = False, demo: bool | 
             raise RuntimeError("BOOTSTRAP_SUPERADMIN_PASSWORD is required in production.")
         sa_password = random_password()
         report["generated_passwords"]["superadmin"] = sa_password
+    if settings.is_prod:
+        # A password policy that nothing enforces is decoration. The SuperAdmin is the account that
+        # can do everything, so a production bootstrap refuses a password that fails the policy
+        # instead of creating the account with it.
+        _validate_prod_password(sa_password, sa_email)
     sa_user, sa_created = await ensure_user(
         session, tenant=platform, email=sa_email, password=sa_password, full_name="Platform Owner",
         full_name_ar="مالك المنصة", roles=["superadmin"], is_superadmin=True,
@@ -339,6 +344,8 @@ async def bootstrap(session: AsyncSession, *, force: bool = False, demo: bool | 
             report["generated_passwords"]["admin"] = admin_password
         if settings.is_prod and not settings.bootstrap_admin_password:
             raise RuntimeError("BOOTSTRAP_ADMIN_PASSWORD is required in production when demo tenant is enabled.")
+        if settings.is_prod:
+            _validate_prod_password(admin_password, settings.bootstrap_admin_email)
         admin_user, admin_created = await ensure_user(
             session, tenant=tenant, email=settings.bootstrap_admin_email, password=admin_password,
             full_name="Nour El-Sayed", full_name_ar="نور السيد", roles=["admin"],
