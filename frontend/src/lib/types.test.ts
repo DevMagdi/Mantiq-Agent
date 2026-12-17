@@ -19,6 +19,9 @@ const BARREL = join(ROOT, "types.ts");
 
 const DECLARATION = /^export (?:type|interface) (\w+)/gm;
 const REEXPORT = /^export \* from "\.\/types\/([\w-]+)";/gm;
+// Single-line imports only. A multi-line `import type {` ... `} from "./x";` is not matched, so
+// this guard examines nothing for that form; tsc is what catches a bad name there. Do not read
+// more assurance into this test than it gives.
 const CROSS_IMPORT = /^import type \{ ([^}]+) \} from "\.\/([\w-]+)";/gm;
 
 /** The names the single-file `types.ts` exported before the split. Nothing may leave this list. */

@@ -49,7 +49,19 @@ const po = {
   supplier_balance: null,
   rfq: { code: "RFQ-2026-00007", title: "Rebar" },
   lines: [{ line_no: 1, description: "Rebar 12mm", uom: "ton", unit_price: "100.0000", line_total: "1000.0000" }],
-  receipts: [],
+  receipts: [
+    {
+      id: "gr1",
+      code: "GR-2026-00003",
+      status: "received",
+      received_at: "2026-11-05T08:30:00Z",
+      warehouse: "6th of October",
+      carrier: "Suez Logistics",
+      delivery_note_ref: "DN-77",
+      confirmation_comment: "",
+      lines: [{ line_no: 1, accepted_qty: "4.0000", ordered_qty: "10.0000", uom: "ton" }],
+    },
+  ],
   invoices: [
     {
       id: "inv1",
@@ -158,6 +170,9 @@ describe("the order screen hands each panel the permission it acts on", () => {
     expect(screen.getByRole("button", { name: /إغلاق الأمر/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /اعتماد للسداد/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /تسجيل سداد/ })).toBeTruthy();
+    // Carried into OrderHeader.tsx by hand during a rebase; a merge that takes main's version of
+    // that file wholesale deletes it, and nothing else on the screen would notice.
+    expect(screen.getByText(/هذا الأمر نهائي/)).toBeTruthy();
   });
 
   it("hides the approve action, and only that, without invoice:approve", async () => {
@@ -183,6 +198,20 @@ describe("the order screen hands each panel the permission it acts on", () => {
     await screen.findByText(/PO-2026-00001/);
     expect(screen.queryByRole("button", { name: /تسجيل استلام/ })).toBeNull();
     expect(screen.getByRole("button", { name: /تسجيل فاتورة/ })).toBeTruthy();
+  });
+
+  it("offers confirmation for a receipt that has arrived", async () => {
+    renderPage();
+    expect(await screen.findByRole("button", { name: /تأكيد الاستلام/ })).toBeTruthy();
+  });
+
+  it("hides confirmation without receipt:confirm, and keeps recording receipts", async () => {
+    allowed.delete("receipt:confirm");
+    renderPage();
+    await screen.findByText(/GR-2026-00003/);
+    expect(screen.queryByRole("button", { name: /تأكيد الاستلام/ })).toBeNull();
+    // Recording a receipt and confirming it are different permissions; losing one keeps the other.
+    expect(screen.getByRole("button", { name: /تسجيل استلام/ })).toBeTruthy();
   });
 
   it("hides the exports without po:export", async () => {

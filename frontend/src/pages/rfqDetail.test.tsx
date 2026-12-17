@@ -185,6 +185,10 @@ describe("rfq detail", () => {
     fireEvent.click(tabAt(1));
     expect(await screen.findByText(/مصنع السويس للمعادن/)).toBeTruthy();
     expect(screen.getAllByText(/10,100/).length).toBeGreaterThan(0);
+    // The approval bar is fed the offers the comparison returned; starve it and the bar disappears
+    // from the tab with no other symptom.
+    const bar = screen.getByRole("combobox");
+    expect(within(bar).getByText(/Suez Metal Works/)).toBeTruthy();
   });
 
   it("renders the extraction tab and opens the verification drawer for one row", async () => {
