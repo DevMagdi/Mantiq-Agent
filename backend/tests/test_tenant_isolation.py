@@ -14,7 +14,6 @@ skip unless the suite is pointed at PostgreSQL.
 """
 from __future__ import annotations
 
-import pytest
 from sqlalchemy import select
 
 from app.core.security import create_access_token
@@ -58,7 +57,3 @@ async def test_sign_in_with_an_unknown_email_returns_none_and_leaves_no_binding(
         assert await find_user(session, "nobody@nile.example.com") is None
         assert session.info.get("tenant_id") is None
 
-
-@pytest.mark.skipif(True, reason="policy inventory is asserted on PostgreSQL by scripts/verify_rls.py")
-async def test_placeholder() -> None:  # pragma: no cover - documents why the policy check lives elsewhere
-    pass
