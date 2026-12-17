@@ -106,7 +106,6 @@ class EtaLine:
     taxes: tuple[EtaTax, ...] = ()
     internal_code: str = ""
     value_difference: Decimal = Decimal("0")
-    total_taxable_fees: Decimal = Decimal("0")
 
 
 @dataclass
@@ -130,7 +129,6 @@ def line_totals(line: EtaLine) -> LineTotals:
         discount = _q(0)
     net_total = _q(sales_total - discount)
     amounts: dict[str, Decimal] = {}
-    fees = _q(line.total_taxable_fees)
     for tax in line.taxes:
         if tax.amount is not None:
             amount = _q(tax.amount)
@@ -139,11 +137,14 @@ def line_totals(line: EtaLine) -> LineTotals:
         else:
             amount = _q(0)
         amounts[tax.tax_type] = _q(amounts.get(tax.tax_type, Decimal("0")) + amount)
-        if tax.tax_type in spec.TAXABLE_FEE_TYPES:
-            fees += amount
-    fees = _q(fees)
-    line_total = _q(net_total + sum(amounts.values(), Decimal("0")) + fees
-                    - _q(line.items_discount))
+    # The ETA's published line total adds every tax once and subtracts withholding tax (T4); the
+    # taxable-fee types (T5-T12) are part of that sum, not a second term. Adding a separate fees
+    # term counted them twice and made any fee-bearing line impossible to both build and validate.
+    fees = _q(sum((amount for tax_type, amount in amounts.items()
+                   if tax_type in spec.TAXABLE_FEE_TYPES), Decimal("0")))
+    withholding = amounts.get("T4", Decimal("0"))
+    line_total = _q(net_total + sum(amounts.values(), Decimal("0")) - withholding
+                    - withholding - _q(line.items_discount))
     return LineTotals(sales_total=sales_total, discount_amount=discount, net_total=net_total,
                       tax_amounts=amounts, fees_total=fees, line_total=line_total)
 
@@ -247,17 +248,19 @@ def build_invoice(*, issuer: Party, receiver: Party, internal_id: str, issued_at
     return document
 
 
-#: The repository's unit vocabulary mapped to the ETA's unit-type codes. Only pairs that appear on
-#: the published unit-types page are listed; anything else is left empty and validation says so,
-#: because a guessed unit code is a rejected invoice.
+#: The repository's unit vocabulary mapped to the ETA's unit-type codes. Every pair here was checked
+#: against the published table (https://sdk.invoicing.eta.gov.eg/codes/unit-types/): EA is "each",
+#: PF "Pallet", DRM "DRUM", TNE "Tonne". There is no metre code in that table (only KMT/CMT/MMT/DMT),
+#: so `m` is deliberately absent: an unmapped unit leaves `unitType` empty and validation refuses it,
+#: which is better than sending a code the ETA's code validator will reject.
 UNIT_CODES: dict[str, str] = {
-    "pcs": "C62", "piece": "C62", "unit": "C62", "ea": "C62",
+    "pcs": "EA", "piece": "EA", "unit": "EA", "ea": "EA",
     "kg": "KGM", "g": "GRM",
     "t": "TNE", "ton": "TNE", "tonne": "TNE",
     "l": "LTR", "litre": "LTR", "liter": "LTR",
-    "m": "MTR", "m2": "MTK", "m3": "MTQ",
+    "m2": "MTK", "m3": "MTQ",
     "box": "BOX", "bag": "BG", "bottle": "BO", "roll": "RO", "set": "SET",
-    "drum": "DR", "pallet": "PX", "hour": "HUR", "day": "DAY", "month": "MON",
+    "drum": "DRM", "pallet": "PF", "hour": "HUR", "day": "DAY", "month": "MON",
 }
 
 
@@ -315,7 +318,8 @@ def _allocate_tax(total: Decimal, weights: list[Decimal]) -> list[Decimal]:
 
 def invoice_from_procurement(*, invoice, po, supplier, receiver: Party, issuer_role: IssuerRole,
                              activity_code: str, item_codes: dict[int, dict] | None = None,
-                             issued_at: datetime | None = None) -> dict:
+                             issued_at: datetime | None = None,
+                             vat_rate: Decimal | None = None) -> dict:
     """Map one recorded supplier invoice (and its purchase order) to an ETA Invoice v1.0 document.
 
     ``item_codes`` maps a line number to ``{"item_type": "EGS"|"GS1", "item_code": "..."}``. The ETA
@@ -330,16 +334,35 @@ def invoice_from_procurement(*, invoice, po, supplier, receiver: Party, issuer_r
     weights = [_q(Decimal(str(raw.get("quantity") or 0)) * Decimal(str(raw.get("unit_price") or 0)))
                for raw in raw_lines]
     tax_total = _q(getattr(invoice, "tax_amount", 0) or 0)
-    tax_parts = _allocate_tax(tax_total, weights)
-    subtotal = sum(weights, Decimal("0"))
-    rate = _q(tax_total / subtotal * 100) if subtotal > 0 and tax_total > 0 else None
+    rate: Decimal | None = None
+    tax_parts: list[Decimal] = [_q(0) for _ in raw_lines]
+    if tax_total > 0:
+        # The rate is statutory, not arithmetic: deriving it from the recorded total produced rates
+        # like 14.00114% on a filed tax document. The caller states the rate; the amounts are computed
+        # from it, and a recorded tax that does not reconcile with it is refused rather than rounded
+        # into agreement.
+        if vat_rate is None:
+            raise ValueError(
+                "this invoice records tax but no VAT rate was supplied; the rate is a statutory "
+                "figure and is not derived from the amounts")
+        rate = _q(vat_rate, 2)
+        if rate < 0 or rate > 100:
+            raise ValueError("the VAT rate must be between 0 and 100")
+        if Decimal(str(vat_rate)).as_tuple().exponent < -2:
+            raise ValueError("a VAT rate has at most two decimal places")
+        tax_parts = [_q(rate / Decimal(100) * weight) for weight in weights]
+        computed = _q(sum(tax_parts, Decimal("0")))
+        if abs(computed - tax_total) > Decimal("0.5"):
+            raise ValueError(
+                f"the invoice records tax of {tax_total} but {rate}% of its lines is {computed}; "
+                "the recorded tax and the statutory rate do not reconcile")
 
     lines: list[EtaLine] = []
     for index, raw in enumerate(raw_lines):
         line_no = int(raw.get("line_no") or index + 1)
         code = item_codes.get(line_no) or {}
         taxes: tuple[EtaTax, ...] = ()
-        if tax_total > 0 and tax_parts:
+        if tax_total > 0 and tax_parts and tax_parts[index] > 0:
             taxes = (EtaTax(tax_type="T1", rate=rate, amount=tax_parts[index]),)
         lines.append(EtaLine(
             description=str(raw.get("description") or "")[:400],

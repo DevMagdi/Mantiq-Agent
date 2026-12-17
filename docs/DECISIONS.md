@@ -909,6 +909,8 @@ mode rather than a preference.
     `postal_code` for the receiver side of a tenant-issued document, and a `PATCH /suppliers/{id}`
     to fill them. The document's issuer is explicit (`issuer_role`), with no default: a purchase
     invoice is the supplier's document and cannot be filed by the buyer, while a tenant-issued
-    document can be signed and submitted with the profile's seal.
+    document can be signed and submitted with the profile's seal — and only with the separate
+    `eta:file_as_issuer` permission plus a recorded justification, because one request field should
+    not be enough to turn a purchase into a sale.
 
 ## Frontend theme

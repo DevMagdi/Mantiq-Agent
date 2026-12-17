@@ -35,6 +35,9 @@ dependencies = [
   "redis>=6.1,<7",
   "typer>=0.12",
   "cryptography>=42",
+  # CAdES-BES structures for ETA document signing: CMS SignedData with the ESS
+  # signingCertificateV2 attribute, which `cryptography`'s PKCS7 builder does not emit.
+  "asn1crypto>=1.5",
   "pyyaml>=6.0",
 ]
 

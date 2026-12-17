@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -98,6 +99,7 @@ def view(row: EtaSubmission | None) -> dict:
 
 async def prepare(session: AsyncSession, tenant: Tenant, invoice_id: str, *,
                   issuer_role: str, item_codes: dict[int, dict] | None = None,
+                  vat_rate: Decimal | None = None, justification: str = "",
                   actor_id: str | None = None) -> dict:
     """Build, validate and (when the tenant is the issuer) sign one ETA document.
 
@@ -125,13 +127,17 @@ async def prepare(session: AsyncSession, tenant: Tenant, invoice_id: str, *,
 
     eta_profile = await profile_service.require(session, tenant)
 
-    document = mapping.invoice_from_procurement(
-        invoice=invoice, po=po, supplier=supplier, receiver=eta_profile.party(),
-        issuer_role=role,
-        activity_code=eta_profile.activity_code if role is IssuerRole.TENANT else "",
-        item_codes=item_codes,
-        issued_at=invoice.invoice_date or invoice.created_at,
-    )
+    try:
+        document = mapping.invoice_from_procurement(
+            invoice=invoice, po=po, supplier=supplier, receiver=eta_profile.party(),
+            issuer_role=role,
+            activity_code=eta_profile.activity_code if role is IssuerRole.TENANT else "",
+            item_codes=item_codes,
+            issued_at=invoice.invoice_date or invoice.created_at,
+            vat_rate=vat_rate,
+        )
+    except ValueError as exc:
+        raise EtaValidationError([validation.Issue("ETA_MAPPING", "invoice", str(exc))]) from exc
     issues = validation.validate_invoice(document)
     errors = [issue for issue in issues if issue.severity == "error"]
 
@@ -160,6 +166,7 @@ async def prepare(session: AsyncSession, tenant: Tenant, invoice_id: str, *,
     row.validation = {"issues": [issue.as_dict() for issue in issues],
                       "valid": not errors}
     row.last_error = ""
+    row.justification = justification.strip()[:2000]
     row.created_by = row.created_by or actor_id
     if existing is None:
         session.add(row)

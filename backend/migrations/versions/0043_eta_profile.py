@@ -95,6 +95,7 @@ def upgrade() -> None:
         sa.Column("long_id", sa.String(60), nullable=False),
         sa.Column("eta_status", sa.String(24), nullable=False),
         sa.Column("last_error", sa.Text(), nullable=False),
+        sa.Column("justification", sa.Text(), nullable=False),
         sa.Column("submitted_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("last_checked_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_by", sa.String(36), nullable=True),

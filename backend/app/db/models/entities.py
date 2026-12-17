@@ -1531,6 +1531,9 @@ class EtaSubmission(Base, UUIDMixin, TimestampMixin):
     long_id: Mapped[str] = mapped_column(String(60), default="")
     eta_status: Mapped[str] = mapped_column(String(24), default="")
     last_error: Mapped[str] = mapped_column(Text, default="")
+    #: Why a human declared this tenant the issuer of the document. Required, and audited, when the
+    #: document's source is a supplier invoice.
+    justification: Mapped[str] = mapped_column(Text, default="")
     submitted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     last_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     created_by: Mapped[str | None] = mapped_column(String(36))

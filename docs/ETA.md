@@ -22,7 +22,7 @@ This build implements **Invoice v1.0** only. Credit and debit notes have a diffe
 `issuer` (type B/P/F, registration number, registered name, address with a `branchID` mandatory for a
 type-B issuer), `receiver` (type, registration number, name, address; "Receiver and issuer cannot be
 the same"), `documentType`, `documentTypeVersion`, `dateTimeIssued` ("Date and time cannot be in
-future. Time to be supplied in UTC"), `taxpayerActivityCode`, `internalId`, at least one
+future. Time to be supplied in UTC"), `taxpayerActivityCode`, `internalID`, at least one
 `invoiceLines` entry, and the totals (`totalSalesAmount`, `totalDiscountAmount`, `netAmount`,
 `taxTotals`, `totalAmount`). Each line needs `description`, `itemType` (`GS1` or `EGS`), `itemCode`,
 `unitType`, `quantity` (> 0), `unitValue.currencySold` and `amountEGP`, `salesTotal`, `netTotal`,
@@ -59,6 +59,14 @@ natural person signature certificates in Egypt".
 Sources: <https://sdk.invoicing.eta.gov.eg/signature-creation/>,
 <https://sdk.invoicing.eta.gov.eg/document-serialization-approach/>,
 <https://sdk.invoicing.eta.gov.eg/documents/invoice-v1-0/>.
+
+The ETA publishes a length rule on its receipt-scoped calculations page: `seller.rin` must be nine
+digits, and `buyer.id` must be nine digits when the buyer is a business
+(<https://sdk.invoicing.eta.gov.eg/main-calculations/>). No invoice-scoped page states a length, and
+every registration number in the ETA's own invoice samples is nine digits. This build therefore
+treats a non-nine-digit number as a warning, not a block: nine digits is published for receipts and
+every sample obeys it, but refusing a valid taxpayer on a rule no invoice page states is the worse
+failure.
 
 Certificates are issued by ITIDA-licensed providers (Egypt Trust, MCDR, Fixed Misr, El Delta); the
 ETA's taxpayer guide names the providers and the documents required, and the certificate carries the
@@ -149,6 +157,11 @@ one source.
 | Prepare / submit / status endpoints | `app/api/v1/eta.py` | `tests/test_api_eta.py` |
 | Settings screen | `frontend/src/components/EtaProfilePanel.tsx` | typecheck, lint, frontend suite |
 
+Arithmetic is checked with the only tolerance the ETA publishes — ±0.5, stated on the receipt-scoped
+calculations page — because a stricter check here would refuse documents the ETA accepts. The line
+total adds every tax once and subtracts withholding tax (T4); the taxable-fee types (T5–T12) are part
+of that sum, not a second term.
+
 The activity table is copied from <https://sdk.invoicing.eta.gov.eg/codes/activity-types/> (435 codes)
 so a submission never depends on the SDK site being reachable.
 
@@ -193,7 +206,10 @@ is the **supplier's** invoice, recorded by the buyer. So:
 * `issuer_role = "tenant"` builds the document with this tenant as the seller of record and the
   supplier as the receiver, signs it with the tenant's eSeal and can submit it. The caller must state
   this role explicitly — there is no default — because filing a purchase as a sale is a false tax
-  document.
+  document, and the source of every document this build produces is a supplier invoice. Declaring
+  `tenant` therefore needs the separate `eta:file_as_issuer` permission (not just
+  `invoice:create` + `invoice:approve`) and a written justification of at least ten characters,
+  which is stored on the submission and written to the audit trail.
 
 If the client is buyer-only, the right feature is not submission at all: it is **received-document
 reconciliation**. The buyer's ETA profile receives every invoice its suppliers file against its

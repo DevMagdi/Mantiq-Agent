@@ -8,6 +8,7 @@ is ever returned.
 from __future__ import annotations
 
 import logging
+from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -130,6 +131,11 @@ class PrepareIn(BaseModel):
     issuer_role: str = Field(pattern="^(tenant|supplier)$")
     #: line_no -> {"item_type": "EGS"|"GS1", "item_code": "..."} for each line.
     item_codes: dict[str, dict] = Field(default_factory=dict)
+    #: The statutory VAT rate for this invoice ("14", "5", "0"). Required when the invoice records
+    #: tax: the rate is not derived from the amounts.
+    vat_rate: str = ""
+    #: Why this tenant is the issuer of the document. Required, and audited, for `tenant`.
+    justification: str = ""
 
 
 async def _invoice(ctx: Context, invoice_id: str) -> SupplierInvoice:
@@ -161,10 +167,31 @@ async def get_eta(invoice_id: str, ctx: Context = Depends(require("po:read"))):
 async def prepare_eta(invoice_id: str, payload: PrepareIn,
                       ctx: Context = Depends(require("invoice:create"))):
     await _invoice(ctx, invoice_id)
+    if payload.issuer_role == "tenant":
+        # The source of every document this build can produce is a supplier invoice, so declaring
+        # the tenant its issuer is a claim about who sold the goods. It needs a permission of its
+        # own, not just `invoice:create` + `invoice:approve`, and a written reason on the record.
+        if not ctx.can("eta:file_as_issuer"):
+            raise Forbidden(
+                "Filing an ETA invoice as this tenant needs the eta:file_as_issuer permission: the "
+                "recorded invoice is the supplier's document, and declaring the tenant its issuer is "
+                "a statement that this tenant sold the goods.")
+        if len(payload.justification.strip()) < 10:
+            raise ValidationFailed(
+                "Filing as the issuer needs a written justification (at least 10 characters) "
+                "recorded with the document.")
+    vat_rate = None
+    if payload.vat_rate.strip():
+        try:
+            vat_rate = Decimal(payload.vat_rate.strip())
+        except InvalidOperation as exc:
+            raise ValidationFailed("vat_rate must be a decimal number such as 14 or 5") from exc
     codes = {int(key): value for key, value in payload.item_codes.items()}
     try:
         result = await eta_service.prepare(ctx.session, ctx.tenant, invoice_id,
                                            issuer_role=payload.issuer_role, item_codes=codes,
+                                           vat_rate=vat_rate,
+                                           justification=payload.justification,
                                            actor_id=ctx.user_id)
     except (EtaError, EtaValidationError, EtaConfigurationError) as exc:
         await ctx.session.commit()
@@ -173,6 +200,7 @@ async def prepare_eta(invoice_id: str, payload: PrepareIn,
                 actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="supplier_invoice",
                 entity_id=invoice_id,
                 after={"issuer_role": payload.issuer_role, "valid": result["valid"],
+                       "justification": payload.justification.strip()[:500],
                        "sha256": result["state"]["payload_sha256"],
                        "issues": [i["code"] for i in result["issues"] if i["severity"] == "error"]},
                 ip=ctx.ip, request_id=ctx.request_id)

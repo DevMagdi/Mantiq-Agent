@@ -1,7 +1,8 @@
 """Validation of an ETA Invoice v1.0 document against the published requirements.
 
-What this can prove offline: the required elements are present, their shapes are right, and the
-arithmetic identities hold. What it cannot prove: that a tax registration number, an activity code,
+What this checks: the required elements are present, their shapes are right, and the arithmetic
+identities hold. It does **not** check the signature — a document with no `signatures` element passes
+here; `submit` is what refuses an unsigned document. What it cannot prove: that a tax registration number, an activity code,
 a GS1/EGS item code or an eSeal certificate is one the ETA will accept — those are checked by the
 ETA's own validators (see /document-validation-rules/) against registers this machine cannot read.
 The distinction is reported honestly: `error` blocks a submission, `warning` does not.
@@ -14,7 +15,11 @@ from decimal import Decimal, InvalidOperation
 from app.services.eta import spec
 from app.services.eta.errors import Issue
 
-TOLERANCE = Decimal("0.00001")
+#: The only tolerance the ETA publishes: "All the above calculations are subject to (± 0.5)
+#: tolerance" on https://sdk.invoicing.eta.gov.eg/main-calculations/. That page is receipt-scoped,
+#: but it is the ETA's stated arithmetic tolerance and its validator applies it; a stricter check
+#: here would refuse documents the ETA accepts.
+TOLERANCE = Decimal("0.5")
 
 
 def _dec(value: object) -> Decimal | None:
@@ -163,6 +168,9 @@ def validate_invoice(document: dict, *, now: datetime | None = None) -> list[Iss
         amount_egp = _dec(unit_value.get("amountEGP"))
         if amount_egp is None:
             issues.append(Issue("LINE_AMOUNT_EGP", f"{field}.unitValue.amountEGP", "is required"))
+        if currency == "EGP" and _dec(unit_value.get("amountSold")) is not None:
+            issues.append(Issue("LINE_AMOUNT_SOLD_UNEXPECTED", f"{field}.unitValue.amountSold",
+                                "must have no value when the currency sold is EGP"))
         if currency and currency != "EGP":
             if _dec(unit_value.get("amountSold")) is None:
                 issues.append(Issue("LINE_AMOUNT_SOLD", f"{field}.unitValue.amountSold",
@@ -194,6 +202,7 @@ def validate_invoice(document: dict, *, now: datetime | None = None) -> list[Iss
         taxable = line.get("taxableItems") or []
         seen: set[str] = set()
         tax_sum = Decimal("0")
+        withholding = Decimal("0")
         taxable_fees = Decimal("0")
         if not isinstance(taxable, list):
             issues.append(Issue("LINE_TAX_STRUCTURE", f"{field}.taxableItems", "is not a list"))
@@ -228,6 +237,8 @@ def validate_invoice(document: dict, *, now: datetime | None = None) -> list[Iss
             if amount is not None:
                 tax_sum += amount
                 tax_from_lines[tax_type] = tax_from_lines.get(tax_type, Decimal("0")) + amount
+                if tax_type == "T4":
+                    withholding += amount
                 if tax_type in spec.TAXABLE_FEE_TYPES:
                     taxable_fees += amount
         fees = _dec(line.get("totalTaxableFees")) or Decimal("0")
@@ -237,7 +248,8 @@ def validate_invoice(document: dict, *, now: datetime | None = None) -> list[Iss
         items_discount = _dec(line.get("itemsDiscount")) or Decimal("0")
         line_total = _dec(line.get("total"))
         if line_total is not None and net_total is not None:
-            expected = net_total + tax_sum + fees - items_discount
+            # Every tax once, withholding subtracted (T4), fees already inside `tax_sum`.
+            expected = net_total + tax_sum - withholding - withholding - items_discount
             if not _close(line_total, expected):
                 issues.append(Issue("LINE_TOTAL", f"{field}.total",
                                     "must equal netTotal + taxes + fees - itemsDiscount"))
@@ -307,7 +319,9 @@ def validate_invoice(document: dict, *, now: datetime | None = None) -> list[Iss
             issues.append(Issue("TOTAL_AMOUNT_SUM", "totalAmount",
                                 "must equal the sum of the line totals minus the extra discount"))
         if net_amount is not None:
+            declared_withholding = declared_taxes.get("T4", Decimal("0"))
             expected = (net_amount + sum(declared_taxes.values(), Decimal("0"))
+                        - declared_withholding - declared_withholding
                         - total_items_discount - extra_discount)
             if not _close(total_amount, expected):
                 issues.append(Issue("TOTAL_AMOUNT_NET", "totalAmount",

@@ -55,6 +55,10 @@ async def _clean_up_eta_rows():
         await session.commit()
 
 
+TENANT_PREPARE = {"issuer_role": "tenant", "vat_rate": "14",
+                  "justification": "Nile Industries is the seller of record on this resale invoice."}
+
+
 async def _clear_profile() -> None:
     async with bound_session(slug="nile") as session:
         await session.execute(delete(TenantEtaProfile))
@@ -176,13 +180,13 @@ async def test_profile_round_trip_never_returns_the_secret_or_the_key(client, ad
     assert body["missing"] == []
 
 
-async def test_prepare_without_a_profile_names_the_missing_fields(client, manager):
+async def test_prepare_without_a_profile_names_the_missing_fields(client, admin, manager):
     await _clear_profile()
     po_id = await _seed_invoice()
     invoice_id = await _invoice(client, manager, po_id)
     response = await client.post(f"/api/v1/invoices/{invoice_id}/eta/prepare",
-                                 headers=manager["headers"],
-                                 json={"issuer_role": "tenant", "item_codes": _item_codes()})
+                                 headers=admin["headers"],
+                                 json={**TENANT_PREPARE, "item_codes": _item_codes()})
     assert response.status_code == 422
     missing = response.json()["missing"]
     assert "taxpayer_registration_number" in missing
@@ -195,8 +199,8 @@ async def test_prepare_builds_validates_and_signs_a_tenant_invoice(client, admin
     po_id = await _seed_invoice()
     invoice_id = await _invoice(client, manager, po_id)
     response = await client.post(f"/api/v1/invoices/{invoice_id}/eta/prepare",
-                                 headers=manager["headers"],
-                                 json={"issuer_role": "tenant", "item_codes": _item_codes()})
+                                 headers=admin["headers"],
+                                 json={**TENANT_PREPARE, "item_codes": _item_codes()})
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["valid"] is True, body["issues"]
@@ -218,7 +222,7 @@ async def test_supplier_role_documents_cannot_be_submitted_by_the_buyer(client, 
     invoice_id = await _invoice(client, manager, po_id)
     prepared = await client.post(f"/api/v1/invoices/{invoice_id}/eta/prepare",
                                  headers=manager["headers"],
-                                 json={"issuer_role": "supplier", "item_codes": _item_codes()})
+                                 json={"issuer_role": "supplier", "vat_rate": "14", "item_codes": _item_codes()})
     assert prepared.status_code == 200, prepared.text
     assert prepared.json()["valid"] is False, "the supplier's own fields cannot be invented here"
     submitted = await client.post(f"/api/v1/invoices/{invoice_id}/eta/submit",
@@ -234,8 +238,8 @@ async def test_submit_files_the_signed_document_and_stores_the_eta_answer(client
     po_id = await _seed_invoice()
     invoice_id = await _invoice(client, manager, po_id)
     prepared = await client.post(f"/api/v1/invoices/{invoice_id}/eta/prepare",
-                                 headers=manager["headers"],
-                                 json={"issuer_role": "tenant", "item_codes": _item_codes()})
+                                 headers=admin["headers"],
+                                 json={**TENANT_PREPARE, "item_codes": _item_codes()})
     assert prepared.status_code == 200 and prepared.json()["valid"] is True
 
     seen: dict = {}
@@ -274,6 +278,45 @@ async def test_submit_files_the_signed_document_and_stores_the_eta_answer(client
     assert state.status_code == 200
     assert state.json()["status"] == "submitted"
     assert state.json()["payload_sha256"] == body["payload_sha256"]
+
+
+async def test_filing_as_the_issuer_needs_its_own_permission(client, admin, manager):
+    await _clear_profile()
+    await _saved_profile(client, admin)
+    po_id = await _seed_invoice()
+    invoice_id = await _invoice(client, manager, po_id)
+    # A procurement manager holds invoice:create and invoice:approve; that is not enough to declare
+    # the tenant the seller of the supplier's own invoice lines.
+    refused = await client.post(f"/api/v1/invoices/{invoice_id}/eta/prepare",
+                                headers=manager["headers"],
+                                json={**TENANT_PREPARE, "item_codes": _item_codes()})
+    assert refused.status_code == 403
+    assert "eta:file_as_issuer" in refused.json()["detail"]
+
+
+async def test_filing_as_the_issuer_needs_a_recorded_justification(client, admin, manager):
+    await _clear_profile()
+    await _saved_profile(client, admin)
+    po_id = await _seed_invoice()
+    invoice_id = await _invoice(client, manager, po_id)
+    refused = await client.post(f"/api/v1/invoices/{invoice_id}/eta/prepare",
+                                headers=admin["headers"],
+                                json={"issuer_role": "tenant", "vat_rate": "14",
+                                      "justification": "short", "item_codes": _item_codes()})
+    assert refused.status_code == 422
+    assert "justification" in refused.json()["detail"]
+
+
+async def test_a_recorded_tax_that_does_not_match_the_rate_is_refused(client, admin, manager):
+    await _clear_profile()
+    await _saved_profile(client, admin)
+    po_id = await _seed_invoice()
+    invoice_id = await _invoice(client, manager, po_id)
+    refused = await client.post(f"/api/v1/invoices/{invoice_id}/eta/prepare",
+                                headers=admin["headers"],
+                                json={**TENANT_PREPARE, "vat_rate": "5", "item_codes": _item_codes()})
+    assert refused.status_code == 422
+    assert "reconcile" in refused.json()["detail"]
 
 
 async def test_submit_before_prepare_is_refused(client, admin, manager):

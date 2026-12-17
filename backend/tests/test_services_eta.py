@@ -23,6 +23,10 @@ from app.services.eta.profile import validate_values
 
 TAX_ID = "113317713"
 
+#: Every code on https://sdk.invoicing.eta.gov.eg/codes/unit-types/ that this module maps to.
+PUBLISHED_UNIT_CODES = {"EA", "KGM", "GRM", "TNE", "LTR", "MTK", "MTQ", "BOX", "BG", "BO", "RO",
+                        "SET", "PF", "DRM", "HUR", "DAY", "MON"}
+
 
 def make_seal(tax_id: str = TAX_ID) -> tuple[str, str]:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -99,6 +103,52 @@ def test_line_and_invoice_totals_follow_the_published_definitions():
     assert doc["netAmount"] == Decimal("58290.00000")
     assert doc["taxTotals"] == [{"taxType": "T1", "amount": Decimal("8160.60000")}]
     assert doc["totalAmount"] == Decimal("66450.60000")
+
+
+def test_a_fee_bearing_line_round_trips_through_build_and_validate():
+    """A stamping fee (T5) is inside the tax sum, not a second term.
+
+    The reviewer's case: VAT 14% and a 1% stamping fee on 200. Before the fix the builder wrote a
+    line total of 232.00 while the validator demanded 230.00, so no fee-bearing invoice could pass.
+    """
+    lines = [mapping.EtaLine(
+        description="Stamped item", item_type="EGS", item_code="EG-113317713-2", unit_type="EA",
+        quantity=Decimal("1"), unit_price=Decimal("200"),
+        taxes=(mapping.EtaTax("T1", rate=Decimal("14")), mapping.EtaTax("T5", rate=Decimal("1"))),
+    )]
+    doc = mapping.build_invoice(issuer=issuer_party(), receiver=receiver_party(),
+                                internal_id="INV-FEE", issued_at=datetime.now(UTC),
+                                activity_code="4620", lines=lines)
+    line = doc["invoiceLines"][0]
+    assert line["totalTaxableFees"] == Decimal("2.00000")
+    assert line["total"] == Decimal("230.00000")
+    assert doc["totalAmount"] == Decimal("230.00000")
+    assert validation.validate_invoice(doc) == []
+
+
+def test_withholding_tax_is_subtracted_from_the_line_total():
+    lines = [mapping.EtaLine(
+        description="Professional fee", item_type="EGS", item_code="EG-1", unit_type="EA",
+        quantity=Decimal("1"), unit_price=Decimal("1000"),
+        taxes=(mapping.EtaTax("T1", rate=Decimal("14")),
+               mapping.EtaTax("T4", rate=Decimal("3"), sub_type="W010")),
+    )]
+    doc = mapping.build_invoice(issuer=issuer_party(), receiver=receiver_party(),
+                                internal_id="INV-WHT", issued_at=datetime.now(UTC),
+                                activity_code="4620", lines=lines)
+    # 1000 + 140 - 30
+    assert doc["invoiceLines"][0]["total"] == Decimal("1110.00000")
+    assert validation.validate_invoice(doc) == []
+
+
+def test_unit_codes_come_from_the_published_table():
+    assert mapping.unit_code("pcs") == "EA"
+    assert mapping.unit_code("pallet") == "PF"
+    assert mapping.unit_code("drum") == "DRM"
+    assert mapping.unit_code("t") == "TNE"
+    assert mapping.unit_code("m") == "", "the ETA publishes no metre code; do not guess one"
+    for code in mapping.UNIT_CODES.values():
+        assert code in PUBLISHED_UNIT_CODES, f"{code} is not on the ETA unit-types page"
 
 
 def test_validation_passes_a_complete_document():

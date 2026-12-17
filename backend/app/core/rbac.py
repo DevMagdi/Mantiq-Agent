@@ -55,6 +55,8 @@ ALL_PERMISSIONS: dict[str, str] = {
     "receipt:confirm": "Confirm received items match the original need",
     "invoice:create": "Record a supplier invoice against a purchase order",
     "invoice:approve": "Approve a three-way matched invoice for payment",
+    "eta:file_as_issuer": ("Declare this tenant the issuer of an ETA document built from a supplier "
+                           "invoice, with a recorded justification"),
     "payment:record": "Record a payment that was executed outside the platform",
     "ledger:read": "View supplier balances and the payment ledger",
     "accounting:read": "View the chart of accounts, journal entries and accounting reports",
