@@ -17,32 +17,72 @@ export const DEMO = {
 /**
  * Sign in through the real form (no token injection: the login screen is part of what we test).
  *
- * A failed sign-in is reported with what the login request actually returned. Fourteen polls of the
- * URL with no status is a test that says it failed and nothing else; a 429 (this job runs with the
- * Redis rate limiter), a 401 and a 200 that did not set the cookie are three different bugs.
+ * The login endpoint is rate limited (the CI job runs the Redis limiter), and this suite signs in
+ * seventeen times in a row inside a couple of minutes, so a later test can arrive inside the window
+ * and get a 429 that has nothing to do with what it is testing. Rather than exempting the suite from
+ * the limit, or sleeping between tests in the one file that trips it today, this waits exactly as
+ * long as the API asks and tries once more - what a person would do. A second 429 fails with the
+ * status; there is no loop.
+ *
+ * Failures are reported with what the login request actually returned: fourteen polls of the URL
+ * with no status is a test that says it failed and nothing else, and a 429, a 401 and a 200 that did
+ * not set the cookie are three different bugs.
  */
-export async function login(page: Page, email: string, password: string = PASSWORD): Promise<void> {
+async function submitLogin(page: Page, email: string, password: string) {
   await page.goto("/login");
   await page.locator("#email").fill(email);
   await page.locator("#password").fill(password);
-
-  const loginResponse = page
+  const pending = page
     .waitForResponse((response) => response.url().includes("/api/v1/auth/login"), { timeout: 20_000 })
     .catch(() => null);
   await page.locator('form button[type="submit"]').click();
-  const response = await loginResponse;
+  return pending;
+}
 
-  const describe = async (): Promise<string> => {
-    if (!response) return "no login request was observed";
-    const status = response.status();
-    let body = "";
+/** The wait the API asked for, from the problem body or the header, clamped to something sane. */
+function retryAfterSeconds(body: string, header: string | null): number {
+  let seconds = Number.NaN;
+  try {
+    const parsed = JSON.parse(body) as { retry_after_seconds?: number };
+    if (typeof parsed.retry_after_seconds === "number") seconds = parsed.retry_after_seconds;
+  } catch {
+    /* not a problem+json body; fall through to the header */
+  }
+  if (!Number.isFinite(seconds) && header) seconds = Number(header);
+  if (!Number.isFinite(seconds) || seconds <= 0) seconds = 5;
+  return Math.min(Math.max(seconds, 1), 30);
+}
+
+export async function login(page: Page, email: string, password: string = PASSWORD): Promise<void> {
+  let response = await submitLogin(page, email, password);
+  let body = "";
+  if (response) {
     try {
-      body = (await response.text()).slice(0, 400);
+      body = await response.text();
     } catch {
       body = "<body unreadable>";
     }
+  }
+
+  if (response?.status() === 429) {
+    const wait = retryAfterSeconds(body, response.headers()["retry-after"] ?? null);
+    console.warn(`login as ${email} was rate limited; waiting ${wait}s as the API asked, then retrying once`);
+    await page.waitForTimeout(wait * 1000);
+    response = await submitLogin(page, email, password);
+    body = "";
+    if (response) {
+      try {
+        body = await response.text();
+      } catch {
+        body = "<body unreadable>";
+      }
+    }
+  }
+
+  const describe = async (): Promise<string> => {
+    if (!response) return "no login request was observed";
     const cookies = (await page.context().cookies()).map((cookie) => cookie.name).join(", ") || "none";
-    return `HTTP ${status} ${body || "<empty body>"} (cookies: ${cookies})`;
+    return `HTTP ${response.status()} ${body.slice(0, 400) || "<empty body>"} (cookies: ${cookies})`;
   };
 
   try {
