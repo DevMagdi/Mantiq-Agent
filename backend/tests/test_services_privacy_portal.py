@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.db.models.entities import (
     RFQ,
+    Offer,
     DataErasureRequest,
     Supplier,
     SupplierContact,
@@ -141,12 +142,26 @@ async def test_public_form_neutralises_injected_instructions(client, buyer, requ
         assert rfq.status != "awarded", "injected text must never move commercial state"
 
 
-async def test_public_form_upload_accepts_an_attachment(client, buyer, requester):
-    token, _rfq_id, _supplier = await _open_rfq_with_token(client, buyer, requester)
+async def test_public_form_upload_is_refused_rather_than_priced(client, buyer, requester):
+    """The upload route used to answer 200 and record a quote with every line at price 1.
+
+    It read the file, checked its size and dropped it — nothing was stored — while the line validator
+    downstream needs a positive price, so the route invented one. This test asserted only that the
+    endpoint answered, which is how that shipped. It now asserts the refusal and the absence of the
+    invented quote; storing and parsing the file is a service change, written up separately.
+    """
+    token, rfq_id, _supplier = await _open_rfq_with_token(client, buyer, requester)
+    async with SessionLocal() as session:
+        before = int((await session.execute(
+            select(func.count()).select_from(Offer).where(Offer.rfq_id == rfq_id))).scalar_one())
     upload = await client.post(f"/api/v1/public/form/{token}/upload",
                                files={"file": ("quote.pdf", b"%PDF-1.4 fake quote", "application/pdf")})
-    assert upload.status_code == 200, upload.text
-    assert upload.json()["ok"] is True
+    assert upload.status_code == 422, upload.text
+    assert upload.json()["code"] == "public_form_attachment_unsupported"
+    async with SessionLocal() as session:
+        after = int((await session.execute(
+            select(func.count()).select_from(Offer).where(Offer.rfq_id == rfq_id))).scalar_one())
+    assert after == before, "an attachment must not create an offer"
 
 
 async def test_supplier_portal_link_masks_contact_details(client):
