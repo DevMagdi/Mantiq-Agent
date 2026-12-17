@@ -16,6 +16,10 @@ on:
       - "refactor/**"
       - "review/**"
       - "ci/**"
+      # A branch that carries only tests is still a branch whose tests have to run before anyone
+      # reads them as proof. `test/cross-tenant-render-identity` pushed a spec change and got no
+      # run at all, because the list named the conventions and this one was missing.
+      - "test/**"
       - "design/**"
   pull_request:
   workflow_dispatch:

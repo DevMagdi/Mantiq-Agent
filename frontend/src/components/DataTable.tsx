@@ -22,6 +22,8 @@ export type DataTableProps<T> = {
   initialSorting?: SortingState;
   onRowClick?: (row: T) => void;
   getRowId?: (row: T) => string;
+  /** Extra DOM attributes for a rendered row, so a caller can expose the row's own identity. */
+  rowAttributes?: (row: T) => Record<string, string>;
   searchable?: boolean;
 };
 
@@ -39,6 +41,7 @@ export function DataTable<T>({
   initialSorting = [],
   onRowClick,
   getRowId,
+  rowAttributes,
   searchable = true,
 }: DataTableProps<T>) {
   const { t } = useTranslation();
@@ -134,6 +137,7 @@ export function DataTable<T>({
               rows.map((row) => (
                 <tr
                   key={row.id}
+                  {...(rowAttributes ? rowAttributes(row.original) : {})}
                   className={onRowClick ? "cursor-pointer" : undefined}
                   onClick={onRowClick ? () => onRowClick(row.original) : undefined}
                   tabIndex={onRowClick ? 0 : undefined}

@@ -144,7 +144,13 @@ export default function RfqBoardPage() {
         </DndContext>
       ) : (
         <Card className="overflow-hidden">
-          <DataTable data={list.data?.items ?? []} columns={tableColumns} onRowClick={(row) => navigate(`/rfqs/${row.id}`)} empty={<EmptyState title={t("common.empty")} />} />
+          <DataTable
+            data={list.data?.items ?? []}
+            columns={tableColumns}
+            rowAttributes={(row) => ({ "data-rfq-id": row.id })}
+            onRowClick={(row) => navigate(`/rfqs/${row.id}`)}
+            empty={<EmptyState title={t("common.empty")} />}
+          />
         </Card>
       )}
 
@@ -214,7 +220,10 @@ function RfqCard({ rfq, onOpen, dragging = false }: { rfq: RFQSummary; onOpen?: 
   const { t, i18n } = useTranslation();
   const lang = (i18n.language === "ar" ? "ar" : "en") as AppLang;
   return (
-    <article className={cn("card p-0 transition-shadow hover:shadow-pop", dragging && "shadow-pop")}>
+    <article
+      data-rfq-id={rfq.id}
+      className={cn("card p-0 transition-shadow hover:shadow-pop", dragging && "shadow-pop")}
+    >
       <button
         type="button"
         className="block w-full p-2.5 text-start"
@@ -364,7 +373,11 @@ function NewRfqDrawer({
             {(suppliers.data?.items ?? []).map((supplier) => {
               const checked = supplierIds.includes(supplier.id);
               return (
-                <label key={supplier.id} className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 hover:bg-surface-raised">
+                <label
+                  key={supplier.id}
+                  data-supplier-id={supplier.id}
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 hover:bg-surface-raised"
+                >
                   <span className="flex items-center gap-2 text-sm">
                     <input
                       type="checkbox"

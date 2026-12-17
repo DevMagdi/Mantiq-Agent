@@ -30,7 +30,7 @@ from app.db.models.entities import (
 )
 from app.services import invoicing, receiving
 from app.services.catalog_data import CATEGORIES, DEMO_PLANTS, DEMO_SUPPLIERS
-from app.services.intake import create_pr
+from app.services.intake import answer_clarification, ask_clarifications, create_pr
 from app.services.negotiation import upsert_policy
 from app.services.po import create_po_for_offer
 from app.services.rfq import create_rfq_from_pr, dispatch_rfq
@@ -388,12 +388,28 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
         invitation.responded_at = datetime.now(UTC) - timedelta(days=1)
     await session.flush()
 
+    # A requisition in the ready state. The New RFQ drawer's requisition picker offers only ready
+    # ones, and the browser spec compares the picker's rendered options against that subset of the
+    # payload - so without a ready requisition the comparison is satisfied by an empty control and
+    # proves nothing. It goes through the same two steps a person does: raise the clarifications,
+    # then waive them, which is what makes a requisition ready.
+    pr_ready = await create_pr(session, tenant, lines=[
+        {"description": "Bearing SKF 6205", "quantity": "40", "uom": "pcs", "target_price": "420",
+         "taxonomy_code": "31171504", "category_code": "BEARINGS"},
+    ], title="Bearing restock, ready to source", source="text", plant_code=plants[0].code,
+        requested_by=users["requester"].id, currency="EGP")
+    for question in await ask_clarifications(session, tenant, pr_ready):
+        await answer_clarification(session, tenant, question, answer=None, waived=True,
+                                   user_id=users["requester"].id)
+    await session.flush()
+
     tenant.settings = {**(tenant.settings or {}), "demo_seeded": True,
                        "demo_seeded_at": datetime.now(UTC).isoformat()}
     session.add(tenant)
     await session.flush()
     return {
         "suppliers": len(suppliers), "plants": len(plants), "users": len(users) + 1,
+        "ready_requisition": pr_ready.code,
         "rfqs": [{"code": rfq1.code, "status": rfq1.status}, {"code": rfq2.code, "status": rfq2.status},
                  {"code": rfq3.code, "status": rfq3.status, "open_for_demo": True}],
         "demo_password": demo_password,
