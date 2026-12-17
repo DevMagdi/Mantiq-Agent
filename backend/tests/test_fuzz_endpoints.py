@@ -35,9 +35,12 @@ HOSTILE_PATH_IDS = [
 ]
 
 
-def _mutating_routes() -> list[tuple[str, str]]:
+def _mutating_routes(*, with_ids: bool = False) -> list[tuple[str, str]]:
+    """Write routes. With `with_ids`, only the ones whose path carries a parameter."""
     out = []
     for path, operations in json.loads(json.dumps(_schema()))["paths"].items():
+        if ("{" in path) != with_ids:
+            continue
         for verb in ("post", "put", "patch", "delete"):
             if verb in operations:
                 out.append((verb, path))
@@ -52,8 +55,6 @@ def _schema():
 
 @pytest.mark.parametrize("verb,path", _mutating_routes())
 async def test_a_hostile_body_never_produces_a_500(client, admin, verb, path):
-    if "{" in path:
-        pytest.skip("path ids are covered by the path test")
     failures = []
     for body in HOSTILE_BODIES:
         kwargs = {"headers": admin["headers"]}
