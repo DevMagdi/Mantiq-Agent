@@ -68,7 +68,7 @@ describe("retention panel", () => {
     fireEvent.click(row.querySelector("button") as HTMLButtonElement);
 
     await waitFor(() => expect(apiMock.put).toHaveBeenCalled());
-    const [url, body] = apiMock.put.mock.calls[0];
+    const [url, body] = apiMock.put.mock.calls[0] as [string, unknown];
     expect(url).toBe("/api/v1/retention");
     expect(body).toEqual({ entity: "procurement_records", retain_days: 365 });
   });

@@ -120,8 +120,13 @@ function ApiKeys({ lang }: { lang: AppLang }) {
   return (
     <div className="grid gap-4 xl:grid-cols-2">
       <Card>
-        <CardHeader title={t("settings.apiKeys")} subtitle={t("settings.keyOnce")} />
+        <CardHeader title={t("settings.apiKeys")} />
         <div className="space-y-3 p-4">
+          {/* The honest state belongs in the body, not a one-line subtitle: the header truncates,
+              and a message that key authentication is not enabled must be readable in full. */}
+          <p className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-2xs leading-relaxed text-ink-muted">
+            {t("settings.keyOnce")}
+          </p>
           <div>
             <label className="label" htmlFor="key-name">{t("common.details")}</label>
             <input id="key-name" className="input" value={name} onChange={(event) => setName(event.target.value)} placeholder="ERP integration" />
@@ -136,7 +141,7 @@ function ApiKeys({ lang }: { lang: AppLang }) {
           </button>
           {created ? (
             <div className="rounded-md border border-gold/50 bg-gold/10 p-3">
-              <p className="text-2xs text-ink-muted">{t("settings.keyOnce")}</p>
+              <p className="text-2xs text-ink-muted">{t("settings.keyShownOnce")}</p>
               <div className="mt-1 flex items-center gap-2">
                 <code className="flex-1 break-all rounded bg-surface px-2 py-1 text-2xs" dir="ltr">{created}</code>
                 <button
@@ -456,7 +461,7 @@ export function Retention() {
       // sending `undefined` dropped the field and made the API refuse a save the screen had enabled.
       await api.put("/api/v1/retention", { entity, retain_days: value });
       await queryClient.invalidateQueries({ queryKey: ["retention"] });
-      toast.push(t("common.save"), "ok");
+      toast.push(t("settings.retentionSaved"), "ok");
     } catch (error) {
       toast.push(errorMessage(error), "danger");
     } finally {
