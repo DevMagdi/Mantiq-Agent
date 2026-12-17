@@ -82,6 +82,7 @@ const en: typeof ar = {
     yes: "Yes",
     no: "No",
     page: "Page",
+    notes: "Notes",
     code: "Code",
     copy: "Copy",
     copied: "Copied",

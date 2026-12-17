@@ -80,6 +80,7 @@ const ar = {
     yes: "نعم",
     no: "لا",
     page: "صفحة",
+    notes: "ملاحظات",
     code: "الكود",
     copy: "نسخ",
     copied: "تم النسخ",
