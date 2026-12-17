@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters.base import registry
 from app.db.models.entities import (
     RFQ,
+    Approval,
     Offer,
     OfferLine,
     PurchaseOrder,
@@ -27,7 +28,8 @@ log = logging.getLogger("procureai.po")
 
 
 async def create_po_for_offer(session: AsyncSession, tenant: Tenant, rfq: RFQ, offer: Offer, *,
-                              created_by: str | None, share: Decimal = Decimal("1")) -> PurchaseOrder:
+                              created_by: str | None, share: Decimal = Decimal("1"),
+                              award_approval: Approval | None = None) -> PurchaseOrder:
     supplier = (await session.execute(select(Supplier).where(Supplier.id == offer.supplier_id))).scalar_one()
     lines = list((await session.execute(
         select(OfferLine).where(OfferLine.offer_id == offer.id).order_by(OfferLine.created_at)
@@ -47,6 +49,7 @@ async def create_po_for_offer(session: AsyncSession, tenant: Tenant, rfq: RFQ, o
     po = PurchaseOrder(
         tenant_id=tenant.id, code=await next_code(session, PurchaseOrder, tenant.id, "PO"),
         rfq_id=rfq.id, supplier_id=supplier.id, offer_id=offer.id, amount=amount,
+        award_approval_id=(award_approval.id if award_approval is not None else None),
         currency=offer.currency, status="issued", issued_at=datetime.now(UTC), lines=po_lines,
         erp_status="not_exported",
     )
@@ -384,6 +387,11 @@ def po_excel(po: PurchaseOrder, tenant: Tenant | None = None) -> bytes:
 
 
 async def export_to_erp(session: AsyncSession, tenant: Tenant, po: PurchaseOrder) -> dict:
+    if po.status == "cancelled":
+        # Pushing a cancelled order would create a live order in the ERP for a commitment this
+        # platform has already given back: released here, counted there.
+        return {"ok": False, "error": (f"Purchase order {po.code} was cancelled and cannot be pushed "
+                                      "to the ERP.")}
     connector = registry.resolve("erp")
     payload = {"code": po.code, "rfq_code": "", "currency": po.currency, "amount": str(po.amount),
                "lines": po.lines, "supplier_id": po.supplier_id}

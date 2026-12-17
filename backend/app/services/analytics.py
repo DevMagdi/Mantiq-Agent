@@ -76,7 +76,11 @@ async def kpis(session: AsyncSession, tenant: Tenant, *, days: int = 90) -> dict
         "rfqs_total": len(rfqs),
         "rfqs_open": sum(1 for r in rfqs if r.status in {"draft", "sent", "replied", "negotiating"}),
         "offers_total": len(offers),
-        "purchase_orders": len(pos),
+        # "POs issued" counts the orders that still stand: a cancelled one was issued and then given
+        # back, so it is reported on its own line rather than inflating the live number.
+        "purchase_orders": sum(1 for po in pos if po.status != "cancelled"),
+        "purchase_orders_cancelled": sum(1 for po in pos if po.status == "cancelled"),
+        "purchase_orders_total": len(pos),
         "pending_approvals": int(pending),
         "savings": {**savings, "initial": str(savings["initial"]), "final": str(savings["final"]),
                     "savings_amount": str(savings["savings"])},
@@ -98,6 +102,9 @@ async def spend_breakdown(session: AsyncSession, tenant: Tenant) -> dict:
     orders = list((await session.execute(
         select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id)
     )).scalars().all())
+    # A cancelled order is not spend: its commitment went back to the budget and its place in the
+    # supplier/category/plant totals would be money the company never parted with.
+    orders = [po for po in orders if po.status != "cancelled"]
     supplier_ids = {po.supplier_id for po in orders if po.supplier_id}
     rfq_ids = {po.rfq_id for po in orders if po.rfq_id}
     suppliers = _by_id((await session.execute(
@@ -231,6 +238,9 @@ async def savings_by_buyer(session: AsyncSession, tenant: Tenant) -> list[dict]:
     )).scalars().all())
     buckets: dict[str, dict] = {}
     for po in orders:
+        if po.status == "cancelled":
+            # Neither the order nor its amount is a buyer's result once it was given back.
+            continue
         rfq = (await session.execute(select(RFQ).where(RFQ.id == po.rfq_id))).scalar_one_or_none()
         if not rfq:
             continue

@@ -120,9 +120,6 @@ enterprise-grade direction, and recorded here. Format: **decision — why — co
 37. **The post-award loop is outside the agent graph.** `STAGES` still ends at `approval`; receiving,
     matching, approving and paying are RBAC-guarded service calls made by named humans. A test fails
     the build if a payment/receipt tool is ever registered.
-
-## Frontend theme
-
 38. **There is exactly one theme: navy.** The light theme, `[data-theme]` blocks, the `darkMode`
     Tailwind switch, `User.theme`, the `PATCH /auth/me` preference and the toggle in the shell were
     deleted (migration `0014_drop_theme_preference` drops the columns). Two palettes meant every
@@ -677,3 +674,47 @@ enterprise-grade direction, and recorded here. Format: **decision — why — co
     `httpx.AsyncClient(timeout=90)` in both providers; a tenant integration may override it with
     `timeout_seconds`. Retries do not apply to a timeout: the caller degrades to the deterministic
     parser and the extraction is flagged `LLM_UNAVAILABLE`.
+139. **An issued order is cancellable, and the cancellation never rewrites history.** `cancelled` is a
+    second terminal outcome on the purchase order, available from any status including `closed`
+    (`cancelled_from_status` keeps where it came from), because the money is the buyer's and a wrong
+    award must not have to be corrected with money. The gate is the award's own: the committing
+    approval step's role or a delegation to the caller, the segregation-of-duties rule, and that
+    approver's limit against the order amount, through `approval.authority` — so nobody below the
+    authority that approved the award can cancel, and there is no administrator bypass. The reason is
+    mandatory and both the cancellation and a refused attempt are audited.
+140. **A cancellation releases what the order still holds, and only that.** The commitment goes back to
+    the budget; what a receipt consumed stays consumed, because the goods arrived and the money is
+    gone until they return or the supplier credits them. `budget.release_reference` reads the ledger
+    the order wrote (so a deleted or recoded requisition cannot strand the money), nets out the
+    receipts that consumed on its behalf, and is capped by the budget-wide committed total — the same
+    clamp that keeps `close_po` honest. Invoice-level budget reversal is deliberately not used: the
+    variance booking compares the invoice total against the budget's global consumed sum, so an
+    invoice's own consumption cannot be recovered reliably, and the cancellation derives what is
+    owed from the invoice itself instead.
+141. **Goods cannot be un-received and an invoice cannot be un-issued.** Cancelling an order that
+    already produced paper routes it: a goods return for every receipt that accepted quantity, and a
+    supplier credit for every invoice still open. Those obligations are *derived* from the receipts
+    and invoices on every read (never frozen in the cancellation row), so a credit note recorded later
+    closes its line on the same screen. A cancelled order refuses further shipping, receipts, closure,
+    sending, invoicing and invoice approval; its money leaves the spend and savings totals but stays in
+    the ledger as the record of what was received. There is no returns module in this build: the
+    obligation is recorded, named and shown, and the physical return is executed and evidenced through
+    the supplier credit note that settles it.
+
+    *Open question, deliberately left to the owner.* Excluding a cancelled order from
+    `spend_breakdown` removes the value of goods that were received and invoiced, while the budget
+    keeps that money consumed (correctly: the goods are real). So on a cancelled-with-receipts order
+    the dashboard and the budget disagree by exactly the received value. Neither answer is obviously
+    right — the dashboard could show the received value as spend under a cancelled order, or keep it
+    out and let the budget carry it — and it is a question about how the business reads its own
+    numbers, so it is recorded here rather than decided in code. The current behaviour is the
+    conservative one: no spend reported for an order the company gave back.
+142. **An order with no approving step on record is held to the limit an award of its size would need
+    today, and refused when no limit is configured.** Seeded, imported and pre-approval orders have no
+    `Approval` row to measure authority against; the fallback is the same `ApprovalLimit` table the
+    award gate reads, never an invented seniority, and a missing limit is a refusal rather than a
+    pass. If the award's authority exists but nobody holding its role still has a limit that covers the
+    order (a limit lowered after issue), the same limit test takes over so an order cannot become
+    uncancellable, and the audit row records that basis.
+
+## Frontend theme

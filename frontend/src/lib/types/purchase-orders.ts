@@ -5,7 +5,14 @@
 
 /* ------------------------------------------------------------------ post-PO lifecycle */
 
-export type PoStatus = "issued" | "in_transit" | "partially_received" | "received" | "confirmed" | "closed";
+export type PoStatus =
+  | "issued"
+  | "in_transit"
+  | "partially_received"
+  | "received"
+  | "confirmed"
+  | "closed"
+  | "cancelled";
 
 export type PurchaseOrderLine = {
   line_no: number;
@@ -33,6 +40,54 @@ export type PurchaseOrderSummary = {
   closed_at?: string | null;
   erp_status: string;
   lines: number;
+  /** A cancellation is part of the order's identity once it happened, so a list row carries it. */
+  cancelled_at?: string | null;
+  cancelled_by?: string | null;
+  cancelled_from_status?: string;
+  cancel_reason?: string;
+  cancellation?: PoCancellation;
+};
+
+export type CancellationObligations = {
+  route: "nothing_to_unwind" | "return_goods" | "credit_invoice" | "return_goods_and_credit_invoice";
+  goods_returns: {
+    receipt_id: string;
+    code: string;
+    status: string;
+    value: string;
+    currency: string;
+    received_at: string | null;
+  }[];
+  invoice_credits: {
+    invoice_id: string;
+    number: string;
+    status: string;
+    total: string;
+    credited: string;
+    open_credit: string;
+    paid_amount: string;
+    currency: string;
+    refund: boolean;
+  }[];
+  goods_return_value: string;
+  invoice_credit_value: string;
+  currency: string;
+  /** What the ledger says the order still holds, so a screen never promises money that will not move. */
+  open_commitment: string;
+  open_commitment_currency: string;
+  budgeted: boolean;
+  nothing_to_unwind: boolean;
+};
+
+export type PoCancellation = {
+  cancelled_at?: string;
+  cancelled_by?: string;
+  cancelled_by_label?: string;
+  reason?: string;
+  from_status?: string;
+  route?: CancellationObligations["route"];
+  obligations?: CancellationObligations;
+  budget?: { released: string; currency: string; consumed_kept: string };
 };
 
 export type ReceiptLine = {
@@ -220,6 +275,11 @@ export type PurchaseOrderDetail = Omit<PurchaseOrderSummary, "lines"> & {
   };
   /** Absent when the caller lacks `ledger:read`: commercial balances are financial data. */
   supplier_balance?: SupplierBalance | null;
+  /** Whether this caller may cancel, and why not when they may not. */
+  can_cancel: boolean;
+  cancel_blocked_reason: string;
+  /** What cancelling means, before the fact as well as after it: returns and credits it will create. */
+  cancellation_obligations: CancellationObligations;
   next_status: PoStatus | null;
   can_close: boolean;
 };
