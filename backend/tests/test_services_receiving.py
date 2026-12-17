@@ -278,16 +278,34 @@ async def test_receipt_notifications_reach_the_requesting_team():
 
 
 async def test_receipt_view_is_json_serialisable_and_bilingual_ready():
+    """The view is JSON-safe and carries the tenant's own labels, for a receipt that exists.
+
+    Returning early when no receipt was found made this pass on an empty table, which is the state
+    a session that could read nothing produced. The receipt is recorded here, so the view has a real
+    row to describe.
+    """
+    import json
+
+    from app.services import documents
+
     async with SessionLocal() as session:
         tenant = await _tenant(session)
-        receipt = (await session.execute(
-            select(GoodsReceipt).where(GoodsReceipt.tenant_id == tenant.id).limit(1)
-        )).scalars().first()
-        if receipt is None:
-            return
+        buyer, _requester = await _users(session, tenant)
+        po = await _fresh_po(session, tenant)
+        created = await receiving.create_receipt(session, tenant, po, lines=_full_lines(po, Decimal("0.3")),
+                                                 received_by=buyer.id)
+        assert created["ok"] is True, created
+        receipt = await session.get(GoodsReceipt, created["receipt_id"])
+        assert receipt is not None, "the receipt this test recorded must be readable back"
         view = receiving.receipt_view(receipt)
         assert {"id", "code", "status", "lines", "confirmation_checks", "received_at"} <= set(view)
-        assert isinstance(view["lines"], list)
+        assert isinstance(view["lines"], list) and view["lines"]
+        assert view["code"] == receipt.code and view["id"] == receipt.id
+        json.dumps(view, default=str)
+        # Bilingual ready: the tenant reads its status in Arabic, not as the raw English code.
+        assert documents.language(tenant) == "ar"
+        assert documents.status_text(view["status"], tenant) == "مستلم"
+        await session.rollback()
 
 
 async def test_receipt_received_at_is_stored_timezone_aware():
@@ -305,20 +323,36 @@ async def test_receipt_received_at_is_stored_timezone_aware():
 
 
 async def test_rfq_target_price_is_carried_into_the_po_via_the_offer():
-    """Regression: RFQ lines now keep the taxonomy code, so category pricing survives the hand-off."""
+    """Regression: the award carries the offer's prices into the purchase order it issues.
+
+    This used to read whichever purchase order happened to be in the database and return early when
+    there was none, which on a fresh seed means it asserted nothing at all. The award path is walked
+    here instead, so the order under test is the one this test issued.
+    """
+    from app.db.models.entities import Approval, User
+    from app.services import approval as approval_service
+
     async with SessionLocal() as session:
         tenant = await _tenant(session)
-        rfq = (await session.execute(
-            select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at)
+        approval = (await session.execute(
+            select(Approval).where(Approval.tenant_id == tenant.id, Approval.offer_id.is_not(None))
         )).scalars().first()
-        assert rfq is not None
-        po = (await session.execute(
-            select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id,
-                                        PurchaseOrder.rfq_id == rfq.id)
-        )).scalars().first()
-        if po is None:
-            return
+        assert approval is not None, (
+            "the demo seed must ship an approval linked to an offer: it is the only path that issues a "
+            "purchase order, so without it this test would assert nothing"
+        )
+        rfq = (await session.execute(select(RFQ).where(RFQ.id == approval.rfq_id))).scalar_one()
+        manager = (await session.execute(
+            select(User).where(User.tenant_id == tenant.id, User.email == "manager@nile.example.com")
+        )).scalar_one()
+        orders = await approval_service.finalize_award(session, tenant, rfq, approval, [], manager)
+        await session.flush()
+        assert orders, "the approved award must issue a purchase order"
+        po = orders[0]
+        assert po.rfq_id == rfq.id
+        assert po.lines, "the purchase order carries no lines to price"
         assert all(Decimal(line["unit_price"]) > 0 for line in po.lines)
+        await session.rollback()
 
 
 async def test_two_deliveries_cannot_add_up_to_more_than_was_ordered():

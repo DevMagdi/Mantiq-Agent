@@ -405,14 +405,23 @@ async def test_supplier_balance_tracks_invoiced_paid_and_overdue_amounts():
 
 
 async def test_balances_are_listed_per_supplier_with_the_largest_outstanding_first():
+    """A list that returns early when it is empty asserts nothing while reading as a pass.
+
+    The invoice is created here, so the supplier it belongs to must appear, with that exact
+    outstanding amount, in a list ordered most outstanding first.
+    """
     async with SessionLocal() as session:
         tenant = await _tenant(session)
+        _po_row, invoice = await _approved_invoice(session, tenant)
         rows = await invoicing.supplier_balances(session, tenant)
-        if not rows:
-            return
+        assert rows, "an approved invoice leaves its supplier with a balance"
         values = [Decimal(row["outstanding"]) for row in rows]
         assert values == sorted(values, reverse=True)
         assert {"supplier_id", "supplier_name", "outstanding", "overdue", "open_invoices"} <= set(rows[0])
+        mine = [row for row in rows if row["supplier_id"] == invoice.supplier_id]
+        assert mine, "the supplier this test invoiced is missing from the list"
+        assert Decimal(mine[0]["outstanding"]) == invoice.total
+        await session.rollback()
 
 
 async def test_ledger_entries_are_tenant_scoped():

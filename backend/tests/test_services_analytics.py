@@ -47,12 +47,37 @@ async def test_kpis_match_the_database():
 
 
 async def test_spend_breakdown_totals_are_consistent():
+    """The parts add up to the total, and the total is the orders that exist.
+
+    Comparing the buckets with each other is satisfied by the empty set - zero equals zero - so a
+    session that could read nothing reported a pass. This one books an order of its own and holds
+    the breakdown to that exact figure.
+    """
+    import uuid
+
+    from app.db.models.entities import PurchaseOrder, Supplier
+
     async with SessionLocal() as session:
         tenant = await _tenant(session)
+        supplier = Supplier(tenant_id=tenant.id, name=f"Breakdown {uuid.uuid4().hex[:6]}", status="active",
+                            country="EG", city="Cairo")
+        session.add(supplier)
+        await session.flush()
+        session.add(PurchaseOrder(tenant_id=tenant.id, code=f"PO-BRK-{uuid.uuid4().hex[:6]}", rfq_id="",
+                                  supplier_id=supplier.id, amount=Decimal("4321.55"), currency="EGP",
+                                  status="issued", lines=[]))
+        await session.flush()
         spend = await analytics.spend_breakdown(session, tenant)
+        total = Decimal(spend["total"])
+        assert total > 0, "a tenant with an order has spend"
+        assert spend["by_category"], "a breakdown with no category rows is not a breakdown"
         by_category = sum(Decimal(row["value"]) for row in spend["by_category"])
-        assert by_category == Decimal(spend["total"])
-        assert sum(Decimal(row["value"]) for row in spend["by_supplier"]) == Decimal(spend["total"])
+        assert by_category == total, (by_category, total)
+        assert sum(Decimal(row["value"]) for row in spend["by_supplier"]) == total
+        mine = [row for row in spend["by_supplier"] if row["label"] == supplier.name]
+        assert mine, "the order this test booked is missing from the supplier breakdown"
+        assert Decimal(mine[0]["value"]) == Decimal("4321.55")
+        await session.rollback()
 
 
 async def test_price_trends_and_forecast_endpoints(client, buyer):
@@ -90,11 +115,41 @@ async def test_dashboard_payload_contract(client, buyer):
 
 
 async def test_report_excel_is_a_valid_workbook():
+    """A valid zip of headers is not a report: the workbook must carry the tenant's spend.
+
+    The bytes-only version passed on an empty workbook, because a sheet with one header row is
+    still a well-formed xlsx well over a kilobyte. This one books an order and reads the sheet back.
+    """
+    import io
+    import uuid
+
+    import openpyxl
+
+    from app.db.models.entities import PurchaseOrder, Supplier
+    from app.services import documents
+
     async with SessionLocal() as session:
         tenant = await _tenant(session)
+        supplier = Supplier(tenant_id=tenant.id, name=f"Report {uuid.uuid4().hex[:6]}", status="active",
+                            country="EG", city="Cairo")
+        session.add(supplier)
+        await session.flush()
+        session.add(PurchaseOrder(tenant_id=tenant.id, code=f"PO-XLS-{uuid.uuid4().hex[:6]}", rfq_id="",
+                                  supplier_id=supplier.id, amount=Decimal("1234.50"), currency="EGP",
+                                  status="issued", lines=[]))
+        await session.flush()
         payload = await analytics.report_excel(session, tenant)
         assert payload[:2] == b"PK"
-        assert len(payload) > 1000
+        workbook = openpyxl.load_workbook(io.BytesIO(payload))
+        sheet = workbook[documents.label("spend_by_supplier", tenant)[:28]]
+        rows = list(sheet.iter_rows(values_only=True))
+        assert len(rows) > 1, "the spend sheet holds only its header row"
+        labels = [str(row[0]) for row in rows[1:]]
+        assert supplier.name in labels, "the order this test booked is missing from the report"
+        spend = await analytics.spend_breakdown(session, tenant)
+        expected = next(row["value"] for row in spend["by_supplier"] if row["label"] == supplier.name)
+        assert rows[1 + labels.index(supplier.name)][1] == documents.money(expected, tenant)
+        await session.rollback()
 
 
 async def test_analytics_are_tenant_isolated(client, second_tenant, buyer):
