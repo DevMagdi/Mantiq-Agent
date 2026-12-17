@@ -739,7 +739,7 @@ async def ingest_inbound(session: AsyncSession, tenant: Tenant, inbound: Inbound
                  title=f"Reply from {supplier.name} on {rfq.code}",
                  title_ar=f"رد من {supplier.name} على الطلب {rfq.code}",
                  body="Offer extracted and ready for verification.", link=f"/rfqs/{rfq.id}")
-    from app.api.ws import publish
+    from app.services.events import publish
 
     publish(tenant.id, "offer.extracted", {"rfq_id": rfq.id, "supplier_id": supplier.id,
                                            "extractions": extractions, "offers": offers})

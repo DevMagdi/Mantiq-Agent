@@ -14,7 +14,7 @@ import asyncio
 import logging
 import signal
 
-from app.db.session import SessionLocal
+from app.db.session import active_tenant_ids, tenant_session
 from app.services import outbox_dispatch
 
 log = logging.getLogger("procureai.outbox.worker")
@@ -23,8 +23,20 @@ DEFAULT_INTERVAL_SECONDS = 15
 
 
 async def run_once() -> dict:
-    async with SessionLocal() as session:
-        return await outbox_dispatch.dispatch(session)
+    """One pass over every tenant's outbox.
+
+    The outbox is a tenant table, so a session with no tenant bound sees no events at all — which is
+    how this consumer spent its life delivering nothing. Each tenant therefore gets its own bound
+    session, and the pass counts are summed for the log.
+    """
+    totals = {"sent": 0, "retrying": 0, "dead": 0, "deferred": 0, "expired": 0, "tenants": 0}
+    for tenant_id in await active_tenant_ids():
+        async with tenant_session(tenant_id) as session:
+            counts = await outbox_dispatch.dispatch(session)
+        totals["tenants"] += 1
+        for key, value in counts.items():
+            totals[key] = totals.get(key, 0) + int(value or 0)
+    return totals
 
 
 async def run_forever(interval: int = DEFAULT_INTERVAL_SECONDS, stop: asyncio.Event | None = None) -> None:
@@ -33,7 +45,8 @@ async def run_forever(interval: int = DEFAULT_INTERVAL_SECONDS, stop: asyncio.Ev
     while not stop.is_set():
         try:
             counts = await run_once()
-            if counts["sent"] or counts["retrying"] or counts["dead"] or counts.get("deferred"):
+            if counts["sent"] or counts["retrying"] or counts["dead"] or counts.get("deferred") \
+                    or counts.get("expired"):
                 log.info("outbox pass: %s", counts)
         except Exception:  # noqa: BLE001 - the loop must survive a failed pass
             log.exception("outbox pass failed; the next pass will retry")
