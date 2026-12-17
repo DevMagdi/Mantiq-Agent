@@ -86,6 +86,9 @@ jobs:
           # /accounting, /accounting/reports and /accounting/setup. This is the stack's own switch,
           # forwarded by deploy/docker-compose.yml - not a test-only override.
           ACCOUNTING_ENABLED=true
+          # The suite signs in about 35 times in three minutes; the shipped 10/min/account limit is
+          # for people, not for a client driving the whole product. The limiter stays on.
+          RATE_LIMIT_LOGIN_PER_ACCOUNT=60
           MINIO_ROOT_USER=${MINIO_ROOT_USER}
           MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
           EOF

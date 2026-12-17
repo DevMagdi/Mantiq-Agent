@@ -47,6 +47,12 @@ x-api-env: &api-env
   TENANT_RLS_ENABLED: ${TENANT_RLS_ENABLED:-true}
   # `memory` is exact for one replica; `redis` shares one sliding window across them.
   RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-memory}
+  # Forwarded so an operator can raise the sign-in limit without editing this file. The default is
+  # the shipped one and stays on: the limiter is not the problem. A client that signs in 35 times in
+  # three minutes - the browser suite, or a shared office behind one account - meets a shared
+  # 10-per-minute-per-account limit long before anything is wrong, which is why the CI stack raises
+  # it and why a deployment that scripts sign-ins should too.
+  RATE_LIMIT_LOGIN_PER_ACCOUNT: ${RATE_LIMIT_LOGIN_PER_ACCOUNT:-10}
 
 services:
   db:

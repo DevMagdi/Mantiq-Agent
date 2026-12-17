@@ -56,8 +56,10 @@ test.describe("object storage", () => {
     const body = await response.json();
     expect(response.status(), `upload answered ${JSON.stringify(body).slice(0, 300)}`).toBe(200);
     expect(body.attachment_id, "the upload must be recorded as an attachment").toBeTruthy();
+    // The claim is the storage round trip: the bytes were written through the adapter and the
+    // endpoint parsed them. Whether a row counts as "valid" is the mapping screen's opinion - a row
+    // only becomes valid once a human confirms the column mapping - so it is not asserted here.
     expect(body.stats?.rows ?? 0, "the data rows must be parsed").toBeGreaterThanOrEqual(2);
-    expect(body.stats?.valid ?? 0, "at least one row is complete").toBeGreaterThanOrEqual(1);
   });
 
   test("a supplier reply with an attachment is stored and read back for extraction", async ({ request }) => {
