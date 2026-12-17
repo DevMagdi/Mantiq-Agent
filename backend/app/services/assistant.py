@@ -394,15 +394,30 @@ async def ask(session: AsyncSession, tenant: Tenant, user: User, permissions: se
             "data": {}, "citations": [],
         }
     elif intent == "document_status":
-        code = DOC_CODE.search(text.upper()).group(0)  # type: ignore[union-attr]
-        needs = {"PR": "pr:read", "RFQ": "rfq:read", "PO": "po:read"}[code.split("-")[0].upper()]
-        if needs not in permissions:
-            blocked_code = "ASSISTANT_PERMISSION"
-            payload = {"answer_en": "That document type is outside your permissions.",
-                       "answer_ar": "هذا النوع من المستندات خارج صلاحياتك.", "data": {}, "citations": []}
+        # `classify` reaches this intent two ways: the text carries a well-formed code, or it merely
+        # says "status" / "where is" / "track". A question that names a code of another shape
+        # ("what is the status of RFQ-2026-0001") takes the second route, so there is no match to
+        # index into and `.group(0)` on None answered 500. "I cannot find it" is the honest reply,
+        # and it is the same answer `_document_status` gives for a code that resolves to no row.
+        match = DOC_CODE.search(text.upper())
+        if match is None:
+            blocked_code = "ASSISTANT_NOT_FOUND"
+            payload = {
+                "answer_en": "I cannot find that document. Send the full code, for example "
+                             "RFQ-2026-00012.",
+                "answer_ar": "لا أستطيع العثور على هذا المستند. أرسل الكود كاملاً، مثال RFQ-2026-00012.",
+                "data": {}, "citations": [],
+            }
         else:
-            payload = await _document_status(session, tenant, user, code, permissions)
-            blocked_code = payload.get("blocked_code", "")
+            code = match.group(0)
+            needs = {"PR": "pr:read", "RFQ": "rfq:read", "PO": "po:read"}[code.split("-")[0].upper()]
+            if needs not in permissions:
+                blocked_code = "ASSISTANT_PERMISSION"
+                payload = {"answer_en": "That document type is outside your permissions.",
+                           "answer_ar": "هذا النوع من المستندات خارج صلاحياتك.", "data": {}, "citations": []}
+            else:
+                payload = await _document_status(session, tenant, user, code, permissions)
+                blocked_code = payload.get("blocked_code", "")
     elif required and required not in permissions:
         blocked_code = "ASSISTANT_PERMISSION"
         payload = {
