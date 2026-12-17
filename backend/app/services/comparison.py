@@ -85,8 +85,13 @@ async def ensure_landed_costs(session: AsyncSession, tenant: Tenant, rfq: RFQ, o
 
 
 async def compute_offer_costs(session: AsyncSession, tenant: Tenant, rfq: RFQ) -> list[dict]:
+    # Ordered explicitly: an unordered SELECT returns rows in whatever order the plan produces, and
+    # this list is a screen (and an Excel export) as well as arithmetic. On PostgreSQL the order could
+    # differ between two identical calls in the same transaction — the failure that surfaced as
+    # "landed costs must be idempotent" — so the order is part of the contract now, not an accident.
     offers = list((await session.execute(
         select(Offer).where(Offer.rfq_id == rfq.id, Offer.tenant_id == tenant.id)
+        .order_by(Offer.created_at, Offer.id)
     )).scalars().all())
     results: list[dict] = []
     for offer in offers:

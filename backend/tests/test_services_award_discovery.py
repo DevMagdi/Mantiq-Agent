@@ -65,8 +65,18 @@ async def test_landed_costs_are_computed_once_and_include_duty_and_freight():
             assert cost["fx_rate"] and cost["status"]
 
         again = await comparison.compute_offer_costs(session, tenant, rfq)
-        assert [(c["offer_id"], c["tco_total"]) for c in costs] == [
-            (c["offer_id"], c["tco_total"]) for c in again], "landed costs must be idempotent"
+        # Compared per offer, not as two lists in positional order: a second call legitimately returns
+        # the same offers, and the assertion that matters is that each offer's arithmetic is unchanged.
+        # The earlier version compared the lists positionally, so an unordered SELECT made it fail on
+        # PostgreSQL whenever the plan produced a different row order — with nothing wrong in the
+        # numbers. The order itself is now a property of the service, so it is asserted separately.
+        first = {cost["offer_id"]: cost["tco_total"] for cost in costs}
+        second = {cost["offer_id"]: cost["tco_total"] for cost in again}
+        assert first == second, "landed costs must be idempotent per offer"
+        assert [cost["offer_id"] for cost in costs] == [cost["offer_id"] for cost in again], (
+            "the cost list must come back in the same order: the comparison screen and the Excel "
+            "export read it as a list"
+        )
         await session.rollback()
 
 
