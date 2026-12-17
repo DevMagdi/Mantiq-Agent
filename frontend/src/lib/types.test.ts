@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
  * barrel silently drops it instead of failing, and the only symptom is an import somewhere reading
  * `undefined`. TypeScript cannot see the collision through the barrel either. These tests hold the
  * structure the split relies on: every module is re-exported, no name is exported twice, every
- * cross-module import names something that exists, and the set of names is exactly the 116 the
+ * cross-module import names something that exists, and the set of names is exactly the 118 the
  * single-file version exported, so nothing was lost or quietly renamed in the move.
  */
 

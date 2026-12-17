@@ -79,6 +79,11 @@ const po = {
     goods_return_value: "0.0000",
     invoice_credit_value: "0.0000",
     currency: "EGP",
+    // The figure the dialog must show is the ledger's, not the order amount: here the order is worth
+    // 1,000 and only 600 of it is still held, because the rest was consumed or released already.
+    open_commitment: "600.0000",
+    open_commitment_currency: "EGP",
+    budgeted: true,
     nothing_to_unwind: true,
   },
   supplier: { name: "Suez Metal Works", name_ar: "مصنع السويس للمعادن" },
@@ -252,8 +257,11 @@ describe("purchase order detail", () => {
 
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText("إلغاء أمر الشراء؟")).toBeTruthy();
-    // The money the cancellation moves is on screen before anyone confirms.
-    expect(within(dialog).getAllByText(/1,000/).length).toBeGreaterThan(0);
+    // The money the cancellation moves is on screen before anyone confirms, and it is the ledger's
+    // figure: 600, not the order's 1,000. Deleting the release line used to leave this test green.
+    const release = within(dialog).getByText(/يعود إلى الموازنة/).closest("li") as HTMLElement;
+    expect(release.textContent).toContain("600");
+    expect(release.textContent).not.toContain("1,000");
     expect(apiMock.post).not.toHaveBeenCalled();
 
     const confirm = within(dialog).getByRole("button", { name: "إلغاء الأمر" }) as HTMLButtonElement;
@@ -270,6 +278,30 @@ describe("purchase order detail", () => {
     await waitFor(() => expect(apiMock.post).toHaveBeenCalledTimes(1));
     expect(apiMock.post.mock.calls[0]?.[0]).toBe("/api/v1/purchase-orders/po1/cancel");
     expect(apiMock.post.mock.calls[0]?.[1]).toEqual({ reason: "wrong supplier" });
+  });
+
+  it("says when there is no budget to return anything to", async () => {
+    // An order coded to no envelope releases nothing, and a dialog that shows the order amount would
+    // promise money that does not come back.
+    apiMock.get.mockImplementation((path: string) => {
+      const target = String(path);
+      if (target.endsWith("/lifecycle")) return Promise.reject(new Error("accounting disabled"));
+      if (target.startsWith("/api/v1/purchase-orders/po1")) {
+        return Promise.resolve({
+          ...po,
+          cancellation_obligations: {
+            ...po.cancellation_obligations,
+            open_commitment: "0.0000",
+            budgeted: false,
+          },
+        });
+      }
+      return Promise.resolve({ items: [] });
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "إلغاء الأمر" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/غير مرتبط بموازنة/)).toBeTruthy();
   });
 
   it("tells the truth about a cancelled order instead of offering the button again", async () => {

@@ -55,9 +55,10 @@ log = logging.getLogger("procureai.po_cancel")
 
 CANCELLED = "cancelled"
 
-#: The order's own statuses, in the order the delivery passes through them. `cancelled` is not part
-#: of the delivery axis: it is a second, terminal outcome that any of them can end in.
-CANCELLABLE_STATUSES = ("issued", "in_transit", "partially_received", "received", "confirmed", "closed")
+#: The one status a cancellation cannot come from. Everything else is cancellable, and deliberately
+#: not as an allow-list: a row carrying a status this build has never heard of (an older deployment's
+#: value, an imported order) is still an order the company must be able to give back.
+NOT_CANCELLABLE = "cancelled"
 
 #: What the cancellation leaves behind. The screen reads this to tell the truth about the state.
 ROUTE_NOTHING = "nothing_to_unwind"
@@ -318,13 +319,10 @@ async def cancel_purchase_order(session: AsyncSession, tenant: Tenant, po: Purch
     locked = await lock_for_update(session, PurchaseOrder, po.id, tenant_id=tenant.id)
     if locked is not None:
         po = locked
-    if po.status == CANCELLED:
+    if po.status == NOT_CANCELLABLE:
         return {"ok": False, "code": "already_cancelled",
                 "error": f"Purchase order {po.code} is already cancelled.",
                 "cancelled_at": po.cancelled_at.isoformat() if po.cancelled_at else None}
-    if po.status not in CANCELLABLE_STATUSES:
-        return {"ok": False, "code": "not_cancellable",
-                "error": f"A purchase order in status '{po.status}' cannot be cancelled."}
 
     gate = await cancel_authority(session, tenant, po, user)
     if not gate["ok"]:

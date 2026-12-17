@@ -125,6 +125,9 @@ describe("order header cancellation", () => {
       />,
     );
     expect(screen.getByText(/في أي حالة، حتى بعد إغلاقه/)).toBeTruthy();
+    // The scope clause is one half of the sentence; who may cancel is the other, and it is the
+    // half a reader acts on. Pinned separately so neither can drift alone.
+    expect(screen.getByText(/بمعرفة الجهة التي اعتمدت الترسية/)).toBeTruthy();
     expect(screen.queryByText(/هذا الأمر نهائي/)).toBeNull();
     unmount();
 
@@ -140,6 +143,7 @@ describe("order header cancellation", () => {
       },
     });
     expect(screen.getByText(/الإلغاء متاح لمن اعتمد الترسية/)).toBeTruthy();
+    expect(screen.getByText(/لمن اعتمد الترسية/)).toBeTruthy();
     expect(screen.queryByText(/في أي حالة، حتى بعد إغلاقه/)).toBeNull();
     expect(screen.queryByText(/هذا الأمر نهائي/)).toBeNull();
   });
