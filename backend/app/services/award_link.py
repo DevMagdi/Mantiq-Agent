@@ -1,7 +1,7 @@
 """Which approval authorised a purchase order, and how an unlinked order is repaired.
 
 The cancelling authority is the approval that committed the award, and the order records it in
-`purchase_order.award_approval_id`. Orders created since migration 0033 carry the link because
+`purchase_order.award_approval_id`. Orders created since migration 0035 carry the link because
 `create_po_for_offer` writes it. Orders that predate the column have no link, so the fact has to be
 recovered from what the database does record - once at migration time, and again whenever an operator
 runs the repair command, for the rows that were ambiguous then.

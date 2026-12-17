@@ -1,7 +1,7 @@
 """record the approval that authorised each purchase order
 
-Revision ID: 0033_po_award_approval
-Revises: 0032_po_cancellation
+Revision ID: 0035_po_award_approval
+Revises: 0034_po_cancellation
 Create Date: 2026-12-17 00:00:00
 
 The cancelling authority is the approval that committed the award, and until now that approval was
@@ -39,8 +39,8 @@ from alembic import op
 
 from app.services.award_link import resolve
 
-revision: str = "0033_po_award_approval"
-down_revision: str | None = "0032_po_cancellation"
+revision: str = "0035_po_award_approval"
+down_revision: str | None = "0034_po_cancellation"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -74,7 +74,7 @@ def link_award_approvals(
 ):
     """Record the approval that authorised each order that has none, and name the ones it cannot.
 
-    Orders created before migration 0033 carry no link to their award, and the cancellation gate
+    Orders created before migration 0035 carry no link to their award, and the cancellation gate
     refuses to guess which approval authorised them rather than let the wrong person cancel. This
     command applies the same rule the backfill used, links what it can resolve, and prints the order
     ids it could not, so that refusal has an action behind it instead of being a dead end.
