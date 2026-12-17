@@ -74,6 +74,7 @@ test.describe("tenant isolation in the browser", () => {
     const own = (await (await listResponse).json()) as {
       items: { id: string; code: string }[];
       total: number;
+      page_size?: number;
     };
 
     // Not vacuous: the list has rows, and one of them carries the very code the old assertion
@@ -109,7 +110,8 @@ test.describe("tenant isolation in the browser", () => {
     // total that counted another tenant's rows would tell the buyer there is more than exists and
     // pass all of them. One page holds up to 100 rows, so a tenant that fits in one page must have
     // a total exactly equal to the rows it was given.
-    if (own.items.length >= 100) {
+    const pageSize = own.page_size ?? 100;
+    if (own.items.length >= pageSize) {
       throw new Error("the tenant's RFQ list fills a page, so its total cannot be compared to it");
     }
     expect(own.total).toBe(own.items.length);
@@ -174,6 +176,12 @@ test.describe("tenant isolation in the browser", () => {
     // only requisitions in the ready state, so its rendered options are compared with that subset
     // of the payload, not with the whole of it; the supplier list renders every supplier it got.
     const readyCount = ownRequests.items.filter((row) => row.status === "ready").length;
+    // Without a ready requisition the picker renders only its placeholder and the comparison below
+    // is satisfied by an empty control. Fail loudly rather than pass vacuously.
+    expect(
+      readyCount,
+      "the second tenant has no ready requisition, so the picker comparison proves nothing",
+    ).toBeGreaterThan(0);
     const renderedRequests = await page.locator("#pr option").evaluateAll((nodes) =>
       nodes.map((node) => (node as HTMLOptionElement).value).filter((value) => value !== ""),
     );
