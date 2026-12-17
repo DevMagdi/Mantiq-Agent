@@ -53,8 +53,11 @@ def upgrade() -> None:
                                                server_default=""))
     op.add_column("purchase_order", sa.Column("cancelled_from_status", sa.String(20),
                                                nullable=False, server_default=""))
+    # A raw SQL default, not the Python string "'{}'": SQLAlchemy quotes a string server_default as
+    # a SQL literal, so the earlier spelling rendered `DEFAULT '''{}'''`, which PostgreSQL rejects as
+    # invalid JSON (the migration stopped there) and SQLite silently accepted as the wrong value.
     op.add_column("purchase_order", sa.Column("cancellation", JSON_COLUMN, nullable=False,
-                                               server_default="'{}'"))
+                                               server_default=sa.text("'{}'")))
 
     bind = op.get_bind()
     now = datetime.now(UTC)

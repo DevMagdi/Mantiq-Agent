@@ -25,13 +25,13 @@ from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.db.models.entities import (
+    RFQ,
     Approval,
     AuditLog,
     Budget,
     BudgetLedgerEntry,
     Offer,
     PurchaseOrder,
-    RFQ,
     Tenant,
 )
 from app.db.session import SessionLocal

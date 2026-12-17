@@ -34,7 +34,6 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.audit import audit
 from app.db.models.entities import (
     RFQ,
     Approval,
@@ -49,6 +48,7 @@ from app.db.models.entities import (
 from app.services import approval as approval_service
 from app.services import budget as budget_service
 from app.services import numbers, p2p
+from app.services.audit import audit
 from app.services.common import lock_for_update, notify, notify_role
 
 log = logging.getLogger("procureai.po_cancel")
