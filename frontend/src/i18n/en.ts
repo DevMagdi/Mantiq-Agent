@@ -1134,6 +1134,7 @@ const en: typeof ar = {
       useTls: "Use TLS",
       enabled: "Sending enabled",
       configured: "Sender ready",
+      sendingDisabled: "Sender saved, sending disabled — switch sending on for mail to leave.",
       notConfigured: "No usable sender yet — save the host and from address first.",
       updated: "Updated",
       testTitle: "Test send",
