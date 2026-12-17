@@ -33,10 +33,9 @@ from app.db.models.entities import (
     VoiceCall,
 )
 from app.services import comparison, negotiation, numbers, voice
-from app.services.approval import ApprovalError
+from app.services.approval import award_commitment, escalate_overdue, offers_for_award, request_approval
 from app.services.approval import decide as approval_decide
 from app.services.approval import delegate as approval_delegate
-from app.services.approval import escalate_overdue, request_approval
 from app.services.common import notify
 from app.services.extraction import (
     ingest_inbound,
@@ -660,6 +659,35 @@ async def inbound_verify(channel: str, request: Request):
     return Response(status_code=403, content="verification failed")
 
 
+def _email_webhook_refusal(body: bytes, signature: str) -> str:
+    """Why this e-mail webhook must be refused, or "" when it may proceed.
+
+    WhatsApp and Twilio sign their own payloads and the provider adapter verifies them. An e-mail relay
+    has no such signature: the request is whoever can reach the URL, and it names the tenant it writes
+    into with a header. Without a shared secret, anybody can inject a supplier reply — and with it an
+    offer at a price of their choosing — into a tenant's pipeline. Dev and test stay open (the relay
+    there is a local script); staging and production refuse an unsigned webhook, and refuse to serve at
+    all when no secret is configured, because "no secret" in a real deployment means "no check".
+    """
+    import hashlib
+    import hmac
+
+    from app.core.config import settings
+
+    secret = settings.inbound_email_secret
+    if not secret:
+        if settings.is_prod or settings.strict_providers:
+            return "INBOUND_EMAIL_SECRET is not configured, so this webhook cannot be authenticated"
+        return ""
+    if not signature:
+        return "missing x-inbound-signature"
+    expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    provided = signature.split("sha256=")[-1].strip().lower()
+    if not hmac.compare_digest(expected, provided):
+        return "bad_signature"
+    return ""
+
+
 @router.post("/inbound/{channel}", summary="Inbound webhook (email/WhatsApp) with signature verification")
 async def inbound(channel: str, request: Request):
     """Provider webhook. In production the signature is verified before any parsing.
@@ -701,6 +729,12 @@ async def inbound(channel: str, request: Request):
         payload = form_payload if form_payload is not None else json_payload
         number_id = whatsapp_channel.phone_number_id(payload) if channel == "whatsapp" else ""
         header_slug = request.headers.get("x-tenant-slug", "")
+
+        if channel not in {"whatsapp", "sms"}:
+            refusal = _email_webhook_refusal(body, request.headers.get("x-inbound-signature", ""))
+            if refusal:
+                log.warning("email webhook refused: %s", refusal)
+                return Response(status_code=401, content='{"error":"invalid signature"}')
 
         tenant = None
         if number_id:
@@ -1050,12 +1084,14 @@ async def start_approval(rfq_id: str, payload: RequestApprovalIn,
                          ctx: Context = Depends(require("comparison:read", "rfq:update"))):
     rfq = await _tenant_rfq(ctx, rfq_id)
     declared = numbers.parse_decimal(payload.amount) if payload.amount else None
-    try:
-        approvals_rows = await request_approval(ctx.session, ctx.tenant, rfq, offer_ids=payload.offer_ids,
-                                                amount=declared, requested_by=ctx.user_id,
-                                                split=payload.split)
-    except ApprovalError as exc:
-        raise ValidationFailed(str(exc), code=exc.code) from exc
+    if declared is None:
+        # No amount from the client: the chain approves what the named offers commit, which is the same
+        # number the award will check itself against.
+        offers, _foreign = await offers_for_award(ctx.session, ctx.tenant, rfq, payload.offer_ids)
+        declared = await award_commitment(ctx.session, ctx.tenant, rfq, offers)
+    approvals_rows = await request_approval(ctx.session, ctx.tenant, rfq, offer_ids=payload.offer_ids,
+                                            amount=declared, requested_by=ctx.user_id,
+                                            split=payload.split)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="approval.requested", actor_id=ctx.user_id,
                 actor_label=ctx.user.email, entity_type="rfq", entity_id=rfq.id,
                 after={"amount": str(approvals_rows[0].amount if approvals_rows else ""),

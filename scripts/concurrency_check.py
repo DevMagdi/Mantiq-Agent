@@ -45,6 +45,7 @@ from app.db.models.entities import (
     GLAccount,
     JournalEntry,
     JournalLine,
+    Offer,
     PurchaseOrder,
     Supplier,
     SupplierInvoice,
@@ -261,12 +262,41 @@ async def scenario_payment_double_click(client, headers) -> None:
 
 
 async def scenario_approval_decision(client, headers) -> None:
-    """D: five approvals of the same step — one decision, not five."""
-    tenant, rfq, _supplier = await _tenant_context()
+    """D: five approvals of the same step — one decision, not five.
+
+    The step has to be one the platform would actually accept: an award names the offer it awards
+    (the platform never turns a ranking into an award), the decider holds the step's role, and the
+    amount sits inside their limit. A fixture that gets any of that wrong is refused five times for
+    a reason that has nothing to do with concurrency — which is how this check once reported a lost
+    decision that had never been lost.
+    """
+    tenant, _rfq, _supplier = await _tenant_context()
     async with SessionLocal() as session:
+        rfq = None
+        offer = None
+        for candidate in (await session.execute(
+                select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at.desc()))).scalars().all():
+            rows = list((await session.execute(
+                select(Offer).where(Offer.rfq_id == candidate.id).order_by(Offer.subtotal.asc()))).scalars().all())
+            if rows:
+                rfq, offer = candidate, rows[0]
+                break
+        if offer is None:
+            record("approval decision: exactly one decision wins", False,
+                   "no RFQ in the demo data carries an offer, so the step cannot be decided")
+            return
+        # Nothing else may stand in as "a remaining step of this chain".
+        for row in (await session.execute(
+                select(Approval).where(Approval.rfq_id == rfq.id,
+                                       Approval.status.in_(("pending", "queued"))))).scalars().all():
+            row.status = "cancelled"
+        orders_before = len((await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.rfq_id == rfq.id))).scalars().all())
         approval = Approval(
-            tenant_id=tenant.id, rfq_id=rfq.id, approver_role="procurement_manager",
-            status="pending", step_no=1, amount=Decimal("15000"), currency="EGP",
+            tenant_id=tenant.id, rfq_id=rfq.id, approver_role="finance_approver",
+            status="pending", step_no=1,
+            amount=Decimal(str(offer.total_base or offer.subtotal or 0)),
+            currency=rfq.currency, offer_id=offer.id,
         )
         session.add(approval)
         await session.commit()
@@ -274,7 +304,7 @@ async def scenario_approval_decision(client, headers) -> None:
 
     async def decide(_index: int) -> tuple[int, str]:
         response = await client.post(f"/api/v1/approvals/{approval_id}/decide",
-                                     headers=headers["manager"],
+                                     headers=headers["finance"],
                                      json={"decision": "approve", "comment": "race"})
         return response.status_code, response.text[:200]
 
@@ -284,13 +314,15 @@ async def scenario_approval_decision(client, headers) -> None:
     async with SessionLocal() as session:
         stored = (await session.execute(
             select(Approval).where(Approval.id == approval_id))).scalar_one()
+        orders_after = len((await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.rfq_id == rfq.id))).scalars().all())
     # The statuses are in the message on purpose: when every decision is refused, the question is
     # whether the race lost the decision or whether the request was never acceptable, and only the
-    # status codes tell those apart (422/403 is the request, 409/500 is the race).
+    # status codes and the platform's own words tell those apart.
     record("approval decision: exactly one decision wins",
-           successes == 1 and stored.status == "approved",
+           successes == 1 and stored.status == "approved" and orders_after == orders_before + 1,
            f"{successes}/5 decisions accepted, statuses {sorted(statuses)}, final status {stored.status}, "
-           f"first answer {answers[0][1]!r}")
+           f"purchase orders {orders_before} -> {orders_after}, first answer {answers[0][1]!r}")
 
 
 async def main() -> int:

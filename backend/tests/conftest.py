@@ -217,7 +217,7 @@ async def rfq_fixture(client, buyer, requester, *, title: str = "Route fixture")
     a daily cap. A test that only needs the RFQ rows must not spend that budget, or the flows that do
     send (test_api_flow, phase4) start failing on a cap they never touched.
     """
-    from app.db.models.entities import RFQ, RFQSupplier, Supplier
+    from app.db.models.entities import RFQ, RFQSupplier
 
     pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": "Need 10 t rebar 16mm, target 20500 EGP per ton.", "title": title,

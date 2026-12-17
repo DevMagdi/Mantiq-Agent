@@ -251,6 +251,8 @@ async def _seed_remaining(session: AsyncSession, tenant: Tenant, created: dict) 
 
 async def ensure_tenant(session: AsyncSession, *, name: str, slug: str, kind: str = "customer",
                         plan_code: str = "growth", locale: str = "ar") -> Tenant:
+    from app.db.session import bind_tenant
+
     tenant = (await session.execute(select(Tenant).where(Tenant.slug == slug))).scalar_one_or_none()
     if tenant:
         return tenant
@@ -259,30 +261,44 @@ async def ensure_tenant(session: AsyncSession, *, name: str, slug: str, kind: st
                     settings={"country": "EG", "discovery_review_gate": True, "currency": "EGP"})
     session.add(tenant)
     await session.flush()
-    await seed_tenant_defaults(session, tenant)
+    # The tenant exists now, so its own rows can be written: bind it for the defaults, then release it
+    # so the caller can still see every tenant (a bootstrap creates more than one).
+    await bind_tenant(session, tenant.id)
+    try:
+        await seed_tenant_defaults(session, tenant)
+    finally:
+        await bind_tenant(session, None)
     return tenant
 
 
 async def ensure_user(session: AsyncSession, *, tenant: Tenant, email: str, password: str, full_name: str,
                       full_name_ar: str, roles: list[str], is_superadmin: bool = False,
                       must_change_password: bool = True) -> tuple[User, bool]:
+    from app.db.session import bind_tenant
+
     email = email.lower().strip()
-    existing = (await session.execute(
-        select(User).where(User.tenant_id == tenant.id, User.email == email)
-    )).scalar_one_or_none()
-    if existing:
-        if not existing.hashed_password and password:
-            existing.hashed_password = hash_password(password)
-        return existing, False
-    user = User(
-        tenant_id=tenant.id, email=email, hashed_password=hash_password(password),
-        full_name=full_name, full_name_ar=full_name_ar, roles=roles, primary_role=roles[0] if roles else "requester",
-        is_superadmin=is_superadmin, must_change_password=must_change_password, locale=tenant.locale,
-        job_title=("Platform Owner" if is_superadmin else "Procurement Administrator"),
-    )
-    session.add(user)
-    await session.flush()
-    return user, True
+    # `app_user` is invisible without a tenant bound, so the duplicate check and the insert both need it.
+    await bind_tenant(session, tenant.id)
+    try:
+        existing = (await session.execute(
+            select(User).where(User.tenant_id == tenant.id, User.email == email)
+        )).scalar_one_or_none()
+        if existing:
+            if not existing.hashed_password and password:
+                existing.hashed_password = hash_password(password)
+            return existing, False
+        user = User(
+            tenant_id=tenant.id, email=email, hashed_password=hash_password(password),
+            full_name=full_name, full_name_ar=full_name_ar, roles=roles,
+            primary_role=roles[0] if roles else "requester",
+            is_superadmin=is_superadmin, must_change_password=must_change_password, locale=tenant.locale,
+            job_title=("Platform Owner" if is_superadmin else "Procurement Administrator"),
+        )
+        session.add(user)
+        await session.flush()
+        return user, True
+    finally:
+        await bind_tenant(session, None)
 
 
 def _write_dev_credentials(entries: list[tuple[str, str, str]]) -> None:
@@ -353,10 +369,19 @@ async def bootstrap(session: AsyncSession, *, force: bool = False, demo: bool | 
         if admin_created:
             report["created"].append({"email": admin_user.email, "role": "admin", "tenant": tenant.slug})
 
-    await audit(session, tenant_id=platform.id, action="system.bootstrap", actor_type="system",
-                actor_label="system:bootstrap", entity_type="tenant", entity_id=platform.id,
-                after={"tenants": report["tenants"], "created": report["created"]})
-    await session.commit()
+    # The audit row names the platform tenant, so the session has to be bound to it: `audit_log` is a
+    # tenant table and a policy rejects a row whose tenant the session cannot prove it belongs to.
+    # `ensure_user` releases the binding when it returns, which is what left this call unbound.
+    from app.db.session import bind_tenant
+
+    await bind_tenant(session, platform.id)
+    try:
+        await audit(session, tenant_id=platform.id, action="system.bootstrap", actor_type="system",
+                    actor_label="system:bootstrap", entity_type="tenant", entity_id=platform.id,
+                    after={"tenants": report["tenants"], "created": report["created"]})
+        await session.commit()
+    finally:
+        await bind_tenant(session, None)
 
     if report["generated_passwords"]:
         banner = [

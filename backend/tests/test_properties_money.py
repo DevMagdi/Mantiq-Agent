@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from hypothesis import assume, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from app.services import numbers
@@ -49,7 +49,11 @@ def test_an_fx_conversion_round_trips(amount: Decimal, rate: Decimal):
     # The invariant is about amounts, not dust: once the converted figure is at least one unit, the
     # 4-decimal quantum is a rounding detail. Below that, quantisation is the dominant term and a
     # round trip cannot be exact by construction.
-    assume(abs(converted) >= Decimal("1"))
+    if abs(converted) < Decimal("1"):
+        # Vacuous, not filtered: `assume` here threw away most draws (a rate of 0.0001 against a small
+        # amount converts to dust), and hypothesis fails a test whose examples are mostly filtered with
+        # FailedHealthCheck — intermittently, which is what made this look like a conversion bug.
+        return
     back = numbers.fx_convert(converted, Decimal(1) / rate)
     # Two quantisations at 4 decimal places, so the tolerance is relative to the magnitude plus one
     # unit of the last place; anything looser would hide a real conversion error.
@@ -63,9 +67,15 @@ def test_a_quantity_conversion_round_trips(quantity: Decimal, from_unit: str, to
     converted = numbers.convert_quantity(quantity, from_unit, to_unit)
     # Same scoping as the FX property: below one hundredth of a unit the stored quantum is the
     # dominant term, so a round trip is a statement about dust rather than about conversion.
-    assume(converted is not None and abs(converted) >= Decimal("0.01"))
+    # Vacuous cases return instead of being filtered out with `assume`: for a pair with a large factor
+    # (g -> t is 1e-6) most draws land under one hundredth of a unit, so the filter rejected the majority
+    # of examples and hypothesis failed the test intermittently with FailedHealthCheck rather than on an
+    # arithmetic counterexample. The property is unchanged; only the way impossible cases are skipped is.
+    if converted is None or abs(converted) < Decimal("0.01"):
+        return
     back = numbers.convert_quantity(converted, to_unit, from_unit)
-    assume(back is not None)
+    if back is None:
+        return
     tolerance = max(abs(quantity) * Decimal("0.002"), Decimal("0.01"))
     assert abs(back - quantity) <= tolerance, f"{quantity} {from_unit} -> {converted} {to_unit} -> {back}"
 
@@ -93,3 +103,36 @@ def test_days_between_points_the_way_the_dates_do(earlier: int, later: int):
     a, b = start + timedelta(days=earlier), start + timedelta(days=later)
     assert numbers.days_between(a, b) == later - earlier
     assert numbers.days_between(b, a) == earlier - later
+
+
+#: Every unit in the conversion table, so the sweep below covers pairs the strategy never draws.
+_ALL_UNITS = [unit for dimension in numbers.UNIT_TABLE.values() for unit in dimension]
+
+
+def test_every_unit_pair_round_trips_at_its_boundaries():
+    """The deterministic counterpart of the property above.
+
+    A randomised property proves nothing about the pairs it never draws, and a filtered property can pass
+    by drawing almost nothing. This walks every ordered pair that has a factor, at magnitudes on both
+    sides of the "below one hundredth of a unit" line the property scopes out, and asserts the same
+    tolerance. It is the test that would catch a wrong factor in the table.
+    """
+    quantities = [Decimal(value) for value in
+                  ("0.0001", "0.00011", "0.001", "0.0101", "0.1", "1", "10", "999.999",
+                   "1000000", "1234567.890123", "1000000000")]
+    checked = 0
+    for from_unit in _ALL_UNITS:
+        for to_unit in _ALL_UNITS:
+            if numbers.unit_factor(from_unit, to_unit) is None:
+                continue
+            for quantity in quantities:
+                converted = numbers.convert_quantity(quantity, from_unit, to_unit)
+                if converted is None or abs(converted) < Decimal("0.01"):
+                    continue
+                back = numbers.convert_quantity(converted, to_unit, from_unit)
+                assert back is not None, f"{quantity} {from_unit}->{to_unit} does not convert back"
+                tolerance = max(abs(quantity) * Decimal("0.002"), Decimal("0.01"))
+                assert abs(back - quantity) <= tolerance, (
+                    f"{quantity} {from_unit} -> {converted} {to_unit} -> {back}")
+                checked += 1
+    assert checked > 100, f"the sweep must actually exercise the table (checked {checked})"

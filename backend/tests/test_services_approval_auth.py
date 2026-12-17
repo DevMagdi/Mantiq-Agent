@@ -6,13 +6,16 @@ lets an unauthorised award through, and a weak session lets anyone claim to be a
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
 
 from app.core.errors import Forbidden, Unauthorized, ValidationFailed
 from app.db.models.entities import (
+    Approval,
     RFQ,
+    Approval,
     ApprovalChain,
     ApprovalLimit,
     Offer,
@@ -155,9 +158,11 @@ async def test_a_split_award_issues_one_purchase_order_per_supplier():
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
         offers = list((await session.execute(select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all())
-        split = [{"offer_id": row.id, "share": 0.6} for row in offers[:2]]
+        # The shares must add up to at most the whole request: 0.6 + 0.6 would award 120% of it.
+        split = [{"offer_id": offers[0].id, "share": 0.4}, {"offer_id": offers[1].id, "share": 0.6}]
         rows = await approval_service.request_approval(
-            session, tenant, rfq, offer_ids=[offer.id], amount=offer.total_base or 0, split=split)
+            session, tenant, rfq, offer_ids=[row.id for row in offers[:2]],
+            amount=sum((row.total_base or 0) for row in offers[:2]), split=split)
         for row in rows[:-1]:
             await approval_service.decide(session, tenant, row, decision="approve", comment="ok",
                                           user=await _user(session, _approver_email(row.approver_role)))
@@ -345,3 +350,84 @@ def test_generated_passwords_satisfy_the_policy():
     for _ in range(5):
         candidate = auth.generate_password()
         assert password_policy_errors(candidate, "user@example.com") == []
+
+
+# ------------------------------------------------------------------ the approved number
+# The approval is the ceiling for what gets ordered. These pin the two halves of that: a request for
+# less than the award commits is refused, and an award that would commit more than the approval says
+# is refused at the decision, not discovered afterwards in the ledger.
+async def test_requesting_approval_for_less_than_the_offer_commits_is_refused():
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq, offer = await _fresh_rfq(session, tenant)
+        commitment = Decimal(str(offer.total_base or 0))
+        assert commitment > 0
+        with pytest.raises(ValidationFailed) as refusal:
+            await approval_service.request_approval(
+                session, tenant, rfq, offer_ids=[offer.id], amount=commitment / 2)
+        assert "exceeds" in str(refusal.value).lower() or "less than" in str(refusal.value).lower()
+        await session.rollback()
+
+
+async def test_requesting_approval_for_an_offer_on_another_rfq_is_refused():
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq, _offer = await _fresh_rfq(session, tenant)
+        foreign = (await session.execute(
+            select(Offer).where(Offer.tenant_id == tenant.id, Offer.rfq_id != rfq.id)
+        )).scalars().first()
+        assert foreign is not None, "the demo data must carry an offer on another RFQ"
+        with pytest.raises(ValidationFailed):
+            await approval_service.request_approval(
+                session, tenant, rfq, offer_ids=[foreign.id],
+                amount=Decimal(str(foreign.total_base or 0)))
+        await session.rollback()
+
+
+async def test_a_split_that_awards_more_than_the_whole_request_is_refused():
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq, _offer = await _fresh_rfq(session, tenant)
+        offers = list((await session.execute(
+            select(Offer).where(Offer.rfq_id == rfq.id).order_by(Offer.total_base))).scalars().all())
+        assert len(offers) >= 2
+        problems = await approval_service.split_problems(
+            session, tenant, rfq,
+            [{"offer_id": offers[0].id, "share": 0.6}, {"offer_id": offers[1].id, "share": 0.6}])
+        assert [code for code, _reason in problems] == [approval_service.SPLIT_SHARE_INVALID]
+        await session.rollback()
+
+
+async def test_a_negative_or_zero_share_is_refused():
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq, offer = await _fresh_rfq(session, tenant)
+        for share in (-0.5, 0, 5):
+            problems = await approval_service.split_problems(
+                session, tenant, rfq, [{"offer_id": offer.id, "share": share}])
+            assert [code for code, _reason in problems] == [approval_service.SPLIT_SHARE_INVALID], share
+        await session.rollback()
+
+
+async def test_an_award_that_commits_more_than_was_approved_is_refused():
+    async with SessionLocal() as session:
+        tenant = await _tenant(session)
+        rfq, offer = await _fresh_rfq(session, tenant)
+        finance = await _user(session, "finance@nile.example.com")
+        approval = Approval(
+            tenant_id=tenant.id, rfq_id=rfq.id, approver_role="finance_approver", status="pending",
+            step_no=1, amount=Decimal("1000"), currency=rfq.currency, offer_id=offer.id,
+        )
+        session.add(approval)
+        await session.flush()
+        before = len((await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.rfq_id == rfq.id))).scalars().all())
+        result = await approval_service.decide(session, tenant, approval, decision="approve",
+                                               comment="", user=finance)
+        assert result["ok"] is False
+        assert result["codes"] == [approval_service.AWARD_EXCEEDS_APPROVED]
+        assert approval.status == "pending"
+        after = len((await session.execute(
+            select(PurchaseOrder).where(PurchaseOrder.rfq_id == rfq.id))).scalars().all())
+        assert after == before, "a refused award must not issue a purchase order"
+        await session.rollback()

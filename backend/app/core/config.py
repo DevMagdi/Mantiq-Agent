@@ -97,6 +97,12 @@ class Settings(BaseSettings):
     whatsapp_token: str = ""
     whatsapp_phone_id: str = ""
     whatsapp_verify_token: str = "verify-me"
+    #: Shared secret for the e-mail inbound webhook. WhatsApp and Twilio sign their payloads; an
+    #: e-mail relay has nothing to sign with, so the relay and this API share a key and the body is
+    #: HMAC-SHA256'd with it (`x-inbound-signature`). Empty in dev, where the relay is a local script;
+    #: required in staging and production, where an unsigned webhook is a stranger writing into a
+    #: tenant's pipeline.
+    inbound_email_secret: str = ""
     whatsapp_app_secret: str = ""
     # A published WhatsApp Flow id gives suppliers a structured quote form; without one the
     # provider falls back to an approved template that asks for the same three numbers.

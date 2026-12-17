@@ -38,7 +38,7 @@ async def test_a_message_sent_event_is_never_dispatched_again():
             session.add(event)
             await session.commit()
             counts = await outbox_dispatch.dispatch(session)
-            assert counts == {"sent": 0, "retrying": 0, "dead": 0, "deferred": 0}, counts
+            assert counts == {"sent": 0, "retrying": 0, "dead": 0, "deferred": 0, "expired": 0}, counts
             await session.refresh(event)
             assert event.status == "pending" and event.attempts == 0
         assert not sink.messages, "a message.sent event was delivered a second time"
