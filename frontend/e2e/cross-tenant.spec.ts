@@ -60,6 +60,11 @@ test.describe("tenant isolation in the browser", () => {
     // so no anchor carries a row's address. The proof is therefore the list this page's own
     // session received - which is also exactly what a cached query or a wrong tenant id would have
     // to get wrong in order to leak the row.
+    const boardResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" && new URL(response.url()).pathname === "/api/v1/rfqs/board",
+      { timeout: 30_000 },
+    );
     const listResponse = page.waitForResponse(
       (response) =>
         response.request().method() === "GET" && new URL(response.url()).pathname === "/api/v1/rfqs",
@@ -76,6 +81,13 @@ test.describe("tenant isolation in the browser", () => {
     if (!ownCode) throw new Error("the second tenant's own RFQ list came back empty, so this proves nothing");
     expect(ownCodes).toContain(foreign.code);
     expect(own.items.map((item) => item.id)).not.toContain(foreign.id);
+
+    // The board is the view this page actually opens, and it loads its own endpoint: the row ids
+    // are in that payload too, so a leak there is checked the same way rather than assumed absent.
+    const board = (await (await boardResponse).json()) as { columns: Record<string, { id: string }[]> };
+    const boardIds = Object.values(board.columns).flat().map((row) => row.id);
+    expect(boardIds.length).toBeGreaterThan(0);
+    expect(boardIds).not.toContain(foreign.id);
 
     // And the screen shows that list, not an empty shell: the second tenant's own row is on it.
     await expect(page.getByText(ownCode, { exact: false }).first()).toBeVisible();
