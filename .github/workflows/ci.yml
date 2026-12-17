@@ -71,6 +71,11 @@ jobs:
       - name: Tests with coverage
         env:
           DATABASE_URL: sqlite+aiosqlite:///./ci.db
+          # The suite refuses to pick a database by accident: the SQLite fallback has no row-level
+          # security, so a run on it proves nothing about tenant isolation and has to be asked for by
+          # name. This job is deliberately the fallback (dialect and unit work); the policies are the
+          # `postgres-suite` job's business.
+          PROCUREAI_TESTS_ALLOW_SQLITE: "1"
           SECRET_KEY: ci-secret-key-0123456789abcdef0123456789
           LLM_PROVIDER: fake
           RATE_LIMIT_ENABLED: "false"

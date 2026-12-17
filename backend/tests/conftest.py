@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -20,6 +21,22 @@ _PREPARED_POSTGRES = os.environ.get("TEST_DATABASE_PREPARED") == "1"
 if _PREPARED_POSTGRES and not os.environ.get("DATABASE_URL", "").startswith("postgresql"):
     raise RuntimeError(
         "TEST_DATABASE_PREPARED=1 requires DATABASE_URL to point at the prepared PostgreSQL database"
+    )
+
+#: SQLite is still a supported backend for this suite - three branches are landing on it - but it has
+#: no row-level security, so a run on it proves nothing about tenant isolation and a fixture that
+#: writes unbound passes there and fails in a deployment. It therefore has to be asked for by name:
+#: either point the suite at the prepared PostgreSQL (the production shape) or say, in the
+#: environment, that this run is deliberately the fallback.
+_ALLOW_SQLITE = os.environ.get("PROCUREAI_TESTS_ALLOW_SQLITE") == "1"
+if not _PREPARED_POSTGRES and not _ALLOW_SQLITE:
+    raise RuntimeError(
+        "This suite refuses to guess which database to run against, because the two shapes mean "
+        "different things and one of them cannot see tenant-isolation bugs at all.\n"
+        "  production shape (row-level security in force): set DATABASE_URL to the prepared "
+        "PostgreSQL and TEST_DATABASE_PREPARED=1, as ci.yml job `postgres-suite` does.\n"
+        "  SQLite fallback (no policies, for the dialect and unit work): set "
+        "PROCUREAI_TESTS_ALLOW_SQLITE=1 on purpose."
     )
 
 os.environ.update({
@@ -66,11 +83,21 @@ from sqlalchemy import select  # noqa: E402
 
 from app.core.config import settings  # noqa: E402
 from app.db.models.entities import Tenant, User  # noqa: E402
-from app.db.session import SessionLocal, bind_tenant  # noqa: E402
+from app.db.session import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services.bootstrap import bootstrap  # noqa: E402
 from app.services.migrations import upgrade_sync  # noqa: E402
 from app.services.seed import seed_demo  # noqa: E402
+
+# The tenant-bound session helper the whole suite now goes through. Imported from the tests directory
+# so it resolves whether the run starts at `backend/` or at the repository root.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tenant_db  # noqa: E402
+
+# A tenant-scoped write on an unbound session is refused by the policies, which is loud; the read that
+# returns nothing is not, and that silence is what kept a hundred fixtures green on SQLite. The guard
+# makes the write fail in the test that caused it, in the prepared shape only.
+tenant_db.install_unbound_write_guard()
 
 DEMO_PASSWORD = "Demo!Pilot2026"
 
@@ -133,6 +160,24 @@ async def _assert_database_is_prepared() -> None:
                 ) from exc
             if not tenants:
                 raise RuntimeError("TEST_DATABASE_PREPARED=1 but the database holds no tenant")
+            # A URL that merely starts with "postgresql" proves nothing: the owner connection (and
+            # any superuser or BYPASSRLS role) is exempt from every policy, so the whole suite would
+            # pass on it while proving nothing about tenant isolation. Assert the property that makes
+            # the run meaningful, the way test_unauthenticated_paths_bind_their_tenant.py does.
+            user, bypass, superuser, owner = (await connection.execute(text(
+                "SELECT current_user, "
+                "(SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user), "
+                "(SELECT rolsuper FROM pg_roles WHERE rolname = current_user), "
+                "(SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database())"
+            ))).one()
+            if bypass or superuser or user == owner:
+                raise RuntimeError(
+                    f"TEST_DATABASE_PREPARED=1 but the suite is connected as {user!r}, which is "
+                    f"exempt from row-level security (database owner={owner!r}, bypassrls={bypass}, "
+                    f"superuser={superuser}). Every policy would be skipped and a green run would "
+                    f"prove nothing; point DATABASE_URL at the least-privilege login role "
+                    f"(procureai_login) instead."
+                )
     finally:
         await probe.dispose()
 
@@ -155,6 +200,18 @@ async def client() -> httpx.AsyncClient:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
         yield ac
+
+
+@pytest_asyncio.fixture
+async def db():
+    """A session bound to the demo tenant (nile).
+
+    The shape most read-backs want: the services wrote through the API, and the assertion needs to see
+    the rows. A session opened with a bare ``SessionLocal()`` would return nothing here and raise
+    nothing, which reads exactly like "the service wrote nothing".
+    """
+    async with tenant_db.bound_session(slug=tenant_db.DEMO_TENANT_SLUG) as session:
+        yield session
 
 
 async def _login(client: httpx.AsyncClient, email: str) -> dict:
@@ -231,7 +288,7 @@ async def second_tenant() -> Tenant:
             await session.flush()
             # The user row is tenant-scoped: under row-level security an unbound session cannot insert
             # it, so the fixture binds the tenant it just created before writing anything into it.
-            await bind_tenant(session, tenant.id)
+            await tenant_db.bind(session, tenant.id)
             user = User(tenant_id=tenant.id, email="owner@isolation.example.com",
                         full_name="Isolation Owner", primary_role="admin", roles=["admin"],
                         is_superadmin=False, is_active=True, hashed_password="")
@@ -255,22 +312,32 @@ async def _no_tenant_email_config_leaks():
     Several suites save a real sender to prove delivery; left behind, the next test's "no sender" case
     passes a configured tenant and fails on a different assertion. Nothing seeds an email config, so
     clearing the table after each test restores the state every test expects.
+
+    This cleanup ran on one unbound session until the suite moved to the production shape, and there
+    it deleted nothing at all: under the tenant policies an unbound DELETE matches no row and raises
+    no error, so every one of these rows survived into the next test. It now visits each tenant on a
+    session bound to that tenant, which is the only way the policies will let it delete anything.
     """
     yield
     from app.db.models.entities import OutboxEvent, TenantEmailConfig, User
-    from app.db.session import SessionLocal
 
+    async with SessionLocal() as lookup:  # the tenant table is the one an unbound session may read
+        tenant_ids = [row[0] for row in (await lookup.execute(select(Tenant.id))).all()]
+    if not tenant_ids:
+        return
     async with SessionLocal() as session:
-        for row in (await session.execute(select(TenantEmailConfig))).scalars().all():
-            await session.delete(row)
-        # Queued notifications and edited preferences are the same hazard: a test that turns email off or
-        # sets quiet hours would change what the next test sends.
-        for row in (await session.execute(select(OutboxEvent))).scalars().all():
-            await session.delete(row)
-        for row in (await session.execute(select(User))).scalars().all():
-            if row.notification_prefs:
-                row.notification_prefs = {}
-        await session.commit()
+        for tenant_id in tenant_ids:
+            await tenant_db.bind(session, tenant_id)
+            for row in (await session.execute(select(TenantEmailConfig))).scalars().all():
+                await session.delete(row)
+            # Queued notifications and edited preferences are the same hazard: a test that turns email
+            # off or sets quiet hours would change what the next test sends.
+            for row in (await session.execute(select(OutboxEvent))).scalars().all():
+                await session.delete(row)
+            for row in (await session.execute(select(User))).scalars().all():
+                if row.notification_prefs:
+                    row.notification_prefs = {}
+            await session.commit()
 
 
 async def rfq_fixture(client, buyer, requester, *, title: str = "Route fixture") -> tuple[str, str, str]:
@@ -301,7 +368,10 @@ async def rfq_fixture(client, buyer, requester, *, title: str = "Route fixture")
     })
     assert created.status_code in {200, 201}, created.text
     rfq_id = created.json()["id"]
-    async with SessionLocal() as session:
+    # The rows this writes belong to the requester's tenant: under the policies an unbound session
+    # would match nothing here and the fixture would silently leave the RFQ in "draft".
+    tenant_id = requester["user"]["tenant"]["id"]
+    async with tenant_db.bound_session(tenant_id) as session:
         row = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
         row.status = "sent"
         for invitation in (await session.execute(
