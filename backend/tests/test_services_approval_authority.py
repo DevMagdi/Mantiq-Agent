@@ -15,7 +15,7 @@ from decimal import Decimal
 
 from sqlalchemy import func, select
 
-from app.core.audit import list_audit
+from app.services.audit import list_audit
 from app.db.models.entities import (
     RFQ,
     ApprovalChain,

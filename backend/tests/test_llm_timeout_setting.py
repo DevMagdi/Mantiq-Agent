@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.llm import providers
-from app.agents.llm.base import LLMMessage, LLMRequest
+from app.services.llm import providers
+from app.services.llm.base import LLMMessage, LLMRequest
 from app.core.config import Settings
 
 
@@ -61,7 +61,7 @@ async def test_the_http_client_uses_the_configured_timeout(monkeypatch, provider
 
 
 def test_the_platform_default_provider_uses_the_setting(monkeypatch):
-    from app.agents.llm import settings as llm_settings
+    from app.services.llm import settings as llm_settings
 
     monkeypatch.setattr(llm_settings, "llm_provider", "openai_compatible", raising=False)
     monkeypatch.setattr(llm_settings, "llm_api_key", "key", raising=False)
@@ -69,6 +69,6 @@ def test_the_platform_default_provider_uses_the_setting(monkeypatch):
     monkeypatch.setattr(llm_settings, "llm_base_url", "http://127.0.0.1:1/v1", raising=False)
     monkeypatch.setattr(llm_settings, "llm_timeout_seconds", 21.0, raising=False)
 
-    from app.agents.llm import default_provider
+    from app.services.llm import default_provider
 
     assert default_provider().timeout == 21.0

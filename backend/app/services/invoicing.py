@@ -636,7 +636,7 @@ async def void_invoice(session: AsyncSession, tenant: Tenant, invoice: SupplierI
     reversal is audited with the reason. A paid invoice cannot be voided — the money has left.
     """
 
-    from app.core.audit import audit
+    from app.services.audit import audit
     from app.services import budget as budget_service
 
     if invoice.status == "void":
@@ -673,7 +673,7 @@ async def issue_credit_note(session: AsyncSession, tenant: Tenant, invoice: Supp
     """
     from sqlalchemy import func, select
 
-    from app.core.audit import audit
+    from app.services.audit import audit
     from app.db.models.entities import SupplierCreditNote
     from app.services import budget as budget_service
     from app.services import numbers

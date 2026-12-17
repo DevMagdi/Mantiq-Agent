@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from app.core import crypto
+from app.services import crypto
 from app.core.config import settings
 from app.db.models.entities import Supplier, Tenant
 from app.db.session import SessionLocal
@@ -55,7 +55,7 @@ async def test_a_master_key_mismatch_withholds_pii_instead_of_raising():
 
 
 async def test_supplier_list_still_renders_when_pii_cannot_be_decrypted(client, manager):
-    from app.core import crypto as crypto_module
+    from app.services import crypto as crypto_module
 
     async with SessionLocal() as session:
         tenant, supplier = await _tenant_and_supplier(session)

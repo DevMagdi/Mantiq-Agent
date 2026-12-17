@@ -13,9 +13,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import registry
-from app.agents.guardrails import scan_untrusted, wrap_untrusted
-from app.agents.llm import llm_for
-from app.agents.llm.base import LLMMessage, LLMRequest
 from app.db.models.entities import (
     Attachment,
     ClarificationQuestion,
@@ -28,6 +25,9 @@ from app.db.models.entities import (
 from app.services import numbers
 from app.services.catalog_data import CATEGORIES, COLUMN_SYNONYMS, TAXONOMY
 from app.services.common import next_code
+from app.services.guardrails import scan_untrusted, wrap_untrusted
+from app.services.llm import llm_for
+from app.services.llm.base import LLMMessage, LLMRequest
 from app.services.taxonomy import Classifier, normalize_line, normalize_text
 
 log = logging.getLogger("procureai.intake")

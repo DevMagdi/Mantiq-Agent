@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import registry
-from app.core.audit import audit
+from app.services.audit import audit
 from app.db.models.entities import (
     RFQ,
     Offer,
@@ -117,13 +117,15 @@ async def _harden_budget(session: AsyncSession, tenant: Tenant, rfq: RFQ, po: Pu
                 raise budget_service.BudgetExceeded(
                     f"Order {po.code} for {po.amount} {po.currency} exceeds the grant on "
                     f"requisition {pr.code} ({ceiling} {budget.currency}) by "
-                    f"{numbers.money(numbers.money(po.amount) - ceiling)}: it needs its own grant."
+                    f"{numbers.money(numbers.money(po.amount) - ceiling)}: it needs its own grant.",
+                    code="budget_rule",
                 )
         else:
             raise budget_service.BudgetExceeded(
                 f"Order {po.code} for {po.amount} {po.currency} cannot be committed: budget "
                 f"{budget.code} has {decision['state']['available']} {budget.currency} available and "
-                f"is short {decision['shortfall']}. A budget override with a reason is required."
+                f"is short {decision['shortfall']}. A budget override with a reason is required.",
+                code="budget_rule",
             )
     # The reservation on the requisition is now carried by the order, not both.
     if pr.total_estimate and pr.total_estimate > 0:

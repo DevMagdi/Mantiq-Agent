@@ -14,10 +14,10 @@ import uuid
 from sqlalchemy import select
 
 from app.adapters.base import InboundMessage
-from app.agents.llm.base import LLMResponse
 from app.db.models.entities import RFQ, RFQSupplier, Supplier, Tenant
 from app.db.session import SessionLocal
 from app.services import extraction
+from app.services.llm.base import LLMResponse
 from app.services.suppliers import contact_pii, primary_contact
 
 MIXED_CURRENCY = "Unit price USD 430 per ton (about 21,000 EGP at today's rate). Lead time 20 days."

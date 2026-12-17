@@ -19,9 +19,9 @@ from app.api.deps import (
     require,
 )
 from app.api.v1.pagination import Page, paged
-from app.core.audit import audit, list_audit, verify_chain
+from app.services.audit import audit, list_audit, verify_chain
 from app.core.config import settings
-from app.core.crypto import encrypt_text
+from app.services.crypto import encrypt_text
 from app.core.errors import NotFound, ValidationFailed
 from app.db.models.entities import (
     AgentRun,
@@ -461,7 +461,7 @@ async def delete_integration(kind: str, ctx: Context = Depends(require("admin:in
                 entity_id=kind, after={"kind": kind}, ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
     if kind == "llm":
-        from app.agents.llm import clear_cache
+        from app.services.llm import clear_cache
 
         clear_cache()
     return {"ok": True, "kind": kind}
@@ -571,7 +571,7 @@ async def put_llm_config(payload: LlmConfigIn, ctx: Context = Depends(require("a
                                monthly_token_budget=payload.monthly_token_budget)
     ctx.session.add(config)
     await ctx.session.flush()
-    from app.agents.llm import clear_cache
+    from app.services.llm import clear_cache
 
     clear_cache()
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="llm.configured", actor_id=ctx.user_id,

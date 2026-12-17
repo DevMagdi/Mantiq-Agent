@@ -25,7 +25,7 @@ from app.db.models.entities import (
     SupplierPortalToken,
     WebFormToken,
 )
-from app.services import documents, messages, numbers
+from app.services import documents, numbers, text_catalog
 from app.services.suppliers import contact_pii
 
 log = logging.getLogger(__name__)
@@ -217,7 +217,7 @@ def _msg(key: str, tenant=None) -> str:  # noqa: ANN001
     """The sentence for a supplier-facing failure, in the tenant's language, from the catalogue."""
     # A token that has not resolved to a tenant yet still gets a sentence, in Arabic: the product's
     # first language, and never English prose inside an Arabic portal.
-    return messages.render(key, documents.language(tenant) if tenant is not None else "ar")
+    return text_catalog.message(key, documents.language(tenant) if tenant is not None else "ar")
 
 
 def _mask(value: str) -> str:

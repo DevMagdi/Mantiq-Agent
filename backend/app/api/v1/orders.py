@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 
 from app.api.deps import Context, require, tenant_row
 from app.api.v1.pagination import Page, paged
-from app.core.audit import audit
+from app.services.audit import audit
 from app.core.errors import Conflict, ValidationFailed
 from app.db.models.entities import (
     RFQ,

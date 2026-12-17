@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.audit import audit as audit_event
+from app.services.audit import audit as audit_event
 from app.core.errors import ValidationFailed
 from app.core.rbac import has_permission
 from app.db.models.entities import (

@@ -10,9 +10,9 @@ import re
 from decimal import Decimal
 from typing import Any
 
-from app.agents.llm.base import LLMRequest, LLMResponse
 from app.services import numbers
 from app.services.catalog_data import COLUMN_SYNONYMS as _CATALOG_COLUMN_SYNONYMS
+from app.services.llm.base import LLMRequest, LLMResponse
 
 MISSING_QUESTIONS = {
     "grade": ("What steel grade / material grade is required?", "إيه درجة الصلب / الخامة المطلوبة؟"),

@@ -66,7 +66,7 @@ async def _scene(session, *, start: int = 0, end: int = 24, phone: str = "+20100
         await upsert_contact(session, tenant, supplier, name="Voice Contact",
                              email=f"voice.{supplier.id[:6]}@example.com", phone=phone)
     else:
-        from app.core.crypto import encrypt_text
+        from app.services.crypto import encrypt_text
 
         contact.phone, contact.key_id = await encrypt_text(session, tenant, phone)
         contact.email_opt_in = True
@@ -164,7 +164,7 @@ async def test_call_without_a_phone_number_is_refused():
     async with SessionLocal() as session:
         tenant, rfq, supplier = await _scene(session)
         contact = await primary_contact(session, tenant, supplier.id)
-        from app.core.crypto import encrypt_text
+        from app.services.crypto import encrypt_text
 
         contact.phone, contact.key_id = await encrypt_text(session, tenant, "")
         await session.flush()
@@ -182,7 +182,7 @@ async def test_no_answer_is_recorded_without_a_recording_or_offer():
                                (f"+20100000{n:04d}" for n in range(10000))
                                if sum(ord(c) for c in candidate) % 7 == 0)
         contact = await primary_contact(session, tenant, supplier.id)
-        from app.core.crypto import encrypt_text
+        from app.services.crypto import encrypt_text
 
         contact.phone, contact.key_id = await encrypt_text(session, tenant, no_answer_phone)
         await session.flush()

@@ -9,7 +9,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import SupplierCandidateData
-from app.core.crypto import decrypt_text, encrypt_text
+from app.services.crypto import decrypt_text, encrypt_text
 from app.db.models.entities import (
     Supplier,
     SupplierCertification,

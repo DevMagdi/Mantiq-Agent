@@ -25,7 +25,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.audit import audit
+from app.services.audit import audit
 from app.db.models.entities import (
     AuditLog,
     ChannelMessage,

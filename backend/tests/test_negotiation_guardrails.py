@@ -13,7 +13,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.agents import policy_engine as pe
+from app.services import policy_engine as pe
 
 TARGET = Decimal("20000")
 WALKWAY = Decimal("22000")

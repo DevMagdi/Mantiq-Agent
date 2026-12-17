@@ -129,7 +129,7 @@ class LLMProvider(Protocol):
 class MeteredLLM:
     """Decorator adding latency, cost and usage metering to any provider.
 
-    The concrete subclass in :mod:`app.agents.llm` persists the usage event; this
+    The concrete subclass in :mod:`app.services.llm` persists the usage event; this
     layer stays free of database imports so it can wrap pure providers in tests.
     """
 

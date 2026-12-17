@@ -7,18 +7,18 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.llm.base import LLMProvider, LLMRequest, LLMResponse, MeteredLLM
-from app.agents.llm.fake import FakeLLM
-from app.agents.llm.providers import (
+from app.core.config import settings
+from app.services.crypto import decrypt_text
+from app.core.providers import ProviderNotConfigured
+from app.db.base import utcnow
+from app.db.models.entities import LlmProviderConfig, Tenant, UsageEvent
+from app.services.llm.base import LLMProvider, LLMRequest, LLMResponse, MeteredLLM
+from app.services.llm.fake import FakeLLM
+from app.services.llm.providers import (
     ANTHROPIC_DEFAULT_BASE,
     AnthropicProvider,
     OpenAICompatibleProvider,
 )
-from app.core.config import settings
-from app.core.crypto import decrypt_text
-from app.core.providers import ProviderNotConfigured
-from app.db.base import utcnow
-from app.db.models.entities import LlmProviderConfig, Tenant, UsageEvent
 
 log = logging.getLogger("procureai.llm")
 

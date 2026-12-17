@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from sqlalchemy import select, text
 
-from app.core.audit import audit, verify_chain
+from app.services.audit import audit, verify_chain
 from app.db.models.entities import AuditLog, Tenant
 from app.db.session import SessionLocal
 

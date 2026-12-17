@@ -119,14 +119,14 @@ async def test_a_tenant_without_a_sender_goes_dead_with_the_reason_instead_of_re
 
 
 async def test_an_english_tenant_gets_the_english_template():
-    from app.services import notifications
-    subject, body = notifications.render("en", "budget.override",
+    from app.services import text_catalog
+    subject, body = text_catalog.notification("en", "budget.override",
                                          {"reference": "PR-7", "amount": "12,000 EGP"})
     assert subject == "A budget override was granted"
     assert "PR-7" in body and "12,000 EGP" in body
-    ar_subject, ar_body = notifications.render("ar", "budget.override",
+    ar_subject, ar_body = text_catalog.notification("ar", "budget.override",
                                               {"reference": "PR-7", "amount": "12,000 EGP"})
     assert ar_subject != subject and "PR-7" in ar_body
     # An unknown key still produces a readable message rather than an empty one.
-    subject, body = notifications.render("ar", "something.new", body="نص")
+    subject, body = text_catalog.notification("ar", "something.new", body="نص")
     assert subject and "نص" in body

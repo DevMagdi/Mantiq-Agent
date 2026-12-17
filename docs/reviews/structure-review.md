@@ -125,15 +125,20 @@ over 38 handlers. Shape: split by concern — `rfq.py` (CRUD, board, detail), `r
 `tenant_row` and one router prefix. Risk: low behaviourally (routes register by path); the check is
 that the OpenAPI path set is identical before and after.
 
-### P3 — the outbox commits inside the service
+### P3 — the outbox commits inside the service — CORRECTED: the proposal below was wrong
 
-`app/services/outbox_dispatch.py:190` commits, and so does `app/services/bootstrap.py:359`. Every
-other service leaves the commit to the route (134 of the 148 `commit()` calls are in `app/api`, 12 in
+`app/services/outbox_dispatch.py:209` commits once per event inside the pass, and
+`app/services/bootstrap.py:359` commits once at the end of a bootstrap run. Every other service leaves
+the commit to its caller (134 of the 148 `commit()` calls are in `app/api`, 12 in
 `cli.py`/`main.py`/the worker, and these two in services).
-Cost: "a service call never commits" is a useful invariant and it is not quite true; a future caller
-inside a request would commit another service's half-finished work. Shape: the worker
-(`app/workers/tasks.py`) owns the transaction and the service returns its report. Risk: low — the
-outbox is only called by the worker today, and `test_outbox_worker.py` covers it.
+
+The original proposal here was to move the outbox commit to the worker. That was wrong, and the code
+says why: the send has already left the process when the row is marked published, so a commit that
+happens once per pass would re-send the whole batch after a crash between the send and the commit.
+At-most-once for a delivered batch is worth more than a uniform commit boundary. The property is now
+pinned by `tests/test_outbox_commit_boundary.py` (a pass that dies mid-way: the delivered event is
+durable, the one in flight is still pending), which fails if the per-event commit is replaced by a
+flush. `bootstrap` commits once at the end of its own job and is not called inside a request.
 
 ### P4 — two bilingual catalogues with the same shape
 

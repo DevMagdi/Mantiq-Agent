@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Context, current_context, get_session_dep, require
-from app.core.audit import audit
+from app.services.audit import audit
 from app.core.config import settings
 from app.core.errors import Conflict, Forbidden, NotFound
 from app.core.rate_limit import check as rate_check
