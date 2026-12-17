@@ -14,10 +14,10 @@ import uuid
 from sqlalchemy import select
 
 from app.adapters.base import InboundMessage
-from app.agents.llm.base import LLMResponse
 from app.db.models.entities import RFQ, RFQSupplier, Supplier, Tenant
 from app.db.session import SessionLocal
 from app.services import extraction
+from app.services.llm.base import LLMResponse
 from app.services.suppliers import contact_pii, primary_contact
 
 MIXED_CURRENCY = "Unit price USD 430 per ton (about 21,000 EGP at today's rate). Lead time 20 days."
@@ -46,11 +46,16 @@ async def main() -> None:
 
         invites = list((await session.execute(select(RFQSupplier))).scalars().all())
         if not invites:  # the demo tenant exists but has no RFQ yet
+            # Say which path was taken: a green run that only worked because of this fallback will
+            # fail on the next database, and the log is the only place that distinction shows up.
+            print("seed_drawer_fixture: no invites in the demo tenant, running seed_demo (fallback)", flush=True)
             from app.services.seed import seed_demo
 
             await seed_demo(session, tenant, demo_password="Demo!Pilot2026")
             await session.commit()
             invites = list((await session.execute(select(RFQSupplier))).scalars().all())
+        else:
+            print(f"seed_drawer_fixture: using the demo seed's invites (invite path), {len(invites)} found", flush=True)
 
         fixtures = []
         # Two fixtures: one for the Arabic screenshot of the undecided state, one that the English
@@ -92,6 +97,9 @@ async def main() -> None:
 
         out = {"fixtures": fixtures}
         path = os.environ.get("SEED_OUT", "/tmp/mantiq/frontend/e2e/.seeded-rfq.json")
+        # The default path is a directory nothing creates on a fresh box; CI points SEED_OUT at the
+        # checkout. Either way the write must not be the thing that fails after the seeding worked.
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(out, handle, ensure_ascii=False)
         print(json.dumps(out, ensure_ascii=False))

@@ -214,16 +214,16 @@ async def _send_message(session: AsyncSession, tenant: Tenant, ctx: ToolContext,
     policy engine that gates a drafted counter-offer (walk-away, round cap, concessions, competitor
     disclosure, consent, hours), and the message is not sent when the decision is not `send`.
     """
-    from app.agents.guardrails import (
+    from app.db.models.entities import Offer, RFQSupplier
+    from app.services.guardrails import (
         commitment_intent,
         competitor_references,
         currency_amounts,
         scan_untrusted,
     )
-    from app.agents.policy_engine import Draft, PolicyContext, PolicySpec, evaluate_outgoing
-    from app.db.models.entities import Offer, RFQSupplier
     from app.services.messaging import opt_in_status, send_message
     from app.services.negotiation import next_round, policy_for
+    from app.services.policy_engine import Draft, PolicyContext, PolicySpec, evaluate_outgoing
 
     rfq = (await session.execute(select(RFQ).where(RFQ.id == data.rfq_id))).scalar_one()
     supplier = (await session.execute(select(Supplier).where(Supplier.id == data.supplier_id))).scalar_one()

@@ -9,13 +9,12 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import func, select
 
-from app.api.deps import Context, require
+from app.api.deps import Context, require, tenant_row
 from app.api.v1.pagination import Page, paged
-from app.core.audit import audit
-from app.core.errors import Conflict, NotFound, ValidationFailed
+from app.core.errors import Conflict, ValidationFailed
 from app.db.models.entities import (
     RFQ,
     GoodsReceipt,
@@ -24,6 +23,7 @@ from app.db.models.entities import (
     SupplierInvoice,
 )
 from app.services import invoicing, numbers, po_send, receiving
+from app.services.audit import audit
 from app.services.po import export_to_erp, po_excel, po_pdf
 
 log = logging.getLogger("procureai.api.orders")
@@ -40,31 +40,18 @@ PO_STATUS_LABELS = {
 
 
 async def _tenant_po(ctx: Context, po_id: str) -> PurchaseOrder:
-    po = (await ctx.session.execute(
-        select(PurchaseOrder).where(PurchaseOrder.id == po_id, PurchaseOrder.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not po:
-        raise NotFound("Purchase order not found.")
-    return po
+    return await tenant_row(ctx.session, PurchaseOrder, po_id, tenant_id=ctx.tenant_id,
+                            message="Purchase order not found.")
 
 
 async def _tenant_invoice(ctx: Context, invoice_id: str) -> SupplierInvoice:
-    invoice = (await ctx.session.execute(
-        select(SupplierInvoice).where(SupplierInvoice.id == invoice_id,
-                                      SupplierInvoice.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not invoice:
-        raise NotFound("Invoice not found.")
-    return invoice
+    return await tenant_row(ctx.session, SupplierInvoice, invoice_id, tenant_id=ctx.tenant_id,
+                            message="Invoice not found.")
 
 
 async def _tenant_receipt(ctx: Context, receipt_id: str) -> GoodsReceipt:
-    receipt = (await ctx.session.execute(
-        select(GoodsReceipt).where(GoodsReceipt.id == receipt_id, GoodsReceipt.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not receipt:
-        raise NotFound("Goods receipt not found.")
-    return receipt
+    return await tenant_row(ctx.session, GoodsReceipt, receipt_id, tenant_id=ctx.tenant_id,
+                            message="Goods receipt not found.")
 
 
 def _line_view(line: dict) -> dict:
@@ -316,6 +303,11 @@ async def confirm_receipt(receipt_id: str, payload: ConfirmationIn,
 
 
 # ------------------------------------------------------------------ invoices & 3-way match
+#: The schema's own bounds: money is Numeric(18, 4), quantity Numeric(18, 6).
+MAX_AMOUNT = numbers.MAX_AMOUNT
+MAX_QUANTITY = numbers.MAX_QUANTITY
+
+
 def _decimal_text(value: str, *, field: str, positive: bool = False) -> str:
     """A money or quantity field that must be a number the ledger can hold."""
     parsed = numbers.parse_decimal(value)
@@ -323,6 +315,11 @@ def _decimal_text(value: str, *, field: str, positive: bool = False) -> str:
         raise ValueError(f"{field} must be a decimal number")
     if parsed < 0:
         raise ValueError(f"{field} must not be negative")
+    limit = MAX_QUANTITY if field == "quantity" else MAX_AMOUNT
+    if abs(parsed) >= limit:
+        # `parse_decimal` reads "1e999999" as a Decimal the ledger cannot quantize, and the quantize
+        # raised InvalidOperation — a 500 for a typo. The bound is the column's, not a round number.
+        raise ValueError(f"{field} is out of range (the largest this system holds is {limit})")
     if positive and parsed == 0:
         raise ValueError(f"{field} must be greater than zero")
     return str(parsed)
@@ -350,6 +347,16 @@ class InvoiceLineIn(BaseModel):
     @classmethod
     def _unit_price_is_a_number(cls, value: str) -> str:
         return _decimal_text(value, field="unit_price")
+
+    @model_validator(mode="after")
+    def _line_total_fits(self) -> InvoiceLineIn:
+        # quantity * unit_price is what the invoice stores and the match compares. Two values each just
+        # under their own bound multiply to about 1e26, and the quantize on that product raises — the 500
+        # this bound exists to prevent.
+        total = numbers.parse_decimal(self.quantity) * numbers.parse_decimal(self.unit_price)
+        if abs(total) >= MAX_AMOUNT:
+            raise ValueError("quantity times unit_price is out of range")
+        return self
 
 
 class InvoiceIn(BaseModel):

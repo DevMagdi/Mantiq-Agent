@@ -21,7 +21,6 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.audit import audit
 from app.db.models.entities import (
     RFQ,
     AssistantSession,
@@ -34,6 +33,7 @@ from app.db.models.entities import (
     User,
 )
 from app.services import comparison, inbox, invoicing, numbers, p2p
+from app.services.audit import audit
 from app.services.features import is_enabled
 from app.services.intake import intake_free_text
 

@@ -49,6 +49,8 @@ ingress:
 # Secrets are referenced, never templated: create them with `kubectl create secret` or an
 # external secret operator. Required keys: SECRET_KEY, ENCRYPTION_MASTER_KEY, DATABASE_URL.
 existingSecret: procureai-secrets
+  # When config.APP_ENV is staging or production, the secret must also carry
+  # INBOUND_EMAIL_SECRET: the e-mail webhook refuses an unsigned post without it.
 
 config:
   APP_ENV: production

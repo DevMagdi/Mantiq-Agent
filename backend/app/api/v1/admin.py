@@ -19,9 +19,7 @@ from app.api.deps import (
     require,
 )
 from app.api.v1.pagination import Page, paged
-from app.core.audit import audit, list_audit, verify_chain
 from app.core.config import settings
-from app.core.crypto import encrypt_text
 from app.core.errors import NotFound, ValidationFailed
 from app.db.models.entities import (
     AgentRun,
@@ -43,8 +41,10 @@ from app.db.models.entities import (
     User,
 )
 from app.services import analytics, features
+from app.services.audit import audit, list_audit, verify_chain
 from app.services.billing_helpers import generate_invoice
 from app.services.common import usage_summary
+from app.services.crypto import encrypt_text
 from app.services.portal import form_view, portal_view, submit_form, submit_portal
 
 log = logging.getLogger("procureai.api.admin")
@@ -85,6 +85,13 @@ async def savings_buyer(ctx: Context = Depends(require("report:read"))):
 
 @router.get("/analytics/export", summary="Export the analytics workbook (Excel)")
 async def export_analytics(ctx: Context = Depends(require("report:read"))):
+    """Deliberately `report:read`, which the requester and warehouse roles hold.
+
+    The workbook is aggregate spend and price trend by category, plant and supplier — the same figures
+    the dashboard shows those roles on screen. It carries no supplier contact data, no offer-level
+    detail and no cost-centre breakdown, so the export does not widen what the role can already see.
+    If a future column would, it belongs behind a different permission, not behind this one.
+    """
     data = await analytics.report_excel(ctx.session, ctx.tenant)
     return Response(content=data,
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -461,7 +468,7 @@ async def delete_integration(kind: str, ctx: Context = Depends(require("admin:in
                 entity_id=kind, after={"kind": kind}, ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
     if kind == "llm":
-        from app.agents.llm import clear_cache
+        from app.services.llm import clear_cache
 
         clear_cache()
     return {"ok": True, "kind": kind}
@@ -571,7 +578,7 @@ async def put_llm_config(payload: LlmConfigIn, ctx: Context = Depends(require("a
                                monthly_token_budget=payload.monthly_token_budget)
     ctx.session.add(config)
     await ctx.session.flush()
-    from app.agents.llm import clear_cache
+    from app.services.llm import clear_cache
 
     clear_cache()
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="llm.configured", actor_id=ctx.user_id,
@@ -720,7 +727,7 @@ async def execute_erasure(request_id: str, ctx: Context = Depends(require("setti
 
 
 @router.get("/data-export", summary="Data-subject export (JSON bundle)")
-async def data_export(ctx: Context = Depends(require("settings:read")), subject_email: str = Query(...)):
+async def data_export(ctx: Context = Depends(require("settings:update")), subject_email: str = Query(...)):
     from app.services.privacy import export_subject_data
 
     data = await export_subject_data(ctx.session, ctx.tenant, subject_email)

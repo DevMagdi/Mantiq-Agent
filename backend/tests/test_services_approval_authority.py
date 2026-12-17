@@ -15,7 +15,6 @@ from decimal import Decimal
 
 from sqlalchemy import func, select
 
-from app.core.audit import list_audit
 from app.db.models.entities import (
     RFQ,
     ApprovalChain,
@@ -28,6 +27,7 @@ from app.db.models.entities import (
 )
 from app.db.session import SessionLocal
 from app.services import approval as approval_service
+from app.services.audit import list_audit
 from tests.conftest import unique
 
 DEMO_PASSWORD = "Demo!Pilot2026"

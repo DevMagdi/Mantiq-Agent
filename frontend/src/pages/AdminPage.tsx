@@ -212,7 +212,6 @@ function UsersPanel({ lang }: { lang: AppLang }) {
         body={t("admin.users.deactivateConfirmBody")}
         confirmLabel={t("admin.users.deactivate")}
         cancelLabel={t("common.cancel")}
-        busy={toggle.isPending}
       >
         <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 text-sm text-ink">
           {deactivating ? `${deactivating.full_name} · ${deactivating.email}` : ""}

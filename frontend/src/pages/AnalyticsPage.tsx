@@ -17,7 +17,7 @@ import {
 import { PageHeading } from "@/components/Shell";
 import { Card, CardHeader, EmptyState, ErrorState, LoadingBlock, Progress, useToast } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
-import { compact, money, num, percent } from "@/lib/format";
+import { compact, formatRange, money, num, percent } from "@/lib/format";
 import type { AppLang } from "@/i18n";
 
 type SpendPayload = {
@@ -150,7 +150,7 @@ export default function AnalyticsPage() {
               <div key={point.period} className="rounded-md border border-line p-2 text-xs">
                 <p className="text-ink-muted">{`T+${point.period}`}</p>
                 <p className="tabular font-semibold text-ink">{num(point.forecast, lang, 0)}</p>
-                <p className="text-2xs text-ink-subtle">{`${num(point.lower, lang, 0)} – ${num(point.upper, lang, 0)}`}</p>
+                <p className="text-2xs text-ink-subtle">{formatRange(num(point.lower, lang, 0), num(point.upper, lang, 0))}</p>
               </div>
             ))}
           </div>

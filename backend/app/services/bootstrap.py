@@ -8,7 +8,6 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.audit import audit
 from app.core.config import REPO_DIR, settings
 from app.core.rbac import ROLE_PERMISSIONS, role_definitions
 from app.core.security import hash_password, password_policy_errors, random_password
@@ -31,6 +30,7 @@ from app.db.models.entities import (
     UnitConversion,
     User,
 )
+from app.services.audit import audit
 from app.services.catalog_data import (
     CATEGORIES,
     COUNTRY_CALL_POLICIES,

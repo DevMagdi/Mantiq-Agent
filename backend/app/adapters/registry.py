@@ -15,6 +15,7 @@ Rules, in order of importance:
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from app.adapters.email import FakeEmailProvider, SmtpEmailProvider
@@ -60,124 +61,158 @@ def _refuse_or_fake(adapter: str, selection: str, missing: list[str], fake: Any)
     return fake
 
 
-def build(name: str) -> Any:
-    """Resolve one adapter. Raises `ProviderNotConfigured` instead of faking in prod/staging."""
-    if name == "email":
-        if settings.email_provider == "smtp":
-            missing = _missing(("SMTP_HOST", settings.smtp_host),
-                               ("SMTP_FROM", settings.smtp_from))
-            if not missing:
-                return SmtpEmailProvider(settings.smtp_host, settings.smtp_port, settings.smtp_user,
-                                         settings.smtp_password, settings.smtp_from)
-            return _refuse_or_fake("email", "EMAIL_PROVIDER=smtp", missing, FakeEmailProvider())
-        return _unconfigured("email", "EMAIL_PROVIDER", FakeEmailProvider())
+def _build_email() -> Any:
+    if settings.email_provider == "smtp":
+        missing = _missing(("SMTP_HOST", settings.smtp_host),
+                           ("SMTP_FROM", settings.smtp_from))
+        if not missing:
+            return SmtpEmailProvider(settings.smtp_host, settings.smtp_port, settings.smtp_user,
+                                     settings.smtp_password, settings.smtp_from)
+        return _refuse_or_fake("email", "EMAIL_PROVIDER=smtp", missing, FakeEmailProvider())
+    return _unconfigured("email", "EMAIL_PROVIDER", FakeEmailProvider())
 
-    if name == "whatsapp":
-        provider = (settings.whatsapp_provider or "fake").lower()
-        if provider == "cloud_api":
-            missing = _missing(("WHATSAPP_TOKEN", settings.whatsapp_token),
-                               ("WHATSAPP_PHONE_ID", settings.whatsapp_phone_id))
-            if not missing:
-                return CloudWhatsAppProvider(settings.whatsapp_token, settings.whatsapp_phone_id,
-                                             settings.whatsapp_app_secret,
-                                             settings.whatsapp_quote_flow_id)
-            return _refuse_or_fake("whatsapp", "WHATSAPP_PROVIDER=cloud_api", missing,
-                                   FakeWhatsAppProvider(settings.whatsapp_verify_token))
-        if provider == "twilio":
-            sid, token = settings.twilio_credentials()
-            missing = _missing(("TWILIO_ACCOUNT_SID", sid), ("TWILIO_AUTH_TOKEN", token),
-                               ("TWILIO_WHATSAPP_FROM", settings.twilio_whatsapp_from))
-            if not missing:
-                return TwilioWhatsAppProvider(sid, token, settings.twilio_whatsapp_from,
-                                              base_url=settings.twilio_base_url)
-            return _refuse_or_fake("whatsapp", "WHATSAPP_PROVIDER=twilio", missing,
-                                   FakeWhatsAppProvider(settings.whatsapp_verify_token))
-        return _unconfigured("whatsapp", "WHATSAPP_PROVIDER", FakeWhatsAppProvider(settings.whatsapp_verify_token))
 
-    if name == "sms":
-        provider = (settings.sms_provider or "fake").lower()
-        if provider == "twilio":
-            sid, token = settings.twilio_credentials()
-            missing = _missing(("TWILIO_ACCOUNT_SID", sid), ("TWILIO_AUTH_TOKEN", token),
-                               ("TWILIO_SMS_FROM", settings.twilio_sms_from))
-            if not missing:
-                return TwilioSmsProvider(sid, token, settings.twilio_sms_from,
-                                         base_url=settings.twilio_base_url)
-            return _refuse_or_fake("sms", "SMS_PROVIDER=twilio", missing, FakeSmsProvider())
-        return _unconfigured("sms", "SMS_PROVIDER", FakeSmsProvider())
+def _build_whatsapp() -> Any:
+    provider = (settings.whatsapp_provider or "fake").lower()
+    if provider == "cloud_api":
+        missing = _missing(("WHATSAPP_TOKEN", settings.whatsapp_token),
+                           ("WHATSAPP_PHONE_ID", settings.whatsapp_phone_id))
+        if not missing:
+            return CloudWhatsAppProvider(settings.whatsapp_token, settings.whatsapp_phone_id,
+                                         settings.whatsapp_app_secret,
+                                         settings.whatsapp_quote_flow_id)
+        return _refuse_or_fake("whatsapp", "WHATSAPP_PROVIDER=cloud_api", missing,
+                               FakeWhatsAppProvider(settings.whatsapp_verify_token))
+    if provider == "twilio":
+        sid, token = settings.twilio_credentials()
+        missing = _missing(("TWILIO_ACCOUNT_SID", sid), ("TWILIO_AUTH_TOKEN", token),
+                           ("TWILIO_WHATSAPP_FROM", settings.twilio_whatsapp_from))
+        if not missing:
+            return TwilioWhatsAppProvider(sid, token, settings.twilio_whatsapp_from,
+                                          base_url=settings.twilio_base_url)
+        return _refuse_or_fake("whatsapp", "WHATSAPP_PROVIDER=twilio", missing,
+                               FakeWhatsAppProvider(settings.whatsapp_verify_token))
+    return _unconfigured("whatsapp", "WHATSAPP_PROVIDER", FakeWhatsAppProvider(settings.whatsapp_verify_token))
 
-    if name == "telephony":
-        provider = (settings.telephony_provider or "fake").lower()
-        if provider == "twilio":
-            sid, token = settings.twilio_credentials()
-            missing = _missing(("TWILIO_ACCOUNT_SID", sid), ("TWILIO_AUTH_TOKEN", token),
-                               ("TELEPHONY_FROM", settings.telephony_from))
-            if not missing:
-                return TwilioTelephonyProvider(sid, token, settings.telephony_from,
-                                               base_url=settings.twilio_base_url)
-            return _refuse_or_fake("telephony", "TELEPHONY_PROVIDER=twilio", missing,
-                                   FakeTelephonyProvider())
-        return _unconfigured("telephony", "TELEPHONY_PROVIDER", FakeTelephonyProvider())
 
-    if name == "ocr":
-        if settings.ocr_provider == "tesseract":
-            return TesseractOcrProvider()
-        return _unconfigured("ocr", "OCR_PROVIDER", FakeOcrProvider())
+def _build_sms() -> Any:
+    provider = (settings.sms_provider or "fake").lower()
+    if provider == "twilio":
+        sid, token = settings.twilio_credentials()
+        missing = _missing(("TWILIO_ACCOUNT_SID", sid), ("TWILIO_AUTH_TOKEN", token),
+                           ("TWILIO_SMS_FROM", settings.twilio_sms_from))
+        if not missing:
+            return TwilioSmsProvider(sid, token, settings.twilio_sms_from,
+                                     base_url=settings.twilio_base_url)
+        return _refuse_or_fake("sms", "SMS_PROVIDER=twilio", missing, FakeSmsProvider())
+    return _unconfigured("sms", "SMS_PROVIDER", FakeSmsProvider())
 
-    if name == "stt":
-        if settings.stt_provider == "whisper":
-            missing = _missing(("LLM_BASE_URL", settings.llm_base_url),
-                               ("LLM_API_KEY", settings.llm_api_key))
-            if not missing:
-                return WhisperSttProvider(settings.llm_base_url, settings.llm_api_key)
-            return _refuse_or_fake("stt", "STT_PROVIDER=whisper", missing, FakeSttProvider())
-        return _unconfigured("stt", "STT_PROVIDER", FakeSttProvider())
 
-    if name == "search":
-        if (settings.search_provider or "fake").lower() in FAKE_PROVIDERS:
-            if settings.strict_providers:
-                raise ProviderNotConfigured(
-                    "search: SEARCH_PROVIDER is a fake; set SEARCH_PROVIDER=serpapi|brave and "
-                    "SEARCH_API_KEY, or ALLOW_FAKE_PROVIDERS=true",
-                    problems=["search: SEARCH_PROVIDER"],
-                )
-        return build_search_provider(settings.search_provider, settings.search_api_key)
+def _build_telephony() -> Any:
+    provider = (settings.telephony_provider or "fake").lower()
+    if provider == "twilio":
+        sid, token = settings.twilio_credentials()
+        missing = _missing(("TWILIO_ACCOUNT_SID", sid), ("TWILIO_AUTH_TOKEN", token),
+                           ("TELEPHONY_FROM", settings.telephony_from))
+        if not missing:
+            return TwilioTelephonyProvider(sid, token, settings.telephony_from,
+                                           base_url=settings.twilio_base_url)
+        return _refuse_or_fake("telephony", "TELEPHONY_PROVIDER=twilio", missing,
+                               FakeTelephonyProvider())
+    return _unconfigured("telephony", "TELEPHONY_PROVIDER", FakeTelephonyProvider())
 
-    if name == "erp":
-        if settings.erp_provider == "odoo":
-            if settings.llm_base_url:
-                return OdooConnector(settings.llm_base_url, "odoo", "admin", settings.llm_api_key)
-            return _refuse_or_fake("erp", "ERP_PROVIDER=odoo", ["LLM_BASE_URL"],
-                                   FileExchangeConnector())
-        return FileExchangeConnector()
 
-    if name == "fx":
-        return StaticFxProvider() if not settings.strict_providers else HttpFxProvider()
+def _build_ocr() -> Any:
+    if settings.ocr_provider == "tesseract":
+        return TesseractOcrProvider()
+    return _unconfigured("ocr", "OCR_PROVIDER", FakeOcrProvider())
 
-    if name == "payment":
-        provider = (settings.payment_provider or "fake").lower()
-        if provider == "stripe" and settings.stripe_key:
-            return StripeGateway(settings.stripe_key)
-        if provider == "paymob":
-            return PaymobGateway()
-        if provider == "stripe":
-            return _refuse_or_fake("payment", "PAYMENT_PROVIDER=stripe", ["STRIPE_KEY"],
-                                   FakePaymentGateway())
-        return _unconfigured("payment", "PAYMENT_PROVIDER", FakePaymentGateway())
 
-    if name == "storage":
-        bucket = getattr(settings, "aws_storage_bucket", "")
-        if bucket:
-            return S3Storage(bucket, getattr(settings, "aws_endpoint", ""),
-                             getattr(settings, "aws_access_key", ""),
-                             getattr(settings, "aws_secret_key", ""))
+def _build_stt() -> Any:
+    if settings.stt_provider == "whisper":
+        missing = _missing(("LLM_BASE_URL", settings.llm_base_url),
+                           ("LLM_API_KEY", settings.llm_api_key))
+        if not missing:
+            return WhisperSttProvider(settings.llm_base_url, settings.llm_api_key)
+        return _refuse_or_fake("stt", "STT_PROVIDER=whisper", missing, FakeSttProvider())
+    return _unconfigured("stt", "STT_PROVIDER", FakeSttProvider())
+
+
+def _build_search() -> Any:
+    if (settings.search_provider or "fake").lower() in FAKE_PROVIDERS:
         if settings.strict_providers:
-            from app.core.providers import storage_problem
+            raise ProviderNotConfigured(
+                "search: SEARCH_PROVIDER is a fake; set SEARCH_PROVIDER=serpapi|brave and "
+                "SEARCH_API_KEY, or ALLOW_FAKE_PROVIDERS=true",
+                problems=["search: SEARCH_PROVIDER"],
+            )
+    return build_search_provider(settings.search_provider, settings.search_api_key)
 
-            raise ProviderNotConfigured(storage_problem(settings), problems=[storage_problem(settings)])
-        return LocalStorage()
 
-    raise KeyError(f"Unknown adapter: {name}")
+def _build_erp() -> Any:
+    if settings.erp_provider == "odoo":
+        if settings.llm_base_url:
+            return OdooConnector(settings.llm_base_url, "odoo", "admin", settings.llm_api_key)
+        return _refuse_or_fake("erp", "ERP_PROVIDER=odoo", ["LLM_BASE_URL"],
+                               FileExchangeConnector())
+    return FileExchangeConnector()
+
+
+def _build_fx() -> Any:
+    return StaticFxProvider() if not settings.strict_providers else HttpFxProvider()
+
+
+def _build_payment() -> Any:
+    provider = (settings.payment_provider or "fake").lower()
+    if provider == "stripe" and settings.stripe_key:
+        return StripeGateway(settings.stripe_key)
+    if provider == "paymob":
+        return PaymobGateway()
+    if provider == "stripe":
+        return _refuse_or_fake("payment", "PAYMENT_PROVIDER=stripe", ["STRIPE_KEY"],
+                               FakePaymentGateway())
+    return _unconfigured("payment", "PAYMENT_PROVIDER", FakePaymentGateway())
+
+
+def _build_storage() -> Any:
+    bucket = getattr(settings, "aws_storage_bucket", "")
+    if bucket:
+        return S3Storage(bucket, getattr(settings, "aws_endpoint", ""),
+                         getattr(settings, "aws_access_key", ""),
+                         getattr(settings, "aws_secret_key", ""))
+    if settings.strict_providers:
+        from app.core.providers import storage_problem
+
+        raise ProviderNotConfigured(storage_problem(settings), problems=[storage_problem(settings)])
+    return LocalStorage()
+
+
+_BUILDERS: dict[str, Callable[[], Any]] = {
+    "email": _build_email,
+    "whatsapp": _build_whatsapp,
+    "sms": _build_sms,
+    "telephony": _build_telephony,
+    "ocr": _build_ocr,
+    "stt": _build_stt,
+    "search": _build_search,
+    "erp": _build_erp,
+    "fx": _build_fx,
+    "payment": _build_payment,
+    "storage": _build_storage,
+}
+
+
+def build(name: str) -> Any:
+    """Resolve one adapter. Raises `ProviderNotConfigured` instead of faking in prod/staging.
+
+    One builder per adapter name, so a provider change touches one function and the branches that
+    decide between a real provider and its fake stay next to each other.
+    """
+    try:
+        builder = _BUILDERS[name]
+    except KeyError:
+        raise KeyError(f"Unknown adapter: {name}") from None
+    return builder()
 
 
 def _unconfigured(adapter: str, variable: str, fake: Any) -> Any:

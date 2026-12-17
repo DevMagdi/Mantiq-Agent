@@ -11,7 +11,6 @@ from sqlalchemy import select
 from app.api.deps import Context, require, require_any
 from app.api.v1.pagination import Page, paged
 from app.api.v1.uploads import read_upload
-from app.core.audit import audit
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
     Attachment,
@@ -26,6 +25,7 @@ from app.db.models.entities import (
     User,
 )
 from app.services import intake, numbers
+from app.services.audit import audit
 from app.services.common import notify
 from app.services.discovery import approve_candidates, list_candidates, reject_candidates, run_discovery
 from app.services.erp_service import import_requisitions, test_connection

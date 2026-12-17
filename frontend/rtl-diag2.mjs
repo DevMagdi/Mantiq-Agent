@@ -1,0 +1,25 @@
+import { chromium } from "playwright-core";
+import sparticuz from "@sparticuz/chromium";
+const BASE = "http://127.0.0.1:5199";
+const executablePath = await sparticuz.executablePath();
+const user = { id: "u1", email: "a@n.e", full_name: "A", full_name_ar: "أ", roles: ["admin"], permissions: ["*"], tenant: { name: "Nile", slug: "nile", plan: "growth" } };
+const payload = (p0) => { const p = p0.split("?")[0];
+  if (p.endsWith("/auth/me")) return user;
+  if (p.endsWith("/notifications")) return { items: [], unread: 0 };
+  if (p.endsWith("/retention")) return { items: [{ entity: "audit_logs", retain_days: 730 }], defaults: { procurement_records_days: 365, purge_after_request_days: 30 } };
+  return { items: [], features: [] }; };
+const browser = await chromium.launch({ executablePath, args: sparticuz.args, headless: true });
+const ctx = await browser.newContext({ viewport: { width: 1440, height: 950 }, locale: "ar-EG", deviceScaleFactor: 2 });
+await ctx.addInitScript(() => sessionStorage.setItem("procureai.access", "token"));
+const page = await ctx.newPage();
+await page.route("**/api/v1/**", (r) => { const u = new URL(r.request().url()); r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload(u.pathname)) }); });
+await page.goto(`${BASE}/settings`, { waitUntil: "networkidle" });
+await page.getByRole("tab", { name: "سياسة الاحتفاظ" }).click();
+await page.waitForTimeout(500);
+console.log(await page.evaluate(() => {
+  const root = document.querySelector('[role="tablist"]')?.parentElement;
+  return JSON.stringify({ tabsRootDir: root?.getAttribute("dir"), tabsRootDirection: root ? getComputedStyle(root).direction : null });
+}));
+const panel = await page.locator('[role="tabpanel"]').first().boundingBox();
+await page.screenshot({ path: "/downloads/diag-retention.png", clip: { x: 0, y: Math.max(0,(panel?.y ?? 0) - 60), width: 1440, height: 420 } });
+await browser.close();

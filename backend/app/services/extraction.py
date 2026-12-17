@@ -16,9 +16,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import ExtractionPayload, InboundMessage, registry
-from app.agents.guardrails import scan_untrusted, wrap_untrusted
-from app.agents.llm import llm_for
-from app.agents.llm.base import LLMMessage, LLMRequest
 from app.db.models.entities import (
     RFQ,
     Attachment,
@@ -37,6 +34,9 @@ from app.db.models.entities import (
 )
 from app.services import extraction_guard, numbers
 from app.services.common import get_fx_rate, meter, notify, notify_role
+from app.services.guardrails import scan_untrusted, wrap_untrusted
+from app.services.llm import llm_for
+from app.services.llm.base import LLMMessage, LLMRequest
 from app.services.messaging import ensure_thread
 from app.services.suppliers import contact_pii, rate_from_outcomes
 
@@ -825,7 +825,13 @@ async def verify_field(session: AsyncSession, tenant: Tenant, field: ExtractedFi
     """
     if value is not None:
         field.value = value[:400]
-        field.value_numeric = numbers.parse_amount_token(value)
+        parsed_value = numbers.parse_amount_token(value)
+        # This number arrives from a supplier's message, not from an administrator: a figure the schema
+        # cannot hold is recorded as unreadable rather than carried into an offer and a quantize.
+        limit = numbers.MAX_QUANTITY if field.field_name == "quantity" else numbers.MAX_AMOUNT
+        if parsed_value is not None and abs(parsed_value) >= limit:
+            parsed_value = None
+        field.value_numeric = parsed_value
     field.verified_by = user_id
     field.verified_at = datetime.now(UTC)
     field.is_low_confidence = False

@@ -199,7 +199,12 @@ describe("receipt quantity boundary", () => {
   };
 
   it("allows accepted exactly at the outstanding quantity and refuses one hundredth past it", async () => {
-    const { accepted, submit } = await openReceipt();
+    const { received, accepted, rejected, submit } = await openReceipt();
+
+    // received above the outstanding quantity on purpose: the overflow clause (accepted + rejected
+    // <= received) must not be what refuses this, or the test proves nothing about OVER_RECEIPT.
+    fireEvent.change(received, { target: { value: "12" } });
+    fireEvent.change(rejected, { target: { value: "0" } });
 
     fireEvent.change(accepted, { target: { value: "10" } });
     await waitFor(() => expect(submit().disabled).toBe(false));
@@ -211,12 +216,14 @@ describe("receipt quantity boundary", () => {
   it("allows accepted plus rejected exactly at received and refuses a fraction past it", async () => {
     const { received, accepted, rejected, submit } = await openReceipt();
 
-    fireEvent.change(received, { target: { value: "10" } });
-    fireEvent.change(accepted, { target: { value: "7" } });
-    fireEvent.change(rejected, { target: { value: "3" } });
+    // 0.1 + 0.2 is 0.30000000000000004 in binary floating point, so this is the only fixture where
+    // the epsilon is load-bearing: drop it and the "allowed" step fails.
+    fireEvent.change(received, { target: { value: "0.3" } });
+    fireEvent.change(accepted, { target: { value: "0.1" } });
+    fireEvent.change(rejected, { target: { value: "0.2" } });
     await waitFor(() => expect(submit().disabled).toBe(false));
 
-    fireEvent.change(rejected, { target: { value: "3.0001" } });
+    fireEvent.change(rejected, { target: { value: "0.2001" } });
     await waitFor(() => expect(submit().disabled).toBe(true));
   });
 
@@ -253,13 +260,17 @@ describe("payment amount boundary", () => {
     return { amount, submit: () => screen.getByRole("button", { name: "تسجيل السداد" }) as HTMLButtonElement };
   };
 
-  it("allows the amount that is exactly outstanding and refuses one hundredth more", async () => {
+  it("allows the cent of tolerance the service allows, and refuses the cent past it", async () => {
     const { amount, submit } = await openPayment();
 
     fireEvent.change(amount, { target: { value: "400" } });
     await waitFor(() => expect(submit().disabled).toBe(false));
 
-    fireEvent.change(amount, { target: { value: "400.0001" } });
+    // invoicing.py refuses only above outstanding + 0.01, so the form must not refuse 400.01.
+    fireEvent.change(amount, { target: { value: "400.01" } });
+    await waitFor(() => expect(submit().disabled).toBe(false));
+
+    fireEvent.change(amount, { target: { value: "400.02" } });
     await waitFor(() => expect(submit().disabled).toBe(true));
   });
 

@@ -12,13 +12,26 @@ import uuid
 from pathlib import Path
 
 _TMP = Path(tempfile.mkdtemp(prefix="procureai-tests-"))
+
+#: Set by the RLS job: the database is already migrated and seeded by its owner, and this process
+#: runs as the least-privilege login role so the policies actually apply. Everything else runs on the
+#: SQLite fallback, which has no row-level security at all.
+_PREPARED_POSTGRES = os.environ.get("TEST_DATABASE_PREPARED") == "1"
+if _PREPARED_POSTGRES and not os.environ.get("DATABASE_URL", "").startswith("postgresql"):
+    raise RuntimeError(
+        "TEST_DATABASE_PREPARED=1 requires DATABASE_URL to point at the prepared PostgreSQL database"
+    )
+
 os.environ.update({
     "APP_ENV": "test",
     # The suite runs on the SQLite fallback: it is the only server-less backend available in CI.
     # PostgreSQL-specific guarantees (RLS, pg_trgm, pgvector) are covered by the `postgres` job in
-    # .github/workflows/ci.yml, which runs the same migrations against a real PostgreSQL 16.
-    "DATABASE_URL": f"sqlite+aiosqlite:///{_TMP / 'test.db'}",
-    "ALLOW_SQLITE_FALLBACK": "true",
+    # .github/workflows/ci.yml, which runs the same migrations against a real PostgreSQL 16, and by
+    # the `rls` job, which runs these tests as the least-privilege login role.
+    **({} if _PREPARED_POSTGRES else {
+        "DATABASE_URL": f"sqlite+aiosqlite:///{_TMP / 'test.db'}",
+        "ALLOW_SQLITE_FALLBACK": "true",
+    }),
     "DEMO_SEED_ON_START": "false",
     "LLM_PROVIDER": "fake",
     "SECRET_KEY": "test-secret-key-not-for-production-0123456789abcdef",
@@ -51,8 +64,9 @@ import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
+from app.core.config import settings  # noqa: E402
 from app.db.models.entities import Tenant, User  # noqa: E402
-from app.db.session import SessionLocal  # noqa: E402
+from app.db.session import SessionLocal, bind_tenant  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services.bootstrap import bootstrap  # noqa: E402
 from app.services.migrations import upgrade_sync  # noqa: E402
@@ -73,10 +87,56 @@ async def _prepare_database() -> None:
 
 
 @pytest.fixture(scope="session", autouse=True)
-def prepared_database():
+def prepared_database(request):
+    # The RLS job prepares the database as its owner and then runs the suite as the least-privilege
+    # login role. That role cannot run DDL, and it cannot seed a tenant-scoped table with no tenant
+    # bound (every one of them carries a WITH CHECK clause), so the job does the preparation first
+    # and says so here. The check below is deliberately fatal: a suite that ran against an
+    # unprepared database would look green and prove nothing, which is exactly how the RLS gap
+    # stayed invisible.
+    if os.environ.get("TEST_DATABASE_PREPARED") == "1":
+        # An asyncpg connection belongs to the event loop that opened it, and pytest-asyncio's
+        # default is one loop per test: the second test would check out a connection bound to the
+        # first test's closed loop and die with "attached to a different loop". The SQLite fallback
+        # never shows this, so the RLS run has to ask for one loop for the whole session.
+        scopes = (request.config.getini("asyncio_default_test_loop_scope"),
+                  request.config.getini("asyncio_default_fixture_loop_scope"))
+        if scopes != ("session", "session"):
+            raise RuntimeError(
+                "TEST_DATABASE_PREPARED=1 needs one event loop for the whole run, fixtures included: "
+                "pass `-o asyncio_default_test_loop_scope=session "
+                "-o asyncio_default_fixture_loop_scope=session` (the rls CI job does)"
+            )
+        asyncio.run(_assert_database_is_prepared())
+        return True
     upgrade_sync()
     asyncio.run(_bootstrap_and_seed())
     return True
+
+
+async def _assert_database_is_prepared() -> None:
+    # A throwaway engine on purpose: this runs under its own `asyncio.run` loop, and a pooled
+    # asyncpg connection belongs to the loop that opened it. Leaving one behind in the shared pool
+    # breaks the first test that runs.
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    probe = create_async_engine(settings.database_url)
+    try:
+        async with probe.connect() as connection:
+            try:
+                tenants = (await connection.execute(text("SELECT count(*) FROM tenant"))).scalar_one()
+            except Exception as exc:  # noqa: BLE001 - any failure here means "not prepared"
+                raise RuntimeError(
+                    "TEST_DATABASE_PREPARED=1 but the database is not migrated and seeded; the job "
+                    "that sets it must run `alembic upgrade head` and the demo seed as the owner"
+                ) from exc
+            if not tenants:
+                raise RuntimeError("TEST_DATABASE_PREPARED=1 but the database holds no tenant")
+    finally:
+        await probe.dispose()
+
+
 
 
 async def _bootstrap_and_seed() -> None:
@@ -169,6 +229,9 @@ async def second_tenant() -> Tenant:
                             currency="EGP", timezone="Africa/Cairo", settings={})
             session.add(tenant)
             await session.flush()
+            # The user row is tenant-scoped: under row-level security an unbound session cannot insert
+            # it, so the fixture binds the tenant it just created before writing anything into it.
+            await bind_tenant(session, tenant.id)
             user = User(tenant_id=tenant.id, email="owner@isolation.example.com",
                         full_name="Isolation Owner", primary_role="admin", roles=["admin"],
                         is_superadmin=False, is_active=True, hashed_password="")

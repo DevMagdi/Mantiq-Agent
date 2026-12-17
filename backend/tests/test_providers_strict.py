@@ -14,9 +14,6 @@ import pytest
 from app.adapters.base import registry
 from app.adapters.twilio import TwilioSmsProvider, TwilioWhatsAppProvider
 from app.adapters.whatsapp import CloudWhatsAppProvider, FakeWhatsAppProvider
-from app.agents.llm import default_provider
-from app.agents.llm.fake import FakeLLM
-from app.agents.llm.providers import AnthropicProvider
 from app.core.config import settings
 from app.core.providers import (
     ProviderNotConfigured,
@@ -27,6 +24,9 @@ from app.core.providers import (
     requirements,
     warnings,
 )
+from app.services.llm import default_provider
+from app.services.llm.fake import FakeLLM
+from app.services.llm.providers import AnthropicProvider
 
 
 @pytest.fixture

@@ -12,7 +12,7 @@ adapter. The rule implemented here is the opposite:
   the last probe to have succeeded; an incomplete configuration is `error`, a disabled one is
   `disabled`, and a platform fake is `sandbox`.
 
-Secrets are envelope-encrypted with the tenant's key (`app.core.crypto`), never returned in full and
+Secrets are envelope-encrypted with the tenant's key (`app.services.crypto`), never returned in full and
 never written to the audit log — the log records *which* keys changed, never their values.
 """
 from __future__ import annotations
@@ -33,10 +33,10 @@ from app.adapters.telephony_ocr_stt import TwilioTelephonyProvider
 from app.adapters.twilio import TwilioSmsProvider, TwilioWhatsAppProvider, fetch_account
 from app.adapters.whatsapp import CloudWhatsAppProvider
 from app.core.config import settings
-from app.core.crypto import decrypt_text, encrypt_text
 from app.core.providers import FAKE_PROVIDERS, ProviderNotConfigured
 from app.db.base import utcnow
 from app.db.models.entities import IntegrationConfig, Tenant
+from app.services.crypto import decrypt_text, encrypt_text
 
 log = logging.getLogger("procureai.integrations")
 
@@ -397,7 +397,7 @@ def build_from(kind: str, provider_key: str, config: dict, secrets: dict) -> Any
         return str(merged.get(key) or default).strip()
 
     if kind == "llm":
-        from app.agents.llm.providers import AnthropicProvider, OpenAICompatibleProvider
+        from app.services.llm.providers import AnthropicProvider, OpenAICompatibleProvider
 
         timeout = float(value("timeout_seconds") or settings.llm_timeout_seconds)
         if provider_key == "anthropic":
@@ -513,7 +513,7 @@ async def save(session: AsyncSession, tenant: Tenant, kind_key: str, *, provider
 
     # A changed credential invalidates any cached LLM client.
     if kind_key == "llm":
-        from app.agents.llm import clear_cache
+        from app.services.llm import clear_cache
 
         clear_cache()
     log.info("integration saved: tenant=%s kind=%s provider=%s secrets_changed=%s",
@@ -538,7 +538,7 @@ async def set_enabled(session: AsyncSession, tenant: Tenant, kind_key: str, enab
                       else "configured")
     await session.flush()
     if kind_key == "llm":
-        from app.agents.llm import clear_cache
+        from app.services.llm import clear_cache
 
         clear_cache()
     return {"kind": kind_key, "enabled": row.enabled, "status": row.status}
@@ -597,7 +597,7 @@ async def _run_probe(kind_key: str, provider_key: str, config: dict,
     try:
         if kind_key == "llm":
             adapter = build_from(kind_key, provider_key, config, secrets)
-            from app.agents.llm.base import LLMMessage, LLMRequest
+            from app.services.llm.base import LLMMessage, LLMRequest
 
             response = await adapter.complete(LLMRequest(
                 task="summary", messages=[LLMMessage("user", "Reply with the word pong.")],

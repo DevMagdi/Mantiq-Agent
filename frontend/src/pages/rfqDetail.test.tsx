@@ -1,0 +1,224 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import "../i18n";
+
+const { apiMock } = vi.hoisted(() => ({
+  apiMock: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn(), download: vi.fn() },
+}));
+
+vi.mock("@/lib/api", () => ({
+  api: apiMock,
+  errorMessage: (error: unknown) => (error instanceof Error ? error.message : "error"),
+  session: { get: () => null, set: () => undefined, clear: () => undefined },
+}));
+
+vi.mock("@/lib/session", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/session")>("@/lib/session");
+  return {
+    ...actual,
+    useAuth: () => ({
+      user: { id: "u1", email: "buyer@nile.example.com", roles: ["buyer"], permissions: ["*"], tenant: { name: "Nile", slug: "nile" } },
+      status: "authenticated",
+      challenge: null,
+      login: vi.fn(),
+      verifyMfa: vi.fn(),
+      logout: vi.fn(),
+      refreshUser: vi.fn(),
+      can: () => true,
+    }),
+  };
+});
+
+import { ToastProvider } from "@/components/ui";
+import RfqDetailPage from "./RfqDetailPage";
+
+const rfq = {
+  id: "r1",
+  code: "RFQ-2026-00007",
+  title: "Rebar",
+  status: "replied",
+  mode: "semi_auto",
+  currency: "EGP",
+  deadline: "2026-12-20",
+  incoterm: "DAP",
+  payment_terms: "net 30",
+  delivery_location: "6th of October plant",
+  pr: { id: "pr1", code: "PR-2026-00012", title: "Rebar for slab" },
+  lines: [
+    { id: "l1", line_no: 1, description: "Rebar 12mm", quantity: "40.0000", uom: "ton", target_price: "250.0000", taxonomy_code: "MAT-REBAR-12" },
+  ],
+  suppliers: [
+    { invitation_id: "i1", supplier_id: "s1", name: "Suez Metal Works", name_ar: "مصنع السويس للمعادن", channel: "whatsapp", status: "replied", sent_at: "2026-12-02T10:00:00Z", reminder_count: 0 },
+  ],
+  offers: [],
+  messages: [
+    { id: "m1", direction: "inbound", channel: "whatsapp", status: "received", body: "245 EGP per ton, DAP, 14 days", author_type: "supplier", created_at: "2026-12-03T11:20:00Z" },
+  ],
+  policy: null,
+};
+
+const comparison = {
+  rfq: { id: "r1", code: "RFQ-2026-00007", title: "Rebar", currency: "EGP", status: "replied", weights: { price: 0.6 } },
+  columns: [
+    {
+      offer_id: "o1",
+      supplier_id: "s1",
+      supplier_name: "Suez Metal Works",
+      supplier_name_ar: "مصنع السويس للمعادن",
+      status: "received",
+      currency: "EGP",
+      lead_time_days: 14,
+      validity_date: "2026-12-31",
+      subtotal: "9800.0000",
+      landed_cost: "10000.0000",
+      tco_total: "10100.0000",
+      weighted_score: 88.5,
+      score_breakdown: { price: 90 },
+      rank: 1,
+      is_best_value: true,
+      is_low_confidence: false,
+      extraction_id: "x1",
+    },
+  ],
+  rows: [],
+  ranking: [],
+  blocked_for_low_confidence: false,
+};
+
+const extraction = {
+  id: "x1",
+  rfq_id: "r1",
+  supplier_id: "s1",
+  supplier_name: "Suez Metal Works",
+  status: "needs_review",
+  confidence: 0.62,
+  needs_review: true,
+  issues: ["lead_time_days"],
+  source_kind: "whatsapp",
+  created_at: "2026-12-03T11:21:00Z",
+};
+
+function renderPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: 0 } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <ToastProvider>
+        <MemoryRouter initialEntries={["/rfqs/r1"]}>
+          <Routes>
+            <Route path="/rfqs/:id" element={<RfqDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function mockApi() {
+  apiMock.get.mockImplementation((path: string) => {
+    const target = String(path);
+    if (target.endsWith("/comparison")) return Promise.resolve(comparison);
+    if (target.startsWith("/api/v1/extractions?")) return Promise.resolve({ items: [extraction], total: 1 });
+    if (target.startsWith("/api/v1/extractions/")) return Promise.resolve({ ...extraction, fields: [] });
+    if (target.endsWith("/channels")) return Promise.resolve({ rfq_id: "r1", rfq_code: "RFQ-2026-00007", items: [], channels_in_use: [], mixed_channels: false });
+    if (target.startsWith("/api/v1/templates/library")) return Promise.resolve({ channels: [], items: {}, total: 0 });
+    if (target.endsWith("/policy")) return Promise.resolve({ policy: null });
+    if (target.startsWith("/api/v1/rfqs/r1")) return Promise.resolve(rfq);
+    return Promise.resolve({ items: [] });
+  });
+}
+
+function tabAt(index: number) {
+  return screen.getAllByRole("tab")[index] as HTMLElement;
+}
+
+describe("rfq detail", () => {
+  beforeEach(() => {
+    apiMock.get.mockReset();
+    apiMock.post.mockReset();
+    apiMock.put.mockReset();
+    mockApi();
+    apiMock.post.mockResolvedValue({ ok: true });
+    apiMock.put.mockResolvedValue({ ok: true });
+  });
+
+  it("shows the request, its lines and the suppliers it went to", async () => {
+    renderPage();
+    expect(await screen.findByText(/RFQ-2026-00007/)).toBeTruthy();
+    expect(screen.getByText("Rebar 12mm")).toBeTruthy();
+    expect(screen.getAllByText(/مصنع السويس للمعادن/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/MAT-REBAR-12/)).toBeTruthy();
+  });
+
+  it("does not offer to dispatch an RFQ that is already sent", async () => {
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    expect(screen.queryByRole("button", { name: /إرسال للموردين/ })).toBeNull();
+  });
+
+  it("dispatches a draft once, and only on the click", async () => {
+    mockApi();
+    apiMock.get.mockImplementation((path: string) => {
+      const target = String(path);
+      if (target.endsWith("/comparison")) return Promise.resolve(comparison);
+      if (target.startsWith("/api/v1/extractions")) return Promise.resolve({ items: [], total: 0 });
+      if (target.endsWith("/channels")) return Promise.resolve({ rfq_id: "r1", rfq_code: "RFQ-2026-00007", items: [], channels_in_use: [], mixed_channels: false });
+      if (target.startsWith("/api/v1/templates/library")) return Promise.resolve({ channels: [], items: {}, total: 0 });
+      if (target.endsWith("/policy")) return Promise.resolve({ policy: null });
+      if (target.startsWith("/api/v1/rfqs/r1")) return Promise.resolve({ ...rfq, status: "draft" });
+      return Promise.resolve({ items: [] });
+    });
+
+    renderPage();
+    const dispatch = await screen.findByRole("button", { name: /إرسال للموردين/ });
+    expect(apiMock.post).not.toHaveBeenCalled();
+    fireEvent.click(dispatch);
+    await waitFor(() => expect(apiMock.post).toHaveBeenCalledTimes(1));
+    expect(apiMock.post.mock.calls[0]?.[0]).toBe("/api/v1/rfqs/r1/dispatch");
+  });
+
+  it("renders the comparison tab with the offers that came back", async () => {
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    fireEvent.mouseDown(tabAt(1));
+    fireEvent.click(tabAt(1));
+    expect(await screen.findByText(/مصنع السويس للمعادن/)).toBeTruthy();
+    expect(screen.getAllByText(/10,100/).length).toBeGreaterThan(0);
+    // The approval bar is fed the offers the comparison returned; starve it and the bar disappears
+    // from the tab with no other symptom.
+    const bar = screen.getByRole("combobox");
+    expect(within(bar).getByText(/Suez Metal Works/)).toBeTruthy();
+  });
+
+  it("renders the extraction tab and opens the verification drawer for one row", async () => {
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    fireEvent.mouseDown(tabAt(3));
+    fireEvent.click(tabAt(3));
+    const verify = await screen.findByRole("button", { name: /تأكيد/ });
+    fireEvent.click(verify);
+    await waitFor(() => expect(apiMock.get.mock.calls.some((call) => String(call[0]).startsWith("/api/v1/extractions/x1"))).toBe(true));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Suez Metal Works/)).toBeTruthy();
+  });
+
+  it("renders the messages tab with the supplier reply", async () => {
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    fireEvent.mouseDown(tabAt(4));
+    fireEvent.click(tabAt(4));
+    expect(await screen.findByText(/245 EGP per ton/)).toBeTruthy();
+  });
+
+  it("says the request could not be read instead of rendering an empty RFQ", async () => {
+    apiMock.get.mockImplementation((path: string) => {
+      if (String(path).startsWith("/api/v1/rfqs/r1") && !String(path).endsWith("/comparison")) {
+        return Promise.reject(new Error("Internal Server Error"));
+      }
+      return Promise.resolve({ items: [] });
+    });
+    renderPage();
+    expect(await screen.findByText("Internal Server Error")).toBeTruthy();
+  });
+});

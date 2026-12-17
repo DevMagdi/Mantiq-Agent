@@ -61,7 +61,7 @@ so a `Decimal` can never break the audit write.
 
 ## 3. Policy engine (deterministic)
 
-`app/agents/policy_engine.py` — pure functions over `PolicySpec` (target, walk-away, max rounds,
+`app/services/policy_engine.py` — pure functions over `PolicySpec` (target, walk-away, max rounds,
 allowed concessions, mode, value threshold, currency, tone) and `PolicyContext` (round, RFQ value,
 supplier status, sanctions, opt-in, channel, working hours, tenant mode ceiling, approval limit).
 
@@ -89,7 +89,7 @@ Verified by a 60-case × parameter matrix against an independent reference imple
 
 ## 4. Guardrails against untrusted content
 
-`app/agents/guardrails.py`:
+`app/services/guardrails.py`:
 
 1. **Fencing** — supplier text is wrapped in `<untrusted_supplier_content>` and passed as data in a
    user message; system prompts never interpolate supplier text (`app/agents/prompts/__init__.py`
@@ -108,7 +108,7 @@ Verified by a 60-case × parameter matrix against an independent reference imple
 
 ## 5. LLM abstraction
 
-`app/agents/llm/` — one protocol, three implementations:
+`app/services/llm/` — one protocol, three implementations:
 
 | Provider | Selection | Notes |
 | --- | --- | --- |

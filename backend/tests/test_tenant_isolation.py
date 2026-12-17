@@ -8,9 +8,11 @@ row. These tests pin the two application-side pieces:
 * the sign-in lookup binds the tenant on the session it hands back, which is what lets the rest of
   the request run under the policies.
 
-The PostgreSQL policies themselves are exercised by `scripts/verify_rls.py` in the `postgres` CI job
-and by the manual run recorded in the phase report; SQLite has no RLS, so the policy assertions here
-skip unless the suite is pointed at PostgreSQL.
+These run twice. On the SQLite fallback there is no row-level security at all, so they only pin the
+application side. The `rls` CI job migrates a real PostgreSQL, seeds it as the owner and then runs
+this module and the sweep as `procureai_login` - the least-privilege role a deployment connects as -
+with the policies in force, and fails rather than skips when it is not on that role. Those two
+modules are the only part of the suite that runs against PostgreSQL; everything else is SQLite-only.
 """
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ from sqlalchemy import select
 
 from app.core.security import create_access_token
 from app.db.models.entities import Tenant, User
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, bind_tenant
 from app.services.auth import find_user
 
 
@@ -34,13 +36,19 @@ async def test_a_token_carrying_another_tenant_is_refused(client):
     async with SessionLocal() as session:
         nile = await _tenant(session, "nile")
         other = (await session.execute(select(Tenant).where(Tenant.id != nile.id))).scalars().first()
+        # `app_user` is tenant-scoped: under row-level security it is invisible to an unbound session,
+        # so the lookup binds nile first. That is the same step the request path performs.
+        await bind_tenant(session, nile.id)
         manager = await _user(session, "manager@nile.example.com")
         assert other is not None
 
     forged = create_access_token(user_id=manager.id, tenant_id=other.id, roles=["procurement_manager"])
     response = await client.get("/api/v1/suppliers", headers={"authorization": f"Bearer {forged}"})
     assert response.status_code == 401, response.text
-    assert "does not match" in response.text
+    # The refusal arrives one step earlier under row-level security: the token binds the other
+    # tenant, so the user row is invisible and the request is refused as an unknown account before
+    # the tenant-mismatch comparison can run. Both are a refusal; neither reads a row.
+    assert "does not match" in response.text or "not active" in response.text, response.text
 
 
 async def test_sign_in_binds_the_tenant_on_the_session():

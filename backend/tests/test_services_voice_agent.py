@@ -59,7 +59,7 @@ async def _scene(session, *, phone: str = CLEAN_PHONE):
         await upsert_contact(session, tenant, supplier, name="Voice Contact",
                              email=f"voice.{supplier.id[:6]}@example.com", phone=phone)
     else:
-        from app.core.crypto import encrypt_text
+        from app.services.crypto import encrypt_text
 
         contact.phone, contact.key_id = await encrypt_text(session, tenant, phone)
     await set_opt_in(session, tenant.id, supplier.id, "voice", "opted_in", source="test")

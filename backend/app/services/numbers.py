@@ -11,6 +11,21 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 QUANT = Decimal("0.0001")
 QTY_QUANT = Decimal("0.000001")
+#: The largest amount and quantity the schema can hold: money columns are Numeric(18, 4) and quantity
+#: columns Numeric(18, 6), so a value at or above these overflows the column or makes a later quantize
+#: raise InvalidOperation. A trillion is already beyond any real invoice; a quadrillion is not a typo the
+#: API should carry into the ledger.
+MAX_AMOUNT = Decimal("1e14")
+MAX_QUANTITY = Decimal("1e12")
+
+
+def bounded(value: Decimal | None, maximum: Decimal, *, field: str) -> Decimal | None:
+    """Reject a value the schema cannot store, before it reaches an INSERT or a quantize."""
+    if value is None:
+        return None
+    if abs(value) >= maximum:
+        raise ValueError(f"{field} is out of range (the largest this system holds is {maximum})")
+    return value
 
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 PERSIAN_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")

@@ -25,7 +25,7 @@ async def _fixture(session, host: str | None, port: int = 25):
                         country="EG", city="Cairo")
     session.add(supplier)
     await session.flush()
-    from app.core.crypto import encrypt_text
+    from app.services.crypto import encrypt_text
     email, key_id = await encrypt_text(session, tenant, "supplier@delta.example.com")
     session.add(SupplierContact(tenant_id=tenant.id, supplier_id=supplier.id, name="Delta Sales",
                                 email=email, key_id=key_id, is_primary=True))

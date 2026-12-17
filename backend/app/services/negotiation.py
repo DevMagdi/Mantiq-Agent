@@ -12,10 +12,6 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.guardrails import competitor_references, scan_untrusted
-from app.agents.llm import llm_for
-from app.agents.llm.base import LLMMessage, LLMRequest
-from app.agents.policy_engine import Draft, PolicyContext, PolicySpec, evaluate_outgoing
 from app.db.models.entities import (
     RFQ,
     AgentRun,
@@ -29,7 +25,11 @@ from app.db.models.entities import (
 )
 from app.services import numbers
 from app.services.common import notify
+from app.services.guardrails import competitor_references, scan_untrusted
+from app.services.llm import llm_for
+from app.services.llm.base import LLMMessage, LLMRequest
 from app.services.messaging import send_message
+from app.services.policy_engine import Draft, PolicyContext, PolicySpec, evaluate_outgoing
 
 log = logging.getLogger("procureai.negotiation")
 

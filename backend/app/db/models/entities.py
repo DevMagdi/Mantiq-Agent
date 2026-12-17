@@ -1185,7 +1185,7 @@ class AuditLog(Base, UUIDMixin):
 
     `row_hash` is `sha256(prev_hash + canonical row payload)` and `prev_hash` is the previous row's
     `row_hash` in the same chain (the chain key is the tenant id; platform-level rows form their own
-    chain). `app.core.audit.verify_chain` recomputes the chain, so an UPDATE or a DELETE in the middle
+    chain). `app.services.audit.verify_chain` recomputes the chain, so an UPDATE or a DELETE in the middle
     of the trail is detectable. UPDATE/DELETE are also refused by trigger on PostgreSQL (migration
     0010), and the application role has no UPDATE/DELETE grant.
     """

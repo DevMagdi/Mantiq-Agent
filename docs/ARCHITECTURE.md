@@ -41,9 +41,9 @@ whether anything may be awarded.
 | Contracts | `backend/app/api/deps.py`, `core/errors.py` | bearer auth, tenant context, problem+json errors |
 | Services | `backend/app/services/*` | all business rules; no HTTP concerns |
 | Agents | `backend/app/agents/*` | orchestrator graph, tool registry, guardrails, policy engine, LLM abstraction |
-| Data | `backend/app/db/models/entities.py`, `migrations/versions/*` | 60+ tables, one Alembic chain (0001→0012) |
+| Data | `backend/app/db/models/entities.py`, `migrations/versions/*` | 86 tables, one Alembic chain (0001→0030) |
 | Adapters | `backend/app/adapters/*` | every external dependency behind an interface with a fake |
-| Web | `frontend/src/**` | 15 pages over 17 routes, 11 signature components, AR-RTL default + EN, single navy theme |
+| Web | `frontend/src/**` | 25 pages over 27 routes, 16 shared components, AR-RTL default + EN, single navy theme |
 
 ## 2. Request lifecycle (the commercial spine)
 
@@ -58,7 +58,7 @@ intake (text | Excel | voice note | email | web form)
   → landed cost, TCO, weighted ranking ............. app/services/comparison.py
   → recommendation with number guard ............... app/services/comparison.py
   → negotiation policy → counter-offer draft ....... app/services/negotiation.py
-  → policy decision (send / keep draft / block) .... app/agents/policy_engine.py
+  → policy decision (send / keep draft / block) .... app/services/policy_engine.py
   → approval chain (role + amount bands) ........... app/services/approval.py
   → purchase order + ERP export .................... app/services/po.py
   → savings, cycle time, forecast .................. app/services/analytics.py
@@ -76,7 +76,7 @@ stage is reachable from the UI and covered by an integration test (see `docs/TRA
   is `dialect.name == "postgresql"` — so the same code runs against both, with the production
   path hardened.
 * **PII per tenant.** Contact names/emails/phones are envelope-encrypted with a per-tenant key
-  (`app/core/crypto.py`, `key_id` column), so a database dump does not leak supplier contacts.
+  (`app/services/crypto.py`, `key_id` column), so a database dump does not leak supplier contacts.
 * **Cross-tenant probes.** Tests assert a second tenant sees `404` (not `403`) for foreign ids —
   no existence oracle (`tests/test_api_admin.py`, `tests/test_api_identity.py`).
 
@@ -92,14 +92,14 @@ stage is reachable from the UI and covered by an integration test (see `docs/TRA
 * **Orchestrator graph** (`app/agents/graph.py`): thirteen stages; `await_replies`, `verify` and
   `approval` are human-interrupt nodes. A stage failure checkpoints (`agent_run.status = failed`),
   never crashes the API. Dispatch is deferred unless a human explicitly sends.
-* **Guardrails** (`app/agents/guardrails.py`): untrusted content is fenced
+* **Guardrails** (`app/services/guardrails.py`): untrusted content is fenced
   (`<untrusted_supplier_content>`), invisible-character stripped, injection-scored, and every
   generated justification is number-checked against computed values only.
-* **Policy engine** (`app/agents/policy_engine.py`): pure functions over a `PolicySpec` +
+* **Policy engine** (`app/services/policy_engine.py`): pure functions over a `PolicySpec` +
   `PolicyContext`, returning `Decision(allowed, action, codes, reasons, warnings)`. Rules: walk-away
   price, round cap, concession allow-list, opt-in per channel, sanctions/blacklist, competitor
   confidentiality, working hours, auto-mode value ceiling, tenant mode ceiling.
-* **LLM abstraction** (`app/agents/llm/`): one `LLMClient` protocol with Anthropic (default),
+* **LLM abstraction** (`app/services/llm/`): one `LLMClient` protocol with Anthropic (default),
   OpenAI-compatible and a deterministic `FakeLLM`. Tokens and cost are metered per tenant.
 
 ## 5. Data model highlights
@@ -115,7 +115,7 @@ stage is reachable from the UI and covered by an integration test (see `docs/TRA
 | `approval_chain` / `approval_step` / `approval` | amount/role banded chain and decisions |
 | `purchase_order` | award artefacts, split awards, ERP export state |
 | `agent_run` / `agent_step` / `tool_call` | full agent reasoning and tool audit trail |
-| `audit_log` | append-only security log: UPDATE/DELETE refused by trigger, hash-chained per tenant (`prev_hash`/`row_hash`, verified by `GET /audit/verify` and `core.audit.verify_chain`) |
+| `audit_log` | append-only security log: UPDATE/DELETE refused by trigger, hash-chained per tenant (`prev_hash`/`row_hash`, verified by `GET /audit/verify` and `services.audit.verify_chain`) |
 | `usage_event` / `invoice` / `plan` | metering and billing |
 | `data_erasure_request` | GDPR/PDPL workflow with statutory deadlines |
 

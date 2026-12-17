@@ -1,7 +1,7 @@
 """Versioned system prompts (English instructions, bilingual output requirements).
 
 Supplier-originated text is NEVER placed in these strings: it is passed as delimited
-untrusted data in a separate user message (see `agents.guardrails.wrap_untrusted`).
+untrusted data in a separate user message (see `services.guardrails.wrap_untrusted`).
 """
 
 PROMPT_VERSION = "2026.10.1"

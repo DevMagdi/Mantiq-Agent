@@ -119,6 +119,23 @@ describe("API key panel", () => {
     expect(apiMock.delete).not.toHaveBeenCalled();
   });
 
+  it("does not force an Arabic key name into left-to-right order", async () => {
+    const arabic = { ...key, id: "k9", name: "مفتاح المستودع", prefix: "sk_live_zz" };
+    apiMock.get.mockResolvedValue({ items: [arabic], total: 1, page: 1, page_size: 50 });
+
+    renderPage(<SettingsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "إلغاء المفتاح" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    const name = within(dialog).getByText("مفتاح المستودع");
+    // The name is the admin's own text, so it must follow the paragraph's direction. Only the
+    // machine prefix is isolated; forcing the line to ltr put an Arabic name on the left.
+    expect(name.closest('[dir="ltr"]')).toBeNull();
+    const prefix = within(dialog).getByText("sk_live_zz…");
+    expect(prefix.getAttribute("dir")).toBe("ltr");
+    expect(name.compareDocumentPosition(prefix) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("revokes once, and only after the confirmation", async () => {
     apiMock.get.mockResolvedValue({ items: [key], total: 1, page: 1, page_size: 50 });
     let settle: (value: unknown) => void = () => undefined;

@@ -18,12 +18,12 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from app.adapters.base import registry
-from app.agents.llm import clear_cache, llm_for
-from app.agents.llm.providers import AnthropicProvider
-from app.core.crypto import encrypt_text
 from app.db.models.entities import AuditLog, IntegrationConfig, Tenant
 from app.db.session import SessionLocal
 from app.services import integrations as integration_service
+from app.services.crypto import encrypt_text
+from app.services.llm import clear_cache, llm_for
+from app.services.llm.providers import AnthropicProvider
 
 
 def _free_port() -> int:
@@ -268,7 +268,7 @@ async def test_saving_real_llm_credentials_makes_it_live_and_the_runtime_uses_th
         llm = await llm_for(session, tenant)
     assert isinstance(llm.provider, AnthropicProvider), type(llm.provider)
     response = await llm.provider.complete(
-        __import__("app.agents.llm.base", fromlist=["LLMRequest"]).LLMRequest(
+        __import__("app.services.llm.base", fromlist=["LLMRequest"]).LLMRequest(
             task="summary", messages=[], context={})
     )
     assert response.text == "pong"

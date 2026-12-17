@@ -28,8 +28,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from app.api.deps import Context, require
-from app.core.audit import audit
+from app.api.deps import Context, require, tenant_row
 from app.core.config import settings
 from app.core.errors import NotFound, ValidationFailed
 from app.db.models.entities import (
@@ -42,6 +41,7 @@ from app.db.models.entities import (
 )
 from app.services import budget as budget_service
 from app.services import numbers
+from app.services.audit import audit
 
 log = logging.getLogger("procureai.api.budget")
 router = APIRouter(tags=["budget"])
@@ -60,17 +60,12 @@ def _refuse(message: str, *, code: str, status: int = 422, **extra) -> Validatio
 
 
 def _service_error(exc: budget_service.BudgetError) -> ValidationFailed:
-    """Map a service rule violation onto a translatable code instead of leaking its prose."""
-    text = str(exc)
-    if "already covers that scope" in text:
-        code = "budget_overlap"
-    elif "period_end must be after" in text:
-        code = "budget_invalid_period"
-    elif "cannot be negative" in text:
-        code = "budget_negative_amount"
-    else:
-        code = "budget_rule"
-    return _refuse(text, code=code)
+    """Map a service rule violation onto the code the rule carries.
+
+    The code is decided where the refusal is raised. It used to be recovered here by matching the
+    message text, which meant rewording a refusal silently changed what the screen showed.
+    """
+    return _refuse(str(exc), code=exc.code)
 
 
 # ------------------------------------------------------------------ shapes
@@ -206,12 +201,8 @@ def _entry_view(entry: BudgetLedgerEntry) -> dict:
 
 
 async def _tenant_budget(ctx: Context, budget_id: str) -> Budget:
-    budget = (await ctx.session.execute(
-        select(Budget).where(Budget.id == budget_id, Budget.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not budget:
-        raise NotFound("Budget not found.")
-    return budget
+    return await tenant_row(ctx.session, Budget, budget_id, tenant_id=ctx.tenant_id,
+                            message="Budget not found.")
 
 
 # ------------------------------------------------------------------ reads
@@ -579,13 +570,8 @@ class CodingIn(BaseModel):
 
 
 async def _tenant_pr(ctx: Context, pr_id: str) -> PurchaseRequisition:
-    pr = (await ctx.session.execute(
-        select(PurchaseRequisition).where(PurchaseRequisition.id == pr_id,
-                                          PurchaseRequisition.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not pr:
-        raise NotFound("Requisition not found.")
-    return pr
+    return await tenant_row(ctx.session, PurchaseRequisition, pr_id, tenant_id=ctx.tenant_id,
+                            message="Requisition not found.")
 
 
 async def _committed_entry(ctx: Context, pr_id: str) -> str | None:

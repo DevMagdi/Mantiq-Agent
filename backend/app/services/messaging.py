@@ -8,7 +8,6 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.policy_engine import check_dispatch
 from app.core.config import settings
 from app.core.security import sign_payload
 from app.db.models.entities import (
@@ -28,6 +27,7 @@ from app.db.models.entities import (
 from app.services import integrations as integration_adapters
 from app.services import numbers
 from app.services.common import meter, notify
+from app.services.policy_engine import check_dispatch
 from app.services.suppliers import contact_pii, primary_contact
 
 log = logging.getLogger("procureai.messaging")
