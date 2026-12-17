@@ -64,6 +64,51 @@ def _in_its_own_loop(coro):
     return asyncio.run(_wrapped())
 
 
+async def _seed_notification(slug: str, *, days: int) -> str:
+    """One notification for `slug`, dated `days` ago so the retention window decides its fate."""
+    from datetime import UTC, datetime, timedelta
+
+    from tenant_db import bound_session, tenant_id_for
+
+    from app.db.models.entities import Notification
+
+    tenant_id = await tenant_id_for(slug)
+    async with bound_session(tenant_id) as session:
+        row = Notification(tenant_id=tenant_id, kind="retention-probe", title="retention probe",
+                           body="", created_at=datetime.now(UTC) - timedelta(days=days))
+        session.add(row)
+        await session.commit()
+        return row.id
+
+
+async def _notification_survives(notification_id: str, slug: str) -> bool:
+    from sqlalchemy import select
+    from tenant_db import bound_session, tenant_id_for
+
+    from app.db.models.entities import Notification
+
+    tenant_id = await tenant_id_for(slug)
+    async with bound_session(tenant_id) as session:
+        return (await session.execute(
+            select(Notification.id).where(Notification.id == notification_id)
+        )).scalar_one_or_none() is not None
+
+
+async def _another_tenant_slug() -> str:
+    """A tenant other than the demo one, read unbound: the tenant table is readable that way."""
+    from sqlalchemy import select
+
+    from app.db.models.entities import Tenant
+    from app.db.session import SessionLocal
+
+    async with SessionLocal() as session:
+        slug = (await session.execute(
+            select(Tenant.slug).where(Tenant.slug != "nile").order_by(Tenant.created_at)
+        )).scalars().first()
+    assert slug, "the demo bootstrap creates a platform tenant as well"
+    return slug
+
+
 async def _count_for_tenant(model, slug: str, *conditions) -> int:
     """How many rows of `model` the tenant `slug` holds, read on a session bound to that tenant.
 
@@ -167,6 +212,30 @@ def test_fx_refresh_writes_a_rate_row_per_tenant():
     assert "USD/EGP" in _json(refreshed.output)
     assert _in_its_own_loop(_count_for_tenant(FxRate, "nile", FxRate.base == "USD",
                                               FxRate.quote == "EGP")) > 0
+
+
+def test_purge_deletes_expired_rows_inside_each_tenant_and_nowhere_else():
+    """The retention purge deletes what aged out, in the tenant it aged out in.
+
+    The assertion this replaces was `"nile" in output`, which the broken command satisfied while
+    deleting nothing: `purge` looped the tenants on one unbound session, and under row-level security
+    every delete matched no row and raised nothing, so the summary counted a purge per tenant and the
+    rows stayed. So the rows are seeded first and their fate is asserted, in both directions - the
+    expired row goes, and a fresh row in another tenant survives, which is what catches a purge that
+    reaches across tenants.
+    """
+    expired = _in_its_own_loop(_seed_notification("nile", days=400))
+    other_slug = _in_its_own_loop(_another_tenant_slug())
+    fresh = _in_its_own_loop(_seed_notification(other_slug, days=1))
+
+    purged = _invoke("purge")
+    assert purged.exit_code == 0, purged.output
+    body = _json(purged.output)
+    assert body["nile"]["notifications_purged"] >= 1, "the expired row must be counted as purged"
+    assert _in_its_own_loop(_notification_survives(expired, "nile")) is False
+    assert _in_its_own_loop(_notification_survives(fresh, other_slug)) is True, (
+        "a fresh row in another tenant must survive: the purge runs per tenant, not across them"
+    )
 
 
 def test_migrate_head_is_a_noop_when_current():
