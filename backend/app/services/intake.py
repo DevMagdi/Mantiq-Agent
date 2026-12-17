@@ -61,16 +61,51 @@ def classifier_for(tenant: Tenant) -> Classifier:
     return Classifier(TAXONOMY, learned_aliases=learned)
 
 
+def _header_words(text: str) -> list[str]:
+    """A header as its words, so a synonym can be matched on word boundaries."""
+    return [word for word in re.split(r"[^0-9a-z\u0600-\u06FF]+", text) if word]
+
+
+def _contains_phrase(words: list[str], phrase: list[str]) -> bool:
+    if not phrase or len(phrase) > len(words):
+        return False
+    width = len(phrase)
+    return any(words[i:i + width] == phrase for i in range(len(words) - width + 1))
+
+
 def _match_field(header: str) -> str | None:
+    """Map one header cell to a PR field, letting the most specific synonym win.
+
+    Every field's aliases compete instead of the first field in COLUMN_SYNONYMS taking the cell.
+    A header that equals a synonym beats one that contains it as whole words, which beats a partial
+    match; among matches of the same kind the longest synonym wins. Without that ordering, `uom`'s
+    first alias "unit" claimed a "Unit price" column before `target_price` was ever tried, and the
+    prices were then read as units of measure.
+    """
     norm = normalize_text(header)
     if not norm:
         return None
+    words = _header_words(norm)
+    best: tuple[int, int, int, str] | None = None  # (match kind, synonym length, -order, field)
+    order = 0
     for field, synonyms in FIELD_ALIASES.items():
         for synonym in synonyms:
+            order += 1
             syn = normalize_text(synonym)
-            if syn and (syn in norm or norm in syn):
-                return field
-    return None
+            if not syn:
+                continue
+            if syn == norm:
+                kind = 3
+            elif _contains_phrase(words, _header_words(syn)):
+                kind = 2
+            elif syn in norm or norm in syn:
+                kind = 1
+            else:
+                continue
+            candidate = (kind, len(syn), -order, field)
+            if best is None or candidate > best:
+                best = candidate
+    return best[3] if best else None
 
 
 def detect_delimiter(sample: str) -> str:

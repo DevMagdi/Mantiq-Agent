@@ -375,7 +375,7 @@ COLUMN_SYNONYMS: dict[str, list[str]] = {
     "description": ["item", "description", "material", "product", "البيان", "الوصف", "الصنف", "الخامة", "المادة"],
     "quantity": ["quantity", "qty", "amount", "الكمية", "العدد", "الكميه"],
     "uom": ["unit", "uom", "unit of measure", "الوحدة", "وحده القياس", "الوحده"],
-    "needed_by": ["required date", "needed by", "delivery date", "تاريخ التسليم", "تاريخ الاحتياج", "الموعد"],
+    "needed_by": ["required date", "required by", "needed by", "delivery date", "تاريخ التسليم", "تاريخ الاحتياج", "الموعد"],
     "plant": ["plant", "site", "location", "المصنع", "الموقع", "الفرع"],
     "spec": ["spec", "specification", "grade", "المواصفات", "الدرجة", "المقاس"],
     "target_price": ["target price", "budget", "price", "السعر المستهدف", "الميزانية", "السعر"],
