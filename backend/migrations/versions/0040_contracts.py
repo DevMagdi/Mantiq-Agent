@@ -1,30 +1,46 @@
 """contract management and price agreements (schema only)
 
-Revision ID: 0039_contracts
-Revises: 0038_audit_chain_unique
+Revision ID: 0040_contracts
+Revises: 0038_audit_chain_unique  (PROVISIONAL, see below)
 Create Date: 2026-12-17 00:00:00
 
-Additive. Nine new tables and six nullable columns on three existing ones; nothing is backfilled,
-because a contract is a document that did not exist in this database before, and a fabricated one
-would be a legal record with no paper behind it.
+PROVISIONAL PARENT. This revision is 0040 because the seven pre-demo fixes take 0039 and land
+first. The fixes branch had not landed when this file was written, so its revision id is not known
+here and `down_revision` still names `0038_audit_chain_unique`. The two are siblings until that id
+arrives, and then this file takes it: one line, the literal below. A placeholder id was not used
+on purpose: alembic refuses to build a graph with a parent that does not exist, `conftest.py`
+migrates at import, and the whole suite would error before it asserted anything, which is the failure
+`tests/test_migrations_graph.py` exists to prevent. The migration graph test fails loudly on two
+heads, so the re-parent cannot be forgotten quietly.
+
+Additive. Nine new tables and six nullable columns on three existing ones, plus one normalised
+key column on `price_history` that is backfilled. Nothing else is backfilled: a contract is a
+document that did not exist in this database before, and a fabricated one would be a legal record
+with no paper behind it.
 
 What this revision changes about existing rows:
 
 * ``purchase_order.rfq_id`` and ``approval.rfq_id`` stop being NOT NULL. A call-off against a
-  contract produces an order and, in the exception paths, an approval, and neither has an RFQ: the
-  competition happened when the agreement was awarded, once, months earlier. The alternative was to
-  fabricate an internal RFQ with one offer for every call-off, which would put fake competitions on
-  the RFQ board, in the comparison screen and in the savings report, and an auditor reading that
-  trail would be reading a fiction. Existing rows are unaffected: they all have an RFQ.
+  contract produces an order and an approval, and neither has an RFQ: the competition happened when
+  the agreement was awarded, once, months earlier. The alternative was to fabricate an internal RFQ
+  with one offer for every call-off, which would put fake competitions on the RFQ board, in the
+  comparison screen and in the savings report, and an auditor reading that trail would be reading a
+  fiction. Existing rows are unaffected: they all have an RFQ.
 * ``purchase_requisition`` gains ``contract_id`` and ``price_agreement_line_id`` so a need can be
   declared against an agreement, which is what turns the target price on a requisition line from a
   number a human typed into the agreed price.
+* ``price_history.item_key_norm`` is added and backfilled. ``item_key`` is the first RFQ line's
+  description truncated to 120 characters, compared by exact equality; a normalised contract key
+  never equals a raw history key, and anything longer than 120 characters could never match at all.
+  The comparison would return empty, which reads as "no samples" rather than as an error. The
+  backfill writes the same normalisation the service applies, so both sides of the join are
+  comparable. ``item_key`` is left exactly as it is: it is the observed string, and rewriting history
+  is not this revision's job.
 
-The invariant "an order and an approval come from an RFQ or a call-off, never from neither" is
-enforced in ``app.services.contracts`` rather than as a CHECK constraint. Adding a CHECK to an
-existing table means recreating it in batch mode on SQLite, which is the dev and test backend, and
-the schema has no CHECK constraint on an existing table today. The new tables below do carry theirs,
-because ``create_table`` writes them at no cost.
+The invariant "an order and an approval come from an RFQ or from a call-off, never from neither" is
+a CHECK constraint on both tables, added inside the ``batch_alter_table`` blocks this revision needs
+anyway for the NOT NULL relaxation, so it costs nothing extra on SQLite and is a plain
+``ALTER TABLE ... ADD CONSTRAINT`` on PostgreSQL.
 
 Row level security: every table here gets the same forced policy migration 0010 established and 0019
 and 0031 extended, through the loop 0031 uses. ``contract_ledger``, ``contract_amendment`` and
@@ -34,13 +50,18 @@ is not a ledger, and an amendment that can be rewritten is not an amendment.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0039_contracts"
+revision: str = "0040_contracts"
+# Provisional. Replace this literal with the seven-fixes 0039 revision id when it lands. It is a
+# literal and not a named constant because `tests/test_migrations_graph.py` reads `down_revision`
+# from the syntax tree without importing the module, which is what lets it report a broken graph
+# before anything has been migrated.
 down_revision: str | None = "0038_audit_chain_unique"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -65,6 +86,25 @@ TABLES: tuple[str, ...] = (
 
 #: Append-only by design. The application role may insert and read, never change or remove.
 APPEND_ONLY: tuple[str, ...] = ("contract_ledger", "contract_amendment", "contract_alert_log")
+
+#: The key length the rest of the system uses for a price key (`services/extraction.py:646`).
+ITEM_KEY_MAX = 120
+
+
+def normalise_item_key(value: str | None) -> str:
+    """The canonical form of an item key, shared by both sides of every price comparison.
+
+    Casefolded, every run of non-word characters collapsed to one space, trimmed, truncated to the
+    same 120 characters `price_history` already truncates to. `app.services.contracts.normalise_item_key`
+    must apply exactly this rule, and a test asserts the two agree, because a divergence would make
+    every contract price look absent rather than wrong.
+    """
+    text = re.sub(r"[\W_]+", " ", (value or "").casefold(), flags=re.UNICODE)
+    # A digit run and a letter run are split apart, so "12mm" and "12 mm" are the same key and
+    # "B420D" is the same as "b 420 d". Without this the two most common ways of writing the same
+    # specification never match, which is the miss this whole column exists to avoid.
+    text = re.sub(r"(?<=\d)(?=[^\d\s])|(?<=[^\d\s])(?=\d)", " ", text)
+    return " ".join(text.split())[:ITEM_KEY_MAX]
 
 
 def _audit_columns() -> list[sa.Column]:
@@ -140,6 +180,7 @@ def upgrade() -> None:
         sa.Column("line_no", sa.Integer(), nullable=False),
         sa.Column("item_id", sa.String(36)),
         sa.Column("item_key", sa.String(200), nullable=False, server_default=""),
+        sa.Column("item_key_norm", sa.String(200), nullable=False, server_default=""),
         sa.Column("category_code", sa.String(60)),
         sa.Column("taxonomy_code", sa.String(20)),
         sa.Column("description", sa.String(400), nullable=False),
@@ -156,6 +197,7 @@ def upgrade() -> None:
     op.create_index("ix_contract_line_tenant_id", "contract_line", ["tenant_id"])
     op.create_index("ix_contract_line_contract_id", "contract_line", ["contract_id"])
     op.create_index("ix_contract_line_item_key", "contract_line", ["item_key"])
+    op.create_index("ix_contract_line_item_key_norm", "contract_line", ["tenant_id", "item_key_norm"])
 
     # ------------------------------------------------------------------ price agreements
     op.create_table(
@@ -190,9 +232,13 @@ def upgrade() -> None:
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("tenant_id", sa.String(36), nullable=False),
         sa.Column("price_agreement_id", sa.String(36), nullable=False),
+        # The contract line this price belongs to, when it belongs to one. Without this link a
+        # quantity ceiling has nothing to measure a release against.
+        sa.Column("contract_line_id", sa.String(36)),
         sa.Column("line_no", sa.Integer(), nullable=False),
         sa.Column("item_id", sa.String(36)),
         sa.Column("item_key", sa.String(200), nullable=False, server_default=""),
+        sa.Column("item_key_norm", sa.String(200), nullable=False, server_default=""),
         sa.Column("category_code", sa.String(60)),
         sa.Column("description", sa.String(400), nullable=False, server_default=""),
         sa.Column("uom", sa.String(16), nullable=False, server_default="pcs"),
@@ -207,7 +253,7 @@ def upgrade() -> None:
         sa.Column("valid_to", sa.Date()),
         sa.Column("notes", sa.String(400), nullable=False, server_default=""),
         *_stamp_columns(),
-        sa.UniqueConstraint("price_agreement_id", "item_key", "min_qty",
+        sa.UniqueConstraint("price_agreement_id", "item_key_norm", "min_qty",
                             name="uq_price_agreement_line_tier"),
         sa.CheckConstraint("unit_price >= 0", name="ck_price_agreement_line_price"),
         sa.CheckConstraint("max_qty IS NULL OR max_qty >= min_qty", name="ck_price_agreement_line_tier"),
@@ -215,7 +261,10 @@ def upgrade() -> None:
     op.create_index("ix_price_agreement_line_tenant_id", "price_agreement_line", ["tenant_id"])
     op.create_index("ix_price_agreement_line_price_agreement_id", "price_agreement_line",
                     ["price_agreement_id"])
-    op.create_index("ix_price_agreement_line_item", "price_agreement_line", ["tenant_id", "item_key"])
+    op.create_index("ix_price_agreement_line_contract_line_id", "price_agreement_line",
+                    ["contract_line_id"])
+    op.create_index("ix_price_agreement_line_item", "price_agreement_line",
+                    ["tenant_id", "item_key_norm"])
     op.create_index("ix_price_agreement_line_category", "price_agreement_line",
                     ["tenant_id", "category_code"])
 
@@ -262,8 +311,12 @@ def upgrade() -> None:
         sa.Column("tenant_id", sa.String(36), nullable=False),
         sa.Column("contract_id", sa.String(36), nullable=False),
         sa.Column("contract_line_id", sa.String(36)),
+        # `release` draws on the ceiling, `unrelease` gives back what a cancelled order held. The
+        # ceiling itself is `contract.value`, changed only by an amendment: a third "adjust" kind
+        # would either double count against a header that already holds the current value, or need a
+        # negative row, which a ledger of positive movements cannot carry.
         sa.Column("kind", sa.String(16), nullable=False),
-        sa.Column("amount", MONEY, nullable=False, server_default="0"),
+        sa.Column("amount", MONEY, nullable=False),
         sa.Column("currency", sa.String(3), nullable=False, server_default="EGP"),
         sa.Column("rate_to_base", sa.Numeric(24, 10), nullable=False, server_default="1"),
         sa.Column("amount_base", MONEY, nullable=False, server_default="0"),
@@ -274,6 +327,12 @@ def upgrade() -> None:
         sa.Column("actor_id", sa.String(36)),
         sa.Column("reason", sa.String(400), nullable=False, server_default=""),
         sa.Column("created_at", TS, nullable=False),
+        # One movement of each kind per referenced document. This is the database backstop for the
+        # service-level `_existing(kind, ref_type, ref_id)` guard `services/budget.py` uses: a retried
+        # issue must not release the same ceiling twice, and a retry is a normal Tuesday.
+        sa.UniqueConstraint("tenant_id", "contract_id", "kind", "ref_type", "ref_id",
+                            name="uq_contract_ledger_movement"),
+        sa.CheckConstraint("amount > 0", name="ck_contract_ledger_amount"),
     )
     op.create_index("ix_contract_ledger_tenant_id", "contract_ledger", ["tenant_id"])
     op.create_index("ix_contract_ledger_contract_id", "contract_ledger", ["contract_id"])
@@ -295,6 +354,11 @@ def upgrade() -> None:
         sa.Column("before", JSON, nullable=False),
         sa.Column("after", JSON, nullable=False),
         sa.Column("document_id", sa.String(36)),
+        # An amendment that raises the ceiling, extends the period or widens the scope commits
+        # exposure, so it carries the approval that authorised it. The person who raised it cannot
+        # approve it; see ADR decision 7.
+        sa.Column("approval_id", sa.String(36)),
+        sa.Column("status", sa.String(16), nullable=False, server_default="draft"),
         sa.Column("approved_by", sa.String(36)),
         sa.Column("approved_at", TS),
         sa.Column("created_by", sa.String(36)),
@@ -303,6 +367,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_contract_amendment_tenant_id", "contract_amendment", ["tenant_id"])
     op.create_index("ix_contract_amendment_contract_id", "contract_amendment", ["contract_id"])
+    op.create_index("ix_contract_amendment_approval_id", "contract_amendment", ["approval_id"])
 
     op.create_table(
         "contract_document",
@@ -327,15 +392,22 @@ def upgrade() -> None:
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("tenant_id", sa.String(36), nullable=False),
         sa.Column("contract_id", sa.String(36), nullable=False),
+        # Part of the key: five lines crossing 80 percent are five alerts, not one alert and four
+        # silent collisions.
+        sa.Column("contract_line_id", sa.String(36)),
         sa.Column("kind", sa.String(32), nullable=False),
         sa.Column("threshold", sa.String(24), nullable=False, server_default=""),
         sa.Column("sent_at", TS, nullable=False),
         sa.Column("notified_user_id", sa.String(36)),
         sa.Column("detail", JSON, nullable=False),
-        sa.UniqueConstraint("tenant_id", "contract_id", "kind", "threshold", name="uq_contract_alert"),
+        # NULLS NOT DISTINCT is load-bearing: contract-level alerts carry no line, and the default
+        # NULL handling would let every one of them share a key without ever colliding.
+        sa.UniqueConstraint("tenant_id", "contract_id", "contract_line_id", "kind", "threshold",
+                            name="uq_contract_alert", postgresql_nulls_not_distinct=True),
     )
     op.create_index("ix_contract_alert_log_tenant_id", "contract_alert_log", ["tenant_id"])
     op.create_index("ix_contract_alert_log_contract_id", "contract_alert_log", ["contract_id"])
+    op.create_index("ix_contract_alert_log_contract_line_id", "contract_alert_log", ["contract_line_id"])
 
     # ------------------------------------------------------------------ references on existing documents
     op.add_column("purchase_requisition", sa.Column("contract_id", sa.String(36)))
@@ -348,21 +420,50 @@ def upgrade() -> None:
     op.add_column("purchase_order", sa.Column("call_off_id", sa.String(36)))
     op.create_index("ix_purchase_order_contract_id", "purchase_order", ["contract_id"])
     op.create_index("ix_purchase_order_call_off_id", "purchase_order", ["call_off_id"])
+    # One order per call-off. Without this a second issue overwrites `contract_call_off.po_id` and
+    # the first order is left pointing at a release that no longer names it.
+    op.create_index("uq_purchase_order_call_off", "purchase_order", ["tenant_id", "call_off_id"],
+                    unique=True, postgresql_where=sa.text("call_off_id IS NOT NULL"),
+                    sqlite_where=sa.text("call_off_id IS NOT NULL"))
 
     op.add_column("approval", sa.Column("contract_id", sa.String(36)))
     op.add_column("approval", sa.Column("call_off_id", sa.String(36)))
+    op.add_column("approval", sa.Column("amendment_id", sa.String(36)))
     op.create_index("ix_approval_contract_id", "approval", ["contract_id"])
     op.create_index("ix_approval_call_off_id", "approval", ["call_off_id"])
+    op.create_index("ix_approval_amendment_id", "approval", ["amendment_id"])
+
+    # The normalised price key, and the backfill that makes existing observations comparable.
+    op.add_column("price_history", sa.Column("item_key_norm", sa.String(200)))
+    op.create_index("ix_price_history_item_key_norm", "price_history", ["tenant_id", "item_key_norm"])
+    history = sa.table(
+        "price_history",
+        sa.column("id", sa.String),
+        sa.column("item_key", sa.String),
+        sa.column("item_key_norm", sa.String),
+    )
+    bind = op.get_bind()
+    rows = bind.execute(sa.select(history.c.id, history.c.item_key)
+                        .where(history.c.item_key_norm.is_(None))).mappings().all()
+    for row in rows:
+        bind.execute(sa.update(history).where(history.c.id == row["id"])
+                     .values(item_key_norm=normalise_item_key(row["item_key"])))
+    print(f"price history: {len(rows)} row(s) given a normalised item key")
 
     # Batch on SQLite, plain ALTER on PostgreSQL. Nothing is rewritten: every existing row has an
-    # RFQ, so dropping NOT NULL cannot orphan one.
+    # RFQ, so dropping NOT NULL cannot orphan one. The CHECK costs nothing here because the batch
+    # already recreates the table on SQLite.
     with op.batch_alter_table("purchase_order") as batch:
         batch.alter_column("rfq_id", existing_type=sa.String(36), nullable=True)
+        batch.create_check_constraint(
+            "ck_purchase_order_source", "rfq_id IS NOT NULL OR call_off_id IS NOT NULL")
     with op.batch_alter_table("approval") as batch:
         batch.alter_column("rfq_id", existing_type=sa.String(36), nullable=True)
+        batch.create_check_constraint(
+            "ck_approval_source", "rfq_id IS NOT NULL OR call_off_id IS NOT NULL "
+                                  "OR amendment_id IS NOT NULL")
 
     # ------------------------------------------------------------------ row level security
-    bind = op.get_bind()
     if bind.dialect.name != "postgresql":
         return  # row-level security is PostgreSQL-only; dev and the default test run are SQLite
 
@@ -393,15 +494,23 @@ def downgrade() -> None:
         )
 
     with op.batch_alter_table("approval") as batch:
+        batch.drop_constraint("ck_approval_source", type_="check")
         batch.alter_column("rfq_id", existing_type=sa.String(36), nullable=False)
     with op.batch_alter_table("purchase_order") as batch:
+        batch.drop_constraint("ck_purchase_order_source", type_="check")
         batch.alter_column("rfq_id", existing_type=sa.String(36), nullable=False)
 
+    op.drop_index("ix_price_history_item_key_norm", table_name="price_history")
+    op.drop_column("price_history", "item_key_norm")
+
+    op.drop_index("ix_approval_amendment_id", table_name="approval")
     op.drop_index("ix_approval_call_off_id", table_name="approval")
     op.drop_index("ix_approval_contract_id", table_name="approval")
+    op.drop_column("approval", "amendment_id")
     op.drop_column("approval", "call_off_id")
     op.drop_column("approval", "contract_id")
 
+    op.drop_index("uq_purchase_order_call_off", table_name="purchase_order")
     op.drop_index("ix_purchase_order_call_off_id", table_name="purchase_order")
     op.drop_index("ix_purchase_order_contract_id", table_name="purchase_order")
     op.drop_column("purchase_order", "call_off_id")

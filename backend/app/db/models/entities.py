@@ -313,7 +313,7 @@ class PurchaseRequisition(Base, UUIDMixin, AuditMixin, TenantMixin):
     #: Buying against an agreement instead of running a competition. Set by the requester or the
     #: buyer; `price_agreement_line_id` records which agreed price the need was priced at, so the
     #: target price on the line stops being a number a human typed. Both nullable: a need that is
-    #: not covered by a contract works exactly as it did before migration 0039.
+    #: not covered by a contract works exactly as it did before migration 0040.
     contract_id: Mapped[str | None] = mapped_column(String(36), index=True)
     price_agreement_line_id: Mapped[str | None] = mapped_column(String(36), index=True)
 
@@ -714,8 +714,15 @@ class OfferLine(Base, UUIDMixin, TimestampMixin):
 
 class PriceHistory(Base, UUIDMixin, TimestampMixin):
     __tablename__ = "price_history"
+    __table_args__ = (Index("ix_price_history_item_key_norm", "tenant_id", "item_key_norm"),)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     item_key: Mapped[str] = mapped_column(String(200), index=True)
+    #: The canonical form of `item_key` (see `services.contracts.normalise_item_key`), and the only
+    #: key a contract price comparison joins on. `item_key` is the raw first RFQ line's description
+    #: truncated to 120 characters and compared by exact equality, so a normalised contract key never
+    #: equalled it and anything longer than 120 characters could never match at all. Migration 0040
+    #: backfills this column; `services/extraction.py` writes it from now on.
+    item_key_norm: Mapped[str | None] = mapped_column(String(200))
     supplier_id: Mapped[str | None] = mapped_column(String(36), index=True)
     rfq_id: Mapped[str | None] = mapped_column(String(36))
     unit_price: Mapped[Decimal] = mapped_column(money())
@@ -808,13 +815,16 @@ class ApprovalStep(Base, UUIDMixin, TimestampMixin):
 
 class Approval(Base, UUIDMixin, AuditMixin, TenantMixin):
     __tablename__ = "approval"
-    #: Nullable since migration 0039, for the same reason as `purchase_order.rfq_id`: an approval
+    #: Nullable since migration 0040, for the same reason as `purchase_order.rfq_id`: an approval
     #: raised on a call-off that breaches a contract ceiling has a contract and a call-off, not an
     #: RFQ. `services.approval.authority` resolves the requester and the buyer through whichever of
     #: the two is present, so segregation of duties still fires on a contract award.
     rfq_id: Mapped[str | None] = mapped_column(String(36), index=True)
     contract_id: Mapped[str | None] = mapped_column(String(36), index=True)
     call_off_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    #: A ceiling raise, a period extension or a scope change is a commitment, so it carries an
+    #: approval of its own; the person who raised it cannot approve it.
+    amendment_id: Mapped[str | None] = mapped_column(String(36), index=True)
     offer_id: Mapped[str | None] = mapped_column(String(36))
     chain_id: Mapped[str | None] = mapped_column(String(36))
     step_no: Mapped[int] = mapped_column(Integer, default=1)
@@ -833,12 +843,21 @@ class Approval(Base, UUIDMixin, AuditMixin, TenantMixin):
 
 class PurchaseOrder(Base, UUIDMixin, AuditMixin, TenantMixin):
     __tablename__ = "purchase_order"
-    __table_args__ = (Index("uq_purchase_order_tenant_code", "tenant_id", "code", unique=True),)
+    __table_args__ = (
+        Index("uq_purchase_order_tenant_code", "tenant_id", "code", unique=True),
+        # One order per call-off: a second issue would overwrite `contract_call_off.po_id` and leave
+        # the first order pointing at a release that no longer names it.
+        Index(
+            "uq_purchase_order_call_off", "tenant_id", "call_off_id", unique=True,
+            postgresql_where=text("call_off_id IS NOT NULL"),
+            sqlite_where=text("call_off_id IS NOT NULL"),
+        ),
+    )
     code: Mapped[str] = mapped_column(String(40), index=True)
-    #: Nullable since migration 0039: an order raised as a call-off against a contract has no RFQ,
+    #: Nullable since migration 0040: an order raised as a call-off against a contract has no RFQ,
     #: because the competition happened once when the agreement was awarded. The invariant that an
     #: order comes from an RFQ or from a call-off, never from neither, is enforced in
-    #: `services.contracts` rather than as a CHECK constraint (see the 0039 docstring).
+    #: `services.contracts` and by the `ck_purchase_order_source` CHECK constraint (see the 0040 docstring).
     rfq_id: Mapped[str | None] = mapped_column(String(36), index=True)
     #: The agreement this order was placed under, and the call-off it releases. A contract order with
     #: no call-off is possible (an order placed directly under a blanket schedule); a call-off with no

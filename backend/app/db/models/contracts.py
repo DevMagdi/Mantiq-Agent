@@ -1,4 +1,4 @@
-"""Contract management and price agreements (design phase, migration 0039).
+"""Contract management and price agreements (design phase, migration 0040).
 
 Two objects, deliberately not one:
 
@@ -15,7 +15,7 @@ price is committed by a human. ``app.services.policy_engine`` already refuses ``
 intent, and the tables here are the ones a signature produces, not a place an agent writes.
 
 The tables follow the conventions the rest of the schema already uses: string ids, ``tenant_id`` on
-every row with a forced RLS policy (migration 0039), no database-level foreign keys (integrity is
+every row with a forced RLS policy (migration 0040), no database-level foreign keys (integrity is
 enforced in the service layer, as it is everywhere else in this codebase), a per-tenant unique
 document code allocated by ``services.common.next_code``, and money as ``Numeric(18, 4)``.
 """
@@ -63,11 +63,13 @@ PRICE_VARIANCE_POLICIES = ("block", "warn", "approve")
 PRICE_AGREEMENT_KINDS = ("rate_card", "fixed_price", "index_linked", "discount")
 PRICE_AGREEMENT_STATUSES = ("draft", "active", "expired", "terminated", "superseded")
 
-CALL_OFF_STATUSES = ("draft", "pending_approval", "approved", "ordered", "cancelled")
+CALL_OFF_STATUSES = ("draft", "pending_approval", "approved", "ordered", "rejected", "cancelled")
 
-#: `release` draws on the ceiling, `unrelease` gives back what a cancelled document held, `adjust` is
-#: an authorised correction (an amendment that raises or lowers the ceiling).
-CONTRACT_LEDGER_KINDS = ("release", "unrelease", "adjust")
+#: `release` draws on the ceiling, `unrelease` gives back what a cancelled order held. There is no
+#: `adjust`: the ceiling itself is `contract.value`, changed only by an amendment, so a third kind
+#: would either double count against a header that already holds the current value or need a negative
+#: row, which a ledger of positive movements cannot carry.
+CONTRACT_LEDGER_KINDS = ("release", "unrelease")
 
 
 def money() -> Numeric:
@@ -149,6 +151,7 @@ class ContractLine(Base, UUIDMixin, AuditMixin, TenantMixin):
     __table_args__ = (
         UniqueConstraint("contract_id", "line_no", name="uq_contract_line_no"),
         CheckConstraint("over_release_pct >= 0", name="ck_contract_line_over_release"),
+        Index("ix_contract_line_item_key_norm", "tenant_id", "item_key_norm"),
     )
     contract_id: Mapped[str] = mapped_column(String(36), index=True)
     line_no: Mapped[int] = mapped_column(Integer)
@@ -156,6 +159,9 @@ class ContractLine(Base, UUIDMixin, AuditMixin, TenantMixin):
     #: The same key `price_history` and `benchmark_price` use, so a contracted price and an observed
     #: price can be compared without an item master that this product does not yet have a screen for.
     item_key: Mapped[str] = mapped_column(String(200), default="", index=True)
+    #: The canonical form (see `normalise_item_key`), and the only key a price comparison joins on.
+    #: `item_key` is the string as it was written; this is the string as it is matched.
+    item_key_norm: Mapped[str] = mapped_column(String(200), default="")
     category_code: Mapped[str | None] = mapped_column(String(60))
     taxonomy_code: Mapped[str | None] = mapped_column(String(20))
     description: Mapped[str] = mapped_column(String(400))
@@ -206,17 +212,22 @@ class PriceAgreementLine(Base, UUIDMixin, TimestampMixin):
         # `min_qty` is NOT NULL and defaults to 0 so this constraint is real: with a nullable tier
         # start, PostgreSQL treats every NULL as distinct and two prices for the same item at the
         # same tier would both insert.
-        UniqueConstraint("price_agreement_id", "item_key", "min_qty", name="uq_price_agreement_line_tier"),
+        UniqueConstraint("price_agreement_id", "item_key_norm", "min_qty",
+                         name="uq_price_agreement_line_tier"),
         CheckConstraint("unit_price >= 0", name="ck_price_agreement_line_price"),
         CheckConstraint("max_qty IS NULL OR max_qty >= min_qty", name="ck_price_agreement_line_tier"),
-        Index("ix_price_agreement_line_item", "tenant_id", "item_key"),
+        Index("ix_price_agreement_line_item", "tenant_id", "item_key_norm"),
         Index("ix_price_agreement_line_category", "tenant_id", "category_code"),
     )
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     price_agreement_id: Mapped[str] = mapped_column(String(36), index=True)
+    #: The contract line this price belongs to, when it belongs to one. Without this link a quantity
+    #: ceiling has nothing to measure a release against.
+    contract_line_id: Mapped[str | None] = mapped_column(String(36), index=True)
     line_no: Mapped[int] = mapped_column(Integer)
     item_id: Mapped[str | None] = mapped_column(String(36))
     item_key: Mapped[str] = mapped_column(String(200), default="")
+    item_key_norm: Mapped[str] = mapped_column(String(200), default="")
     category_code: Mapped[str | None] = mapped_column(String(60))
     description: Mapped[str] = mapped_column(String(400), default="")
     uom: Mapped[str] = mapped_column(String(16), default="pcs")
@@ -274,6 +285,11 @@ class ContractLedger(Base, UUIDMixin, TenantMixin):
 
     __tablename__ = "contract_ledger"
     __table_args__ = (
+        # One movement of each kind per referenced document: the database backstop for the
+        # service-level guard `services/budget.py` uses, so a retried issue cannot release twice.
+        UniqueConstraint("tenant_id", "contract_id", "kind", "ref_type", "ref_id",
+                         name="uq_contract_ledger_movement"),
+        CheckConstraint("amount > 0", name="ck_contract_ledger_amount"),
         Index("ix_contract_ledger_contract_created", "contract_id", "created_at"),
         Index("ix_contract_ledger_ref", "ref_type", "ref_id"),
     )
@@ -307,6 +323,10 @@ class ContractAmendment(Base, UUIDMixin, TenantMixin):
     before: Mapped[dict] = mapped_column(JSONVariant, default=dict)
     after: Mapped[dict] = mapped_column(JSONVariant, default=dict)
     document_id: Mapped[str | None] = mapped_column(String(36))
+    #: An amendment that raises the ceiling, extends the period or widens the scope commits exposure,
+    #: so it carries the approval that authorised it. The person who raised it cannot approve it.
+    approval_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="draft")
     approved_by: Mapped[str | None] = mapped_column(String(36))
     approved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     created_by: Mapped[str | None] = mapped_column(String(36))
@@ -339,9 +359,14 @@ class ContractAlertLog(Base, UUIDMixin, TenantMixin):
 
     __tablename__ = "contract_alert_log"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "contract_id", "kind", "threshold", name="uq_contract_alert"),
+        # NULLS NOT DISTINCT: contract-level alerts carry no line, and the default NULL handling
+        # would let every one of them share a key without ever colliding.
+        UniqueConstraint("tenant_id", "contract_id", "contract_line_id", "kind", "threshold",
+                         name="uq_contract_alert", postgresql_nulls_not_distinct=True),
     )
     contract_id: Mapped[str] = mapped_column(String(36), index=True)
+    #: Part of the key: five lines crossing 80 percent are five alerts, not one and four collisions.
+    contract_line_id: Mapped[str | None] = mapped_column(String(36), index=True)
     kind: Mapped[str] = mapped_column(String(32))
     threshold: Mapped[str] = mapped_column(String(24), default="")
     sent_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

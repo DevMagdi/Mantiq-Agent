@@ -720,84 +720,99 @@ enterprise-grade direction, and recorded here. Format: **decision — why — co
     order (a limit lowered after issue), the same limit test takes over so an order cannot become
     uncancellable, and the audit row records that basis.
 
-## Contracts and price agreements (design, migration 0039)
+## Contracts and price agreements (design, migration 0040)
 
 Full reasoning in `docs/design/ADR-0143-contract-management.md`; the design itself is
 `docs/design/contracts-and-price-agreements.md`. Schema only at this stage: no service, API or screen.
+This section is the second revision; a review refused the first for six reasons, recorded here rather
+than quietly fixed.
 
 143. **A contract and a price agreement are two objects, not one.** `contract` is an agreement with a
-    period, a ceiling and terms; `price_agreement` is what an item costs from a supplier over a
-    window, and may stand alone as a rate card. They are renewed on different rhythms, approved by
-    different people and audited for different things, and merging them forces either a duplicated
-    rate card per contract or a contract row per item. The link is one nullable
-    `price_agreement.contract_id`; a join table would let the same fact be expressed two ways.
-144. **A call-off is its own document, so `purchase_order.rfq_id` and `approval.rfq_id` are nullable.**
-    The alternative was to fabricate an internal RFQ with one offer for every call-off, which puts
-    fake competitions on the RFQ board, in the comparison and in any savings figure, and leaves an
-    auditor reading a fiction. This is the most invasive decision in the set: five call sites assume
-    an order has an RFQ, and three of them already guard with `if not po.rfq_id`, which was defensive
-    and becomes a behaviour that skips budget consumption for a contract receipt.
-145. **The contract ceiling is enforced from an append-only ledger, never a stored balance.**
-    `contract_ledger` holds `release`, `unrelease` and `adjust`; remaining value is the sum, exactly
-    as `budget.py` derives its state from `budget_ledger_entry`. A stored balance and the rows that
-    justify it drift, and the drift is always found by someone else. `release` happens when the order
-    is issued, not when goods arrive: a contract is exhausted by being drawn on. The check-and-release
-    takes the same row lock `next_code` and `create_rfq_from_pr` already take.
-146. **Contract periods are calendar dates, not timestamps.** Every other period in this schema is a
-    timestamp. A contract runs to a day, and `2027-03-31T00:00Z` is already 1 April in Cairo, so a
-    call-off on the last afternoon of the contract would be refused a day early. The cost is two date
-    conventions in one schema; the column names carry which is which.
+    period, a ceiling and terms; `price_agreement` is what an item costs from a supplier over a window,
+    and may stand alone as a rate card. Different renewal rhythms, different approvers. The link is one
+    nullable `price_agreement.contract_id`; a join table would let the same fact be expressed two ways.
+    A second link, `price_agreement_line.contract_line_id`, exists because without it a quantity
+    ceiling has nothing to measure a release against.
+144. **A call-off is its own document, and the read path has to follow it.** `purchase_order.rfq_id`
+    and `approval.rfq_id` become nullable; the alternative was fabricating an internal RFQ with one
+    offer per call-off, which puts fake competitions in the comparison and in the savings report. The
+    first revision said five call sites; there are at least fourteen, and three are crashes:
+    `approval.py:413` raises `NoResultFound` in the only place authority is enforced, `po.py:181-186`
+    dereferences the RFQ while writing `document_html`, and `po_cancel.py:145` passes `None` into
+    `authority()` so the segregation set is empty. The rest is silence: analytics drops the money into
+    `Uncategorised`, `savings_by_buyer` skips it, `award_link` calls it awardless, receipts and
+    invoices skip budget consumption, and the rail shows a competition that never happened.
+145. **The ceiling is an append-only ledger written at one point only: order issue.** The first
+    revision said call-off creation in one section and order issue in another. Release at creation
+    leaks ceiling for every abandoned call-off and has no state that gives it back; check at creation
+    and release at issue puts the check outside the lock that protects the release, so N pending
+    call-offs all pass and then all issue. `check_release` is a read labelled "available now, not
+    reserved", `commit_release` is the write under `lock_for_update(contract)`, and the loser of a
+    race fails at issue with the shortfall named. There is no `adjust` kind: the ceiling is
+    `contract.value`, changed by an amendment, so an adjust would either double count or need a
+    negative row that a positive-movement ledger refuses. One row per `(kind, ref_type, ref_id)` is
+    enforced by a unique constraint, not only by the service guard `budget.py` uses.
+146. **Contract periods are calendar dates, not timestamps.** A contract runs to a day, and
+    `2027-03-31T00:00Z` is already 1 April in Cairo, so a call-off on the last afternoon of the
+    contract would be refused a day early. The cost is two date conventions in one schema; the column
+    names carry which is which.
 147. **Price variance beyond tolerance is a named human decision by default.** Tolerance is the
     contract's, then `tenant.settings["contract_price_tolerance_pct"]`, then 0.5 percent, the same
     shape as the invoice tolerance. Beyond it, `price_variance_policy` is `block`, `warn` or
     `approve`; the default is `approve`, because `block` stops a legitimate purchase and `warn` is a
-    number nobody reads, while the failure this feature exists to prevent is a price quietly
-    drifting away from what was agreed. The person who raised the call-off cannot clear it.
-148. **The contract alert job proposes and never renews.** `procureai.contract_alerts` runs daily and
-    notifies; `renewal_mode = "auto_renew"` changes the message, not the contract. Extending an
-    agreement is a commitment, and a cron job at 6am is not a person. Idempotency is
-    `UNIQUE (tenant_id, contract_id, kind, threshold)` on `contract_alert_log`, not a `last_run`
-    column: three copies of "expires in 60 days" is how a buyer learns to ignore the one that matters.
-149. **Contract compliance is a precondition on the existing approval chain, not a new chain.** The
-    money was approved once, when the agreement was signed; a call-off approval is about the release.
-    Banding, limits, delegation, SLA and escalation are untouched. `approval.authority` must resolve
-    the requester and buyer through the call-off and the contract when there is no RFQ, or a buyer
-    who raises a call-off can approve it, which is the control the review found working. A release
-    goes through the chain **by default** (Mo, 17 Dec: the Egyptian market default): the buyer who can
-    draw on an agreement with no approval is the first control a CFO asks about. It is configurable
-    per tenant, with an auto-approve threshold that defaults to zero, and the segregated identities
-    are the call-off's own requester and buyer, not the contract owner, who is usually the approver.
+    number nobody reads. The person who raised the call-off cannot clear it.
+148. **The contract alert job proposes and never renews.** `renewal_mode = "auto_renew"` changes the
+    message, not the contract: extending an agreement is a commitment and a cron job is not a person.
+    The idempotency key is `(tenant_id, contract_id, contract_line_id, kind, threshold)` with `NULLS
+    NOT DISTINCT`: the line belongs in the key because five lines crossing 80 percent are five alerts,
+    and the flag is load-bearing because contract-level alerts carry no line.
+149. **One gate, resolved through an approval subject.** `decide()` resolves the subject once and
+    `authority()` takes that subject instead of an `RFQ`, so segregation of duties is enforced
+    identically for an award, a release and an amendment, and `po_cancel` uses the same resolver. A
+    null check at line 413 would have moved the crash, not fixed it. The excluded pair is the
+    subject's requester and buyer, not `contract.owner_id`: the owner is usually the procurement
+    manager who is supposed to approve releases. Call-offs go through the delegation of authority **by
+    default** (Mo, 17 Dec: the Egyptian market default), configurable with an auto-approve threshold
+    that ships at zero. An amendment that raises the ceiling, extends the period or widens the scope
+    carries its own approval, or `contract:amend` would be the permission to raise your own ceiling.
 150. **The three-way match gains a third price, and a missing snapshot is a defect.** PO lines from a
-    call-off snapshot `agreed_unit_price`, so the invoice is compared against the agreed price as
-    well as against the order: a PO raised above the agreed price matches its own invoice perfectly.
+    call-off snapshot `agreed_unit_price`, so the invoice is compared against the agreed price as well
+    as the order: a PO raised above the agreed price matches its own invoice perfectly.
     `CONTRACT_PRICE_VARIANCE` sits beside `PRICE_VARIANCE` because they answer different questions. A
     contract line with no snapshot blocks invoice approval rather than passing, on the same reasoning
-    as the sanctions-clear finding: a check that cannot see its input and reports success manufactures
-    assurance.
+    as the sanctions-clear finding.
 151. **A contract cannot be activated without a document hash, and the hash is inside the audit
-    payload.** The chain proves the rows agree with each other; the hash proves the row agrees with
-    the paper. Without it a contract row could be edited and re-chained by anyone with database
-    access. A hash does not prove who signed: that is `signature_reference` and the human activation,
-    recorded separately.
+    payload.** The chain proves the rows agree with each other; the hash proves the row agrees with the
+    paper. A hash does not prove who signed: that is `signature_reference` and the human activation.
 152. **An active contract is amended, never edited, and a renewal is a new contract.** Amendments are
-    append-only rows with their own document, effective date and approval, as negotiation policies
-    are versioned rather than mutated. A renewal sets `renewed_from_id` and leaves the old row's end
-    date alone, because an expired contract that quietly grew a new end date destroys the two things
-    the spend report and the audit package read. The migration is additive with no backfill and its
-    `downgrade()` refuses while a contract order exists: fabricating a legal record, or deleting the
-    only evidence of what an order was bought under, is worse than a rollback that stops.
-
+    append-only rows with their own document, effective date and, where they commit exposure, their own
+    approval. A renewal sets `renewed_from_id` and leaves the old row's end date alone.
 153. **The contract ceiling is net of VAT, and every remaining-value figure says so.** Egyptian
-    contracts are quoted net and VAT is applied on the invoice, so a net ceiling cannot have VAT
-    silently consume remaining value. The second half is the point: a figure whose basis is unstated
-    is a figure a CFO has to guess about, and this review was mostly about numbers that did not
-    survive one question.
+    contracts are quoted net and VAT is applied on the invoice. The second half is the point: a figure
+    whose basis is unstated is a figure a CFO has to guess about.
 154. **A failed price match is a decision for the buyer, never a silent "off contract".** Resolution
     returns `item_exact`, `category` or `none`. On `none` the buyer is shown the live agreements for
     that supplier and the nearest lines by name, and either picks one or marks the purchase off
-    contract with a reason, audited with the candidate list. A buyer told "off contract" while looking
-    at a contract that covers the item stops using the module, and the coverage number becomes
-    fiction. Fuzzy auto-matching above a similarity threshold was rejected for the same reason the
-    hardcoded savings column was removed: it applies a number nobody can defend.
+    contract with a reason, audited with the candidate list. Fuzzy auto-matching was rejected for the
+    same reason the hardcoded savings column was removed.
+155. **The price key is normalised on both sides and stored.** `price_history.item_key` is the first
+    RFQ line's description truncated to 120 characters and compared by exact equality, so a normalised
+    contract key never equalled it and anything longer than 120 characters could never match at all;
+    the comparison returns empty, which reads as "no samples" rather than as an error. `item_key_norm`
+    is written on `price_history`, `contract_line` and `price_agreement_line`, backfilled in 0040, and
+    is the only key a price comparison joins on. One test asserts the migration's normaliser and the
+    service's agree.
+156. **Unit conversion must be plausible, not merely present.** `numbers.unit_factor` reads a
+    hardcoded table in which `pcs`, `box`, `set`, `bag`, `roll` and `drum` are all 1, and
+    `unit_conversion`, which looks like the factor of record, is seeded and read by nothing. So `drum`
+    against `pcs` returns 1.0 rather than `None` and the comparison runs one to one with no flag. A
+    factor of exactly 1 between two different units is refused unless `unit_conversion` says otherwise
+    for that pair, and the refusal is `UOM_NOT_CONVERTIBLE` with both units shown.
+157. **The RFQ-or-call-off invariant is a CHECK constraint, and the migration is 0040.** The first
+    revision rejected a CHECK on the grounds that it needs a batch table recreate on SQLite; the
+    migration already batches `purchase_order` and `approval` for the NOT NULL relaxation, so it costs
+    nothing. The revision is 0040 because the pre-demo fixes take 0039 and land first; its
+    `down_revision` literal still names `0038_audit_chain_unique` and is marked provisional, and
+    `test_migrations_graph.py` fails loudly on two heads so the re-parent cannot be forgotten quietly.
 
 ## Frontend theme
