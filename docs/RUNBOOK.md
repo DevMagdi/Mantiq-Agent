@@ -208,8 +208,13 @@ version, not the block, and record the reason in the approval comment.
 `not_configured` where it was `clear`, because no list was ever consulted. `supplier` is FORCE RLS,
 so the UPDATE reaches zero rows when migrations run as a non-superuser table owner without
 `BYPASSRLS` - the shipped stack runs them as the postgres image's owner and is unaffected, and 0018
-already depends on the same thing. If your install migrates as a least-privilege role, run 0039 as
-the owner and check `SELECT count(*) FROM supplier WHERE sanctions_status = 'clear';` returns 0.
+already depends on the same thing. If your install migrates as a least-privilege role, run the upgrade
+as the owner — `alembic upgrade head` with the owner DSN, since a single revision cannot be run under a
+different role than the one the command connects as. Check
+`SELECT count(*) FROM supplier WHERE sanctions_status = 'clear';` returns 0 **immediately after the
+upgrade**: the check is about the state 0039 leaves behind. A tenant that later configures
+`SANCTIONS_LIST_FILE` and re-screens its suppliers legitimately has `clear` rows, so a late run of this
+query is a false alarm, not a regression.
 
 **Migrations fail at startup.** The API logs and continues to `/health`; check
 `alembic current` vs `alembic heads`, ensure the DB user can create extensions, and re-run
