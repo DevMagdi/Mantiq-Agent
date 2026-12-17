@@ -1,7 +1,7 @@
 """make a purchase order cancellable after it is issued
 
-Revision ID: 0031_po_cancellation
-Revises: 0030_schema_model_parity
+Revision ID: 0032_po_cancellation
+Revises: 0031_rls_remaining_tenant_tables
 Create Date: 2026-12-17 00:00:00
 
 An issued order used to be final: a wrong award was corrected with money (a credit note plus a second
@@ -28,8 +28,8 @@ from alembic import op
 from sqlalchemy import Text
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0031_po_cancellation"
-down_revision: str | None = "0030_schema_model_parity"
+revision: str = "0032_po_cancellation"
+down_revision: str | None = "0031_rls_remaining_tenant_tables"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
