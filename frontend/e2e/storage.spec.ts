@@ -56,10 +56,14 @@ test.describe("object storage", () => {
     const body = await response.json();
     expect(response.status(), `upload answered ${JSON.stringify(body).slice(0, 300)}`).toBe(200);
     expect(body.attachment_id, "the upload must be recorded as an attachment").toBeTruthy();
-    // The claim is the storage round trip: the bytes were written through the adapter and the
-    // endpoint parsed them. Whether a row counts as "valid" is the mapping screen's opinion - a row
-    // only becomes valid once a human confirms the column mapping - so it is not asserted here.
     expect(body.stats?.rows ?? 0, "the data rows must be parsed").toBeGreaterThanOrEqual(2);
+    // Every row this file holds is complete: a description, a quantity, a unit and a price. So a
+    // row the mapper rejects is a bug in the mapper, not a property of the file - and this is the
+    // assertion that says so. `_match_field` walks COLUMN_SYNONYMS in dict order, `uom` precedes
+    // `target_price`, its first synonym is "unit", and the match is a substring test, so the header
+    // "Unit price" maps to `uom` and every row comes back UNKNOWN_UOM. When that is fixed this goes
+    // green; until then it is the acceptance test for the fix, not a test to relax.
+    expect(body.stats?.valid ?? 0, "every complete row must survive the mapping").toBe(body.stats?.rows ?? 0);
   });
 
   test("a supplier reply with an attachment is stored and read back for extraction", async ({ request }) => {
