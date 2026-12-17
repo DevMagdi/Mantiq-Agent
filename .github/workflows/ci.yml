@@ -261,7 +261,9 @@ jobs:
   contract:
     name: Frontend <-> API contract smoke (real API, no stubs)
     runs-on: ubuntu-latest
-    needs: [backend]
+    # No `needs`: this job installs and migrates its own database, so gating it on the backend job
+    # only meant it was skipped whenever the backend job failed for an unrelated reason - which is
+    # exactly when its evidence is worth having.
     env:
       # SQLite keeps this job about the contract rather than about infrastructure; the PostgreSQL
       # job already proves the database half.
