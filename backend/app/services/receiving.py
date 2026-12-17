@@ -78,6 +78,12 @@ async def mark_in_transit(session: AsyncSession, tenant: Tenant, po: PurchaseOrd
     if po.status not in {"issued", "partially_received"}:
         return {"ok": False, "error": f"A purchase order in status '{po.status}' cannot be marked in transit."}
     po.status = "in_transit" if po.status == "issued" else po.status
+    if expected_at is not None and po.promised_at is None:
+        # The ETA the buyer was given when the supplier shipped is the promise OTIF is measured
+        # against. Only recorded when no earlier promise exists: the offer's lead time is the
+        # commitment the order was placed on, and a later ETA does not rewrite it.
+        po.promised_at = expected_at
+        po.promised_source = "dispatch_eta"
     await session.flush()
     await notify(session, tenant_id=tenant.id, user_id=po.created_by, kind="po_in_transit",
                  title=f"PO {po.code} is in transit" + (f" via {carrier}" if carrier else ""),
@@ -396,7 +402,34 @@ async def confirm_receipt(session: AsyncSession, tenant: Tenant, receipt: GoodsR
                             after={"receipt_id": receipt.id, "po_id": po.id,
                                    "reversal": reversed_})
     await p2p.touch(session, tenant.id, po, actor_id=confirmed_by, source="requester_confirmation")
+    await _refresh_supplier_quality(session, tenant, po, receipt, actor_id=confirmed_by,
+                                    actor_label="requester" if confirmed_by else "")
     return {"ok": True, "receipt_id": receipt.id, "status": receipt.status, "po_status": po.status}
+
+
+async def _refresh_supplier_quality(session: AsyncSession, tenant: Tenant, po: PurchaseOrder,
+                                    receipt: GoodsReceipt, *, actor_id: str | None,
+                                    actor_label: str) -> None:
+    """Move the supplier's measured quality the moment a delivery is accepted or refused.
+
+    This is the closed loop: the requester's inspection decision is the evidence, and the score a
+    buyer reads on the supplier is derived from it instead of from a field nobody updates. A failure
+    here must never undo the physical confirmation, so it is logged and the receipt stands.
+    """
+    from app.services import supplier_performance
+
+    supplier = (await session.execute(
+        select(Supplier).where(Supplier.id == po.supplier_id, Supplier.tenant_id == tenant.id)
+    )).scalar_one_or_none()
+    if supplier is None:
+        return
+    try:
+        await supplier_performance.recompute_quality(
+            session, tenant, supplier, reason=f"receipt {receipt.code} {receipt.status}",
+            actor_id=actor_id, actor_label=actor_label, actor_type="user", entity_id=receipt.id,
+        )
+    except Exception:  # noqa: BLE001 - a derived metric must never lose a confirmed delivery
+        log.exception("could not recompute supplier quality after %s", receipt.code)
 
 
 async def recompute_po_status(session: AsyncSession, tenant_id: str, po: PurchaseOrder) -> str:

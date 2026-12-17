@@ -162,14 +162,19 @@ def recompute_score(supplier: Supplier) -> Decimal:
 
 async def update_ratings(session: AsyncSession, tenant: Tenant, supplier: Supplier, *,
                          price: float | None = None, lead_time: float | None = None,
-                         quality: float | None = None, responsiveness: float | None = None,
+                         responsiveness: float | None = None,
                          source: str = "rfq_outcome") -> Supplier:
+    """Blend the quote-stage signals (price, lead time, responsiveness) into the running ratings.
+
+    Quality is deliberately not a parameter: it is measured from what actually arrived at receipt
+    (``services/supplier_performance.py``), and a manual quality figure goes through the explicit,
+    attributed override so the scorecard can say who set it and why. Passing it in here was how a
+    rejected delivery could leave the score untouched.
+    """
     if price is not None:
         supplier.rating_price = Decimal(str(round(price, 2)))
     if lead_time is not None:
         supplier.rating_lead_time = Decimal(str(round(lead_time, 2)))
-    if quality is not None:
-        supplier.rating_quality = Decimal(str(round(quality, 2)))
     if responsiveness is not None:
         supplier.rating_responsiveness = Decimal(str(round(responsiveness, 2)))
     supplier.overall_score = recompute_score(supplier)
@@ -184,7 +189,12 @@ async def update_ratings(session: AsyncSession, tenant: Tenant, supplier: Suppli
 
 async def rate_from_outcomes(session: AsyncSession, tenant: Tenant, supplier: Supplier,
                              *, responded: bool, lead_time_days: int | None, price_index: float | None) -> Supplier:
-    """Blend new outcome signals into the running ratings (exponential smoothing)."""
+    """Blend new quote-stage outcome signals into the running ratings (exponential smoothing).
+
+    Quality is not touched here: it belongs to the delivery, not the quote. It used to be passed
+    straight through, which meant a supplier whose goods were rejected at inspection kept the same
+    quality score for ever.
+    """
     def blend(old: Decimal | None, new: float, alpha: float = 0.3) -> Decimal:
         old_f = float(old or 60)
         return Decimal(str(round(old_f * (1 - alpha) + new * alpha, 2)))
@@ -199,8 +209,7 @@ async def rate_from_outcomes(session: AsyncSession, tenant: Tenant, supplier: Su
     return await update_ratings(
         session, tenant, supplier,
         price=price_score if price_score is not None else float(supplier.rating_price or 60),
-        lead_time=lead_score if lead_score is not None else float(supplier.rating_lead_time or 60),
-        quality=float(supplier.rating_quality or 60),
+        lead_time=lead_score if lead_time_days is not None else float(supplier.rating_lead_time or 60),
         responsiveness=float(blend(supplier.rating_responsiveness, responsiveness)),
         source="rfq_outcome",
     )

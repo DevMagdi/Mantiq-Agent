@@ -336,6 +336,41 @@
     "app.api.v1.intake.rate_supplier"
   ],
   [
+    "/suppliers/{supplier_id}/scorecard",
+    [
+      "GET"
+    ],
+    "app.api.v1.intake.supplier_scorecard"
+  ],
+  [
+    "/suppliers/{supplier_id}/reviews",
+    [
+      "GET"
+    ],
+    "app.api.v1.intake.list_supplier_reviews"
+  ],
+  [
+    "/suppliers/{supplier_id}/reviews",
+    [
+      "POST"
+    ],
+    "app.api.v1.intake.record_supplier_review"
+  ],
+  [
+    "/suppliers/{supplier_id}/quality-override",
+    [
+      "POST"
+    ],
+    "app.api.v1.intake.set_quality_override"
+  ],
+  [
+    "/suppliers/{supplier_id}/quality-override/clear",
+    [
+      "POST"
+    ],
+    "app.api.v1.intake.clear_quality_override"
+  ],
+  [
     "/suppliers/{supplier_id}/flags",
     [
       "POST"

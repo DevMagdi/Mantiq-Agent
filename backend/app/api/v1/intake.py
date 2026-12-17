@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -25,7 +25,7 @@ from app.db.models.entities import (
     TaxonomyNode,
     User,
 )
-from app.services import intake, numbers
+from app.services import intake, numbers, supplier_performance
 from app.services.audit import audit
 from app.services.common import notify
 from app.services.discovery import approve_candidates, list_candidates, reject_candidates, run_discovery
@@ -511,17 +511,23 @@ async def supplier_detail(supplier_id: str, ctx: Context = Depends(require("supp
     brief["flags"] = supplier.flags
     brief["ratings"] = {
         "price": float(supplier.rating_price or 0), "lead_time": float(supplier.rating_lead_time or 0),
-        "quality": float(supplier.rating_quality or 0),
+        "quality": supplier_performance.effective_quality(supplier),
         "responsiveness": float(supplier.rating_responsiveness or 0),
     }
+    # Which quality number is in force, where it came from, and who overrode it if anyone did. The
+    # screen shows this beside the score so a number on a supplier card always has a provenance.
+    brief["quality_in_force"] = supplier_performance.quality_view(supplier)
     return brief
 
 
 class RatingIn(BaseModel):
     price: float | None = None
     lead_time: float | None = None
-    quality: float | None = None
+    quality: float | None = Field(default=None, ge=0, le=100)
     responsiveness: float | None = None
+    # A quality figure typed by a human is a judgement, not a measurement: it is stored as an
+    # attributed override and needs the reason that goes into the audit chain with it.
+    reason: str = ""
 
 
 @router.post("/suppliers/{supplier_id}/ratings", summary="Record supplier rating inputs")
@@ -531,10 +537,120 @@ async def rate_supplier(supplier_id: str, payload: RatingIn, ctx: Context = Depe
     )).scalar_one_or_none()
     if not supplier:
         raise NotFound("Supplier not found.")
-    await update_ratings(ctx.session, ctx.tenant, supplier, **payload.model_dump(exclude_none=True),
-                         source="manual")
+    if payload.quality is not None:
+        if len(payload.reason.strip()) < 8:
+            raise ValidationFailed(
+                "A manual quality figure needs a reason (at least 8 characters) so the next buyer can "
+                "judge it. Measured quality comes from confirmed receipts and needs none."
+            )
+        applied = await supplier_performance.set_quality_override(
+            ctx.session, ctx.tenant, supplier, value=payload.quality, reason=payload.reason,
+            actor_id=ctx.user_id, actor_label=ctx.user.email,
+        )
+        if not applied.get("ok"):
+            raise ValidationFailed(applied.get("error") or "The quality override was refused.")
+    rest = payload.model_dump(exclude_none=True, exclude={"quality", "reason"})
+    if rest:
+        await update_ratings(ctx.session, ctx.tenant, supplier, **rest, source="manual")
     await ctx.session.commit()
-    return {"overall_score": float(supplier.overall_score or 0)}
+    return {"overall_score": float(supplier.overall_score or 0),
+            "quality_in_force": supplier_performance.quality_view(supplier)}
+
+
+async def _supplier_or_404(ctx: Context, supplier_id: str) -> Supplier:
+    supplier = (await ctx.session.execute(
+        select(Supplier).where(Supplier.id == supplier_id, Supplier.tenant_id == ctx.tenant_id)
+    )).scalar_one_or_none()
+    if not supplier:
+        raise NotFound("Supplier not found.")
+    return supplier
+
+
+def _period(period_start: date | None, period_end: date | None) -> tuple[datetime | None, datetime | None]:
+    """Inclusive calendar days as an inclusive UTC range, so a screen can pass two dates."""
+    start = (datetime.combine(period_start, time.min, tzinfo=UTC) if period_start else None)
+    end = (datetime.combine(period_end, time.max, tzinfo=UTC) if period_end else None)
+    return start, end
+
+
+@router.get("/suppliers/{supplier_id}/scorecard", summary="Supplier performance scorecard (measured from deliveries)")
+async def supplier_scorecard(supplier_id: str, period_start: date | None = Query(default=None),
+                            period_end: date | None = Query(default=None),
+                            ctx: Context = Depends(require("supplier:read"))):
+    supplier = await _supplier_or_404(ctx, supplier_id)
+    start, end = _period(period_start, period_end)
+    card = await supplier_performance.scorecard(ctx.session, ctx.tenant, supplier,
+                                               period_start=start, period_end=end)
+    card["reviews"] = [supplier_performance.review_view(row)
+                       for row in await supplier_performance.reviews_for(ctx.session, ctx.tenant_id, supplier.id, limit=5)]
+    return card
+
+
+class ReviewIn(BaseModel):
+    period_start: date
+    period_end: date
+    decision: str = Field(default="no_change", pattern="^(approved|watch|probation|suspended|no_change)$")
+    notes: str = ""
+
+
+@router.get("/suppliers/{supplier_id}/reviews", summary="Periodic performance reviews for a supplier")
+async def list_supplier_reviews(supplier_id: str, ctx: Context = Depends(require("supplier:read"))):
+    supplier = await _supplier_or_404(ctx, supplier_id)
+    rows = await supplier_performance.reviews_for(ctx.session, ctx.tenant_id, supplier.id)
+    return {"items": [supplier_performance.review_view(row) for row in rows]}
+
+
+@router.post("/suppliers/{supplier_id}/reviews", status_code=201,
+             summary="Record a periodic performance review (judges a period, not a lifetime)")
+async def record_supplier_review(supplier_id: str, payload: ReviewIn,
+                                ctx: Context = Depends(require("supplier:update"))):
+    supplier = await _supplier_or_404(ctx, supplier_id)
+    start, end = _period(payload.period_start, payload.period_end)
+    result = await supplier_performance.record_review(
+        ctx.session, ctx.tenant, supplier, period_start=start, period_end=end,
+        decision=payload.decision, notes=payload.notes, reviewer_id=ctx.user_id,
+        reviewer_label=ctx.user.email,
+    )
+    if not result.get("ok"):
+        raise Conflict(result.get("error") or "The review was refused.",
+                       extra={"review_id": result.get("review_id")})
+    await ctx.session.commit()
+    return result
+
+
+class QualityOverrideIn(BaseModel):
+    quality: float = Field(ge=0, le=100)
+    reason: str = Field(min_length=8, max_length=1000)
+
+
+@router.post("/suppliers/{supplier_id}/quality-override",
+             summary="Override measured quality, with an actor and a reason on record")
+async def set_quality_override(supplier_id: str, payload: QualityOverrideIn,
+                               ctx: Context = Depends(require("supplier:update"))):
+    supplier = await _supplier_or_404(ctx, supplier_id)
+    result = await supplier_performance.set_quality_override(
+        ctx.session, ctx.tenant, supplier, value=payload.quality, reason=payload.reason,
+        actor_id=ctx.user_id, actor_label=ctx.user.email,
+    )
+    if not result.get("ok"):
+        raise ValidationFailed(result.get("error") or "The quality override was refused.")
+    await ctx.session.commit()
+    return result
+
+
+@router.post("/suppliers/{supplier_id}/quality-override/clear",
+             summary="Drop a quality override and go back to the measured figure")
+async def clear_quality_override(supplier_id: str, reason: str = Query(default=""),
+                                 ctx: Context = Depends(require("supplier:update"))):
+    supplier = await _supplier_or_404(ctx, supplier_id)
+    result = await supplier_performance.clear_quality_override(
+        ctx.session, ctx.tenant, supplier, reason=reason, actor_id=ctx.user_id,
+        actor_label=ctx.user.email,
+    )
+    if not result.get("ok"):
+        raise Conflict(result.get("error") or "The override could not be cleared.")
+    await ctx.session.commit()
+    return result
 
 
 class FlagIn(BaseModel):
