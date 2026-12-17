@@ -82,6 +82,7 @@ import pytest_asyncio  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
 from app.core.config import settings  # noqa: E402
+from app.core.security import hash_password  # noqa: E402
 from app.db.models.entities import Tenant, User  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
@@ -214,10 +215,46 @@ async def db():
         yield session
 
 
-async def _login(client: httpx.AsyncClient, email: str) -> dict:
-    resp = await client.post("/api/v1/auth/login", json={"email": email, "password": DEMO_PASSWORD})
+async def _login(client: httpx.AsyncClient, email: str, password: str = DEMO_PASSWORD) -> dict:
+    resp = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
     assert resp.status_code == 200, resp.text
     return resp.json()
+
+
+@pytest_asyncio.fixture
+async def mfa_user(client) -> dict:
+    """A throwaway user for the tests that turn multi-factor auth on, then off again.
+
+    Those tests used the shared demo buyer, and enabling MFA on it changes what sign-in answers for
+    that account: the login endpoint replies with a challenge and no ``access_token``, so every later
+    fixture that signs in as the buyer dies with ``KeyError: 'access_token'``. One failing assertion
+    before the restore step cascaded into 28 failed tests in a single run. A user that no other test
+    signs in as cannot leak that state at all - which a ``try/finally`` would not fix either, because
+    a killed process never reaches the ``finally`` block.
+
+    The user is deleted afterwards, so a run leaves nothing behind for the next one.
+    """
+    email = f"mfa-{unique('user')}@nile.example.com"
+    password = "Str0ng!Pass2026"
+    tenant_id = await tenant_db.tenant_id_for()
+    async with tenant_db.bound_session(tenant_id) as session:
+        user = User(tenant_id=tenant_id, email=email, full_name="MFA Cycle", primary_role="buyer",
+                    roles=["buyer"], is_superadmin=False, is_active=True,
+                    hashed_password=hash_password(password))
+        session.add(user)
+        await session.commit()
+        user_id = user.id
+    try:
+        data = await _login(client, email, password)
+        yield {"token": data["access_token"], "user": data["user"], "email": email,
+               "password": password, "id": user_id,
+               "headers": {"authorization": f"Bearer {data['access_token']}"}}
+    finally:
+        async with tenant_db.bound_session(tenant_id) as session:
+            row = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+            if row is not None:
+                await session.delete(row)
+                await session.commit()
 
 
 @pytest_asyncio.fixture

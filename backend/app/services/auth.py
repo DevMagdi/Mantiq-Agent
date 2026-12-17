@@ -165,6 +165,16 @@ async def verify_mfa(session: AsyncSession, *, challenge_token: str, code: str, 
         payload = decode_token(challenge_token, "access")
     except ValueError as exc:
         raise Unauthorized("MFA challenge expired. Please sign in again.") from exc
+    # The challenge was minted by `login` after it had resolved the tenant, and it carries that tenant
+    # with it. Bind it before the lookup: `app_user` is invisible without `app.tenant_id`, so an
+    # unbound lookup finds no row and every MFA sign-in answers 401 - which is exactly what the suite
+    # showed once it ran as the least-privilege role with the policies in force.
+    tenant_id = payload.get("tenant_id")
+    if not tenant_id:
+        raise Unauthorized("MFA challenge is not valid.")
+    from app.db.session import bind_tenant
+
+    await bind_tenant(session, tenant_id)
     user = (await session.execute(select(User).where(User.id == payload["sub"]))).scalar_one_or_none()
     if not user or not user.mfa_enabled:
         raise Unauthorized("MFA challenge is not valid.")

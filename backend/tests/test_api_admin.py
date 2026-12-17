@@ -81,7 +81,10 @@ async def test_sso_config_is_public_and_reports_disabled(client):
     assert body["providers"] == []
 
 
-async def test_mfa_setup_enable_disable_cycle(client, buyer):
+async def test_mfa_setup_enable_disable_cycle(client, mfa_user):
+    # A user of its own, never the shared demo buyer: enabling MFA on that account changes what its
+    # sign-in answers, and every later fixture that logs in as it dies with KeyError('access_token').
+    buyer = mfa_user
     setup = await client.post("/api/v1/auth/mfa/setup", headers=buyer["headers"])
     assert setup.status_code == 200
     assert setup.json().get("secret") and setup.json().get("otpauth_uri", "").startswith("otpauth://")
@@ -98,7 +101,7 @@ async def test_mfa_setup_enable_disable_cycle(client, buyer):
     assert enabled.json().get("backup_codes")
 
     challenge = await client.post("/api/v1/auth/login",
-                                  json={"email": "buyer@nile.example.com", "password": DEMO_PASSWORD})
+                                  json={"email": buyer["email"], "password": buyer["password"]})
     assert challenge.status_code == 200 and challenge.json()["mfa_required"] is True
     assert "access_token" not in challenge.json()
 
@@ -107,7 +110,8 @@ async def test_mfa_setup_enable_disable_cycle(client, buyer):
     })
     assert verified.status_code == 200 and verified.json().get("access_token")
 
-    # Restore: disable MFA so the rest of the suite keeps the simple login flow.
+    # The cycle closes here. Nothing has to be restored for anyone else: this account exists for
+    # this test, and the fixture deletes it afterwards.
     headers = {"authorization": f"Bearer {verified.json()['access_token']}"}
     disabled = await client.post("/api/v1/auth/mfa/disable", headers=headers, json={"code": totp_now(setup.json()["secret"])})
     assert disabled.status_code == 200
