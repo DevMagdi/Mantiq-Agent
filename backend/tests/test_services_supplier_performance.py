@@ -143,11 +143,11 @@ async def test_confirming_and_rejecting_a_receipt_moves_the_supplier_score(db):
     supplier = await _supplier(db, tenant, quality=70.0)
     # The live rating carries the same evidence floor as the scorecard, so the loop is exercised with
     # enough orders to clear it: three promised orders, one of them rejected at inspection.
-    for index in range(3):
+    for index in range(4):
         po = await _po(db, tenant, supplier, promised_at=datetime.now(UTC) + timedelta(days=10))
         receipt = await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=6 - index),
                                  received="100", accepted="100", status="received")
-        if index == 2:
+        if index == 3:
             await receiving.confirm_receipt(
                 db, tenant, receipt, confirmed_by=None,
                 checks={"quantity_ok": False, "quality_ok": False, "spec_ok": True},
@@ -157,16 +157,17 @@ async def test_confirming_and_rejecting_a_receipt_moves_the_supplier_score(db):
                 db, tenant, receipt, confirmed_by=None,
                 checks={"quantity_ok": True, "quality_ok": True, "spec_ok": True}, decision="confirm")
 
-    # 200 accepted of 300 delivered: the rejected delivery moved the number.
-    assert float(supplier.rating_quality_derived) == 66.67
-    assert float(supplier.rating_quality) == 66.67
+    # 300 accepted of 400 delivered: the rejected delivery moved the number. Four orders because a
+    # rejected delivery never completes an order, so it cannot itself clear the order floor.
+    assert float(supplier.rating_quality_derived) == 75.0
+    assert float(supplier.rating_quality) == 75.0
     trail = (await db.execute(
         select(AuditLog).where(AuditLog.tenant_id == tenant.id,
                                AuditLog.action == "supplier.performance.recomputed",
                                AuditLog.entity_id == supplier.id)
         .order_by(AuditLog.created_at.desc()).limit(1)
     )).scalar_one()
-    assert trail.after["receipts"] == 3
+    assert trail.after["receipts"] == 4
     assert trail.after["below_floor"] is False
     assert "rejected" in trail.after["reason"]
 
@@ -755,6 +756,79 @@ async def test_the_live_floor_ignores_orders_promised_outside_the_window(db):
                                                 period_start=WINDOW_START, period_end=WINDOW_END)
 
     assert card["evidence"]["orders_measured"] == 0
+    assert card["score"] is None
+    assert supplier.rating_quality_derived is None
+    assert float(supplier.rating_quality) == 60.0
+
+
+async def test_a_staggered_delivery_invoice_is_promptness_not_a_supplier_error(db):
+    """Two lines, one confirmed: the buyer's confirmation queue is not the supplier's fault."""
+    tenant = await _tenant(db)
+    supplier = await _supplier(db, tenant)
+    po = PurchaseOrder(
+        tenant_id=tenant.id, code=unique("PO-PERF"), rfq_id="", supplier_id=supplier.id,
+        amount=Decimal("20000"), currency="EGP", status="partially_received",
+        issued_at=datetime.now(UTC) - timedelta(days=20),
+        lines=[{"description": "Line one", "quantity": "100", "uom": "t", "unit_price": "100",
+                "line_total": "10000"},
+               {"description": "Line two", "quantity": "100", "uom": "t", "unit_price": "100",
+                "line_total": "10000"}],
+    )
+    db.add(po)
+    await db.flush()
+    # Line 1 confirmed, line 2 delivered but still waiting for the requester.
+    await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=3),
+                   received="100", accepted="100", line_no=1)
+    await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=2),
+                   received="100", accepted="100", line_no=2, status="received")
+
+    invoice = await invoicing.create_invoice(
+        db, tenant, po, number=unique("INV-PERF"), received_by=None,
+        lines=[{"line_no": 1, "quantity": "100", "unit_price": "100"},
+               {"line_no": 2, "quantity": "100", "unit_price": "100"}], tax_amount="0",
+        invoice_date=datetime.now(UTC) - timedelta(days=1))
+    assert invoice["match"]["status"] == "mismatch"  # only because line 2 is unconfirmed
+
+    accuracy = await supplier_performance.invoice_accuracy_metrics(
+        db, tenant.id, supplier.id, WINDOW_START, WINDOW_END)
+
+    assert accuracy["invoices_billed_before_confirmation"] == 1
+    assert accuracy["invoices_measured"] == 0
+    assert accuracy["score"] is None
+    assert accuracy["issue_counts"] == {}
+
+
+async def test_the_live_floor_and_the_scorecard_agree_on_partial_deliveries(db):
+    """The card a buyer scans and the scorecard must never answer differently on the same day."""
+    from app.services import receiving
+
+    tenant = await _tenant(db)
+    supplier = await _supplier(db, tenant, quality=60.0)
+    # Three orders promised two years ago, still short, each with a confirmed partial delivery last
+    # month: a confirmed receipt is not a completed order.
+    for _ in range(3):
+        old = await _po(db, tenant, supplier, promised_at=datetime.now(UTC) - timedelta(days=730),
+                        quantity="100")
+        partial = await _receipt(db, tenant, old, received_at=datetime.now(UTC) - timedelta(days=10),
+                                 received="40", accepted="40", status="received")
+        await receiving.confirm_receipt(db, tenant, partial, confirmed_by=None,
+                                        checks={"quantity_ok": True, "quality_ok": True, "spec_ok": True},
+                                        decision="confirm")
+    for _ in range(2):
+        po = await _po(db, tenant, supplier, promised_at=None)
+        done = await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=5),
+                              received="10", accepted="10", status="received")
+        await receiving.confirm_receipt(db, tenant, done, confirmed_by=None,
+                                        checks={"quantity_ok": True, "quality_ok": True, "spec_ok": True},
+                                        decision="confirm")
+
+    card = await supplier_performance.scorecard(db, tenant, supplier,
+                                                period_start=WINDOW_START, period_end=WINDOW_END)
+
+    # Both surfaces say the same thing: nothing here is measurable as a promise was never recorded,
+    # and the confirmed partials are not completed orders.
+    assert card["evidence"]["orders_measured"] == 0
+    assert card["evidence"]["orders_without_promised_date"] == 2
     assert card["score"] is None
     assert supplier.rating_quality_derived is None
     assert float(supplier.rating_quality) == 60.0
