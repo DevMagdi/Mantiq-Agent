@@ -16,6 +16,7 @@ on:
       - "refactor/**"
       - "review/**"
       - "ci/**"
+      - "design/**"
   pull_request:
   workflow_dispatch:
 
