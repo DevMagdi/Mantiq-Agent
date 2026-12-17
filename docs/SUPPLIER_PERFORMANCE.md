@@ -176,7 +176,7 @@ visible for comparison.
 | Promised date at issue | `backend/app/services/po.py` (`create_po_for_offer`) |
 | Promised date at dispatch | `backend/app/services/receiving.py` (`mark_in_transit`) |
 | API | `backend/app/api/v1/intake.py` (`/suppliers/{id}/scorecard`, `/reviews`, `/quality-override`) |
-| Storage | migration `0040_supplier_performance` |
+| Storage | migration `0041_supplier_performance` (revision number changes once at landing, when it is re-parented behind the contracts 0040) |
 | Screen | `frontend/src/components/SupplierPerformancePanel.tsx` |
 
 ## What an independent review changed
@@ -190,6 +190,15 @@ each one is a way the number could have been quoted wrongly.
    counts, and every scorecard carries an `evidence` block: per metric the event count, the period, and
    a sentence a procurement head can read ("Based on 3 orders, 2 receipts and 1 invoice over 90 days").
    The counts are the answer below the floor, not a percentage.
+1b. **The floor applies to the live rating too.** The rating a buyer sees on the supplier card, the
+   list sort and agent ranking is computed by the same module, so it obeys the same floor: a single
+   accepted delivery no longer writes 100 there while the scorecard withholds it. The floor is a count
+   floor and it is a low one — three small orders clear it — but three orders is a record, and one bolt
+   is not.
+1c. **Billed before confirmation is reported, not punished.** The normal order of events is goods,
+   invoice, then the requester's confirmation days later. An invoice whose *first* match was
+   "incomplete" is counted as `invoices_billed_before_confirmation` and left out of the accuracy figure,
+   because a supplier being prompt is not a supplier being wrong.
 2. **OTIF's blind spot is visible.** Orders in the period with no promised date are reported as missing
    data in the evidence block and in the sentence, not renormalised away: a missing promise is
    something the buyer can fix by recording one at issue. The promise itself now cannot be moved after
@@ -205,8 +214,11 @@ each one is a way the number could have been quoted wrongly.
 5. **Invoice accuracy reads the first match, not the latest run.** The outcome of the first three-way
    match is stored once, in the same transaction that produced it (`supplier_invoice.first_match_status`),
    so approval re-running the match cannot erase "billed before anything was received".
-6. **Voided invoices are excluded** and counted separately: cancelling a wrong invoice and reissuing it
-   is the behaviour we want, and a buyer's own wrong order must not follow the supplier for ever.
+6. **Voided invoices are excluded** and counted separately — unless the invoice was *mismatched when it
+   arrived*. Bill wrong, get it voided, reissue correctly, and the metric still sees the error: a void is
+   administrative, not an eraser. The ETA rule has the same shape: an ETA recorded at dispatch is the
+   promise only when nothing has been booked against the order yet, and that write is audited
+   (`po.promise.recorded`) so the defence for the one legitimate case is on the record.
 
 Two smaller notes: the review decision (`approved`, `watch`, `probation`, `suspended`) is recorded and
 shown but read by nothing — it does not suspend a supplier, which stays a separate named action — and

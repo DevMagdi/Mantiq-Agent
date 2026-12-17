@@ -77,6 +77,17 @@ async def mark_in_transit(session: AsyncSession, tenant: Tenant, po: PurchaseOrd
     """Buyer records that the supplier dispatched the goods (still not a receipt)."""
     if po.status not in {"issued", "partially_received"}:
         return {"ok": False, "error": f"A purchase order in status '{po.status}' cannot be marked in transit."}
+    any_receipt = (await session.execute(
+        select(GoodsReceipt.id).where(GoodsReceipt.tenant_id == tenant.id, GoodsReceipt.po_id == po.id)
+        .limit(1)
+    )).scalar_one_or_none()
+    if expected_at is not None and any_receipt is not None:
+        # Goods have physically arrived, so a fresh ETA would move the promise after the lateness is
+        # known. The audit row is the defence for the one legitimate case (a first ETA recorded before
+        # anything moved), and the docs say so.
+        return {"ok": False, "error": ("Goods have already been booked against this order, so its "
+                                        "delivery promise cannot be moved. Record the balance's expected "
+                                        "date as a note instead.")}
     if expected_at is not None and po.status == "partially_received":
         # A partly received order already has a promise the first delivery is measured against.
         # Accepting a fresh future ETA here would move that baseline after the lateness is known and

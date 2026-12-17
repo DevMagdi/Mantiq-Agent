@@ -335,17 +335,33 @@ async def invoice_accuracy_metrics(session: AsyncSession, tenant_id: str, suppli
     issue_counts: dict[str, int] = {}
     measured = 0
     voided = 0
+    billed_early = 0
     for invoice in invoices:
         if invoice.status == "void":
-            # A voided invoice is not a supplier failure: cancelling a wrong invoice and reissuing it
-            # is the behaviour we want, and a buyer's own wrong order must not follow them for ever.
+            # A voided invoice is normally not a supplier failure: cancelling a wrong invoice and
+            # reissuing it is the behaviour we want. But one that was *mismatched when it arrived* was
+            # a real error, and voiding it must not erase that: bill wrong, get it voided, reissue, and
+            # the metric would never see it.
             voided += 1
+            if invoice.first_match_status == "mismatch":
+                measured += 1
+                codes = {issue.get("code") for issue in (invoice.match_result or {}).get("issues") or []
+                         if issue.get("code")} or {"VOIDED_AFTER_MISMATCH"}
+                for code in codes:
+                    issue_counts[code] = issue_counts.get(code, 0) + 1
             continue
         result = invoice.match_result or {}
         # The first match, not the latest run: approval re-runs the match, and a "billing before
         # anything was received" error is exactly what a later clean run would hide.
         status = invoice.first_match_status or result.get("status")
-        if status not in {MATCHED, "mismatch", "incomplete"}:
+        if status == "incomplete":
+            # "Incomplete" means nothing had been confirmed received when the invoice arrived. The
+            # normal order of events is goods, invoice, then the requester's confirmation days later,
+            # so scoring this as inaccurate would punish a supplier for being prompt. Reported, not
+            # counted: accuracy is measured over invoices that could be matched.
+            billed_early += 1
+            continue
+        if status not in {MATCHED, "mismatch"}:
             continue  # never checked: not evidence either way
         measured += 1
         if status == MATCHED:
@@ -362,10 +378,27 @@ async def invoice_accuracy_metrics(session: AsyncSession, tenant_id: str, suppli
         "score": round(score, 2) if score is not None else None,
         "invoices_measured": measured,
         "invoices_matched": matched,
-        "invoices_unchecked": len(invoices) - measured - voided,
+        "invoices_unchecked": len(invoices) - measured - voided - billed_early,
         "invoices_voided": voided,
+        "invoices_billed_before_confirmation": billed_early,
         "issue_counts": issue_counts,
     }
+
+
+async def _measured_orders(session: AsyncSession, tenant_id: str, supplier_id: str,
+                           start: datetime, end: datetime) -> int:
+    """Orders in the window that could be measured for OTIF: promised, not cancelled."""
+    rows = list((await session.execute(
+        select(PurchaseOrder.id).where(
+            PurchaseOrder.tenant_id == tenant_id,
+            PurchaseOrder.supplier_id == supplier_id,
+            PurchaseOrder.status != "cancelled",
+            PurchaseOrder.promised_at.is_not(None),
+            PurchaseOrder.promised_at <= end,
+        )
+    )).all())
+    received = {row.po_id for row in await _receipts(session, tenant_id, supplier_id, start, end)}
+    return len({row[0] for row in rows} | received)
 
 
 # ------------------------------------------------------------------ the scorecard
@@ -494,7 +527,12 @@ async def recompute_quality(session: AsyncSession, tenant: Tenant, supplier: Sup
     quality = await quality_metrics(session, tenant.id, supplier.id, start, end)
     before = quality_view(supplier)
 
-    if quality["score"] is not None:
+    # The same floor the scorecard applies, applied here too: the live rating feeds the supplier card,
+    # the list sort and agent ranking, so a single accepted delivery must not become a confident 100
+    # on those surfaces while the scorecard politely withholds it.
+    measured_orders = await _measured_orders(session, tenant.id, supplier.id, start, end)
+    below_floor = quality["receipts"] < cfg.min_receipts or measured_orders < cfg.min_orders
+    if quality["score"] is not None and not below_floor:
         supplier.rating_quality_derived = Decimal(str(quality["score"]))
         if supplier.rating_quality_override is None:
             supplier.rating_quality = Decimal(str(quality["score"]))
@@ -515,6 +553,8 @@ async def recompute_quality(session: AsyncSession, tenant: Tenant, supplier: Sup
                 actor_type=actor_type, actor_id=actor_id, actor_label=actor_label,
                 entity_type="supplier", entity_id=supplier.id,
                 before={"quality": before}, after={"quality": after, "reason": reason,
+                                                   "below_floor": below_floor,
+                                                   "measured_orders": measured_orders,
                                                    "period": {"start": start.isoformat(), "end": end.isoformat()},
                                                    "receipts": quality["receipts"],
                                                    "delivered_qty": quality["delivered_qty"],
@@ -547,11 +587,14 @@ async def record_review(session: AsyncSession, tenant: Tenant, supplier: Supplie
                 "review_id": existing.id}
 
     card = await scorecard(session, tenant, supplier, period_start=period_start, period_end=period_end)
-    if card["score"] is None:
+    if all(card["metrics"][name]["score"] is None for name in COMPONENTS):
         # A verdict over a period with nothing in it is a judgement about nothing, and it would be the
         # cheapest way to bury a bad quarter. Refused rather than recorded as advisory.
         return {"ok": False, "error": ("This period holds no evidence to review: no measured order, "
                                        "receipt or invoice falls inside it.")}
+    # A period with evidence that is merely below the scoring floor is reviewable: the reviewer sees the
+    # counts, the score stays null, and the review records what was there. Calling that "no evidence"
+    # would be false about our own data and would lock a small supplier out of ever being reviewed.
     review = SupplierPerformanceReview(
         tenant_id=tenant.id, supplier_id=supplier.id, period_start=period_start, period_end=period_end,
         decision=decision, score=(Decimal(str(card["score"])) if card["score"] is not None else None),
@@ -593,6 +636,8 @@ async def set_quality_override(session: AsyncSession, tenant: Tenant, supplier: 
     if len(reason.strip()) < 8:
         return {"ok": False, "error": "An override needs a reason (at least 8 characters) so the next buyer can judge it."}
     before = quality_view(supplier)
+    if supplier.rating_quality_override is None:
+        supplier.rating_quality_before_override = supplier.rating_quality
     supplier.rating_quality_override = Decimal(str(round(value, 2)))
     supplier.rating_quality_override_by = actor_id
     supplier.rating_quality_override_reason = reason.strip()[:1000]
@@ -627,18 +672,14 @@ async def clear_quality_override(session: AsyncSession, tenant: Tenant, supplier
     supplier.rating_quality_override_at = None
     if supplier.rating_quality_derived is not None:
         supplier.rating_quality = supplier.rating_quality_derived
+    elif supplier.rating_quality_before_override is not None:
+        # The value that was in force when the override was set, stored at that moment. Reading it back
+        # out of the rating history would pick up a row written *while the override was in force*, which
+        # is how the overridden number could be laundered back in as a "manual" rating.
+        supplier.rating_quality = supplier.rating_quality_before_override
     else:
-        # No measured figure to go back to: fall back to the last rating that was not an override, and
-        # to zero when there is none. Leaving the cleared override in `rating_quality` was the defect:
-        # the number left the override columns but stayed in the score, under the wrong provenance.
-        previous = (await session.execute(
-            select(SupplierRatingHistory)
-            .where(SupplierRatingHistory.tenant_id == tenant.id,
-                   SupplierRatingHistory.supplier_id == supplier.id,
-                   SupplierRatingHistory.source != "manual_override")
-            .order_by(SupplierRatingHistory.created_at.desc()).limit(1)
-        )).scalar_one_or_none()
-        supplier.rating_quality = (previous.quality if previous is not None else Decimal("0"))
+        supplier.rating_quality = Decimal("0")
+    supplier.rating_quality_before_override = None
     from app.services.suppliers import recompute_score
 
     supplier.overall_score = recompute_score(supplier)

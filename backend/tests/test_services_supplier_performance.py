@@ -141,42 +141,59 @@ async def test_confirming_and_rejecting_a_receipt_moves_the_supplier_score(db):
 
     tenant = await _tenant(db)
     supplier = await _supplier(db, tenant, quality=70.0)
-    po = await _po(db, tenant, supplier, promised_at=datetime.now(UTC) + timedelta(days=10))
+    # The live rating carries the same evidence floor as the scorecard, so the loop is exercised with
+    # enough orders to clear it: three promised orders, one of them rejected at inspection.
+    for index in range(3):
+        po = await _po(db, tenant, supplier, promised_at=datetime.now(UTC) + timedelta(days=10))
+        receipt = await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=6 - index),
+                                 received="100", accepted="100", status="received")
+        if index == 2:
+            await receiving.confirm_receipt(
+                db, tenant, receipt, confirmed_by=None,
+                checks={"quantity_ok": False, "quality_ok": False, "spec_ok": True},
+                comment="Rebar out of tolerance, returned to the supplier.", decision="reject")
+        else:
+            await receiving.confirm_receipt(
+                db, tenant, receipt, confirmed_by=None,
+                checks={"quantity_ok": True, "quality_ok": True, "spec_ok": True}, decision="confirm")
 
-    good = await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=6),
-                          received="100", accepted="100", status="received")
-    await receiving.confirm_receipt(db, tenant, good, confirmed_by=None,
-                                    checks={"quantity_ok": True, "quality_ok": True, "spec_ok": True},
-                                    decision="confirm")
-    assert float(supplier.rating_quality_derived) == 100.0
-    assert float(supplier.rating_quality) == 100.0
-
-    bad = await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=2),
-                         received="100", accepted="100", status="received")
-    await receiving.confirm_receipt(db, tenant, bad, confirmed_by=None,
-                                    checks={"quantity_ok": False, "quality_ok": False, "spec_ok": True},
-                                    comment="Rebar out of tolerance, returned to the supplier.",
-                                    decision="reject")
-
-    # 100 accepted of 200 delivered: the rejected delivery moved the number.
-    assert float(supplier.rating_quality_derived) == 50.0
-    assert float(supplier.rating_quality) == 50.0
+    # 200 accepted of 300 delivered: the rejected delivery moved the number.
+    assert float(supplier.rating_quality_derived) == 66.67
+    assert float(supplier.rating_quality) == 66.67
     trail = (await db.execute(
         select(AuditLog).where(AuditLog.tenant_id == tenant.id,
                                AuditLog.action == "supplier.performance.recomputed",
                                AuditLog.entity_id == supplier.id)
         .order_by(AuditLog.created_at.desc()).limit(1)
     )).scalar_one()
-    assert trail.after["receipts"] == 2
+    assert trail.after["receipts"] == 3
+    assert trail.after["below_floor"] is False
     assert "rejected" in trail.after["reason"]
+
+
+async def test_the_live_rating_obeys_the_evidence_floor_too(db):
+    """One accepted delivery must not read as 100 on the supplier card, the sort or agent ranking."""
+    from app.services import receiving
+
+    tenant = await _tenant(db)
+    supplier = await _supplier(db, tenant, quality=60.0)
+    po = await _po(db, tenant, supplier, promised_at=datetime.now(UTC) + timedelta(days=10))
+    receipt = await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=2),
+                             received="1", accepted="1", status="received")
+    await receiving.confirm_receipt(db, tenant, receipt, confirmed_by=None,
+                                    checks={"quantity_ok": True, "quality_ok": True, "spec_ok": True},
+                                    decision="confirm")
+
+    assert supplier.rating_quality_derived is None
+    assert float(supplier.rating_quality) == 60.0
 
 
 async def test_a_manual_quality_rating_is_not_silently_overwritten_by_a_receipt(db):
     """An override in force survives a delivery: the measured figure is reported beside it."""
     tenant = await _tenant(db)
     supplier = await _supplier(db, tenant, quality=55.0)
-    po = await _po(db, tenant, supplier)
-    await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=3))
+    await _delivered_orders(db, tenant, supplier, count=3, promised_offset_days=-6,
+                            delivered_offset_days=-3)
 
     applied = await supplier_performance.set_quality_override(
         db, tenant, supplier, value=91.0, reason="Recovered after a documented quality programme.",
@@ -415,7 +432,7 @@ async def test_the_scorecard_measures_the_period_asked_for(db):
 
 
 # ------------------------------------------------------------------ the periodic review
-async def test_a_review_records_the_period_it_judged_and_applies_its_quality(db):
+async def test_a_review_records_the_period_it_judged_without_touching_the_live_rating(db):
     tenant = await _tenant(db)
     supplier = await _supplier(db, tenant)
     old_po = await _po(db, tenant, supplier, promised_at=None)
@@ -495,11 +512,10 @@ async def test_an_override_needs_a_reason_and_lands_in_the_audit_chain(db):
         actor_label="buyer@nile.example.com")
     assert cleared["ok"] is True
     assert supplier.rating_quality_override is None
-    # With no measured figure to go back to, the cleared override must not stay in the score: this
-    # supplier never had a receipt, so the rating falls back to zero rather than to the 90 that was
-    # just cleared.
-    assert float(supplier.rating_quality) == 0.0
-    assert supplier_performance.effective_quality(supplier) == 0.0
+    # The rating that was in force when the override was set comes back; the cleared 90 does not.
+    assert float(supplier.rating_quality) == 60.0
+    assert supplier_performance.effective_quality(supplier) == 60.0
+    assert supplier.rating_quality_before_override is None
 
 
 # ------------------------------------------------------------------ regression on the defect
@@ -593,11 +609,11 @@ async def test_invoice_accuracy_reads_the_first_match_not_the_latest(db):
     accuracy = await supplier_performance.invoice_accuracy_metrics(
         db, tenant.id, supplier.id, WINDOW_START, WINDOW_END)
 
-    assert accuracy["invoices_measured"] == 1
-    assert accuracy["score"] == 0.0
-    # The first run's issue list is not retained, only its outcome, so the count is reported under
-    # that outcome: "incomplete" is this module's word for billing before anything was received.
-    assert accuracy["issue_counts"] == {"INCOMPLETE": 1}
+    # Billed before the requester confirmed the receipt is the normal order of events, so it is
+    # reported rather than scored: the supplier was prompt, not wrong.
+    assert accuracy["invoices_measured"] == 0
+    assert accuracy["score"] is None
+    assert accuracy["invoices_billed_before_confirmation"] == 1
 
 
 async def test_a_review_over_a_period_with_no_evidence_is_refused(db):
@@ -625,3 +641,67 @@ async def test_a_partly_received_order_cannot_move_its_delivery_promise(db):
 
     assert result["ok"] is False
     assert po.promised_at == promised
+
+
+async def test_a_voided_invoice_that_was_wrong_still_counts_against_the_supplier(db):
+    """Bill wrong, get it voided, reissue correctly: the metric must still see the error."""
+    tenant = await _tenant(db)
+    supplier = await _supplier(db, tenant)
+    po = await _po(db, tenant, supplier, promised_at=None, quantity="100", unit_price="100")
+    await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=4))
+    wrong = await invoicing.create_invoice(
+        db, tenant, po, number=unique("INV-PERF"), received_by=None,
+        lines=[{"line_no": 1, "quantity": "10", "unit_price": "140"}], tax_amount="0",
+        invoice_date=datetime.now(UTC) - timedelta(days=3))
+    assert wrong["match"]["status"] == "mismatch"
+    row = await db.get(SupplierInvoice, wrong["invoice_id"])
+    await invoicing.void_invoice(db, tenant, row, actor_id=None, reason="Wrong price, reissued")
+    fixed = await invoicing.create_invoice(
+        db, tenant, po, number=unique("INV-PERF"), received_by=None,
+        lines=[{"line_no": 1, "quantity": "10", "unit_price": "100"}], tax_amount="0",
+        invoice_date=datetime.now(UTC) - timedelta(days=2))
+    assert fixed["match"]["status"] == "matched"
+
+    accuracy = await supplier_performance.invoice_accuracy_metrics(
+        db, tenant.id, supplier.id, WINDOW_START, WINDOW_END)
+
+    assert accuracy["invoices_voided"] == 1
+    assert accuracy["invoices_measured"] == 2
+    assert accuracy["score"] == 50.0
+    assert accuracy["issue_counts"] == {"PRICE_VARIANCE": 1}
+
+
+async def test_a_rating_written_while_an_override_was_in_force_cannot_launder_it_back(db):
+    from app.services.suppliers import update_ratings
+
+    tenant = await _tenant(db)
+    supplier = await _supplier(db, tenant, quality=40.0)
+    await supplier_performance.set_quality_override(
+        db, tenant, supplier, value=95, reason="Certified restart, report attached.", actor_id=None,
+        actor_label="buyer")
+    # A price edit made while the override is in force writes a history row carrying 95.
+    await update_ratings(db, tenant, supplier, price=70, source="manual")
+
+    cleared = await supplier_performance.clear_quality_override(
+        db, tenant, supplier, reason="Measured figure is trustworthy again", actor_id=None,
+        actor_label="buyer")
+
+    assert cleared["ok"] is True
+    assert float(supplier.rating_quality) == 40.0
+    assert supplier_performance.effective_quality(supplier) == 40.0
+
+
+async def test_a_period_below_the_floor_can_still_be_reviewed(db):
+    """Two measured orders are evidence, just not enough to score: the review records the counts."""
+    tenant = await _tenant(db)
+    supplier = await _supplier(db, tenant)
+    await _delivered_orders(db, tenant, supplier, count=2, promised_offset_days=-6,
+                            delivered_offset_days=-1)
+
+    result = await supplier_performance.record_review(
+        db, tenant, supplier, period_start=WINDOW_START, period_end=WINDOW_END, decision="watch",
+        notes="Small volume; watching.", reviewer_id=None, reviewer_label="buyer@nile.example.com")
+
+    assert result["ok"] is True
+    assert result["review"]["score"] is None
+    assert result["review"]["metrics"]["quality"]["receipts"] == 2
