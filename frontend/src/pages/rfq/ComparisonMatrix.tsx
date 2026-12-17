@@ -44,7 +44,11 @@ export function ComparisonMatrix({
     );
   }
 
-  const bestOfferId = data.columns.find((column) => column.is_best_value)?.offer_id ?? data.columns[0]?.offer_id;
+  // No fallback to the first column: when the API says nobody is best value (every offer is
+  // low-confidence, or none is trustworthy) the matrix must not tint one anyway and leave a reader
+  // thinking that column won.
+  const bestOfferId = data.columns.find((column) => column.is_best_value)?.offer_id;
+  const noBestValue = bestOfferId === undefined && data.columns.some((column) => column.is_low_confidence);
   const cellFor = (row: Comparison["rows"][number], offerId: string) => row.cells.find((cell) => cell.offer_id === offerId);
 
   const summaryRows: { label: string; render: (column: ComparisonColumn) => React.ReactNode }[] = [
@@ -63,7 +67,10 @@ export function ComparisonMatrix({
       {data.blocked_for_low_confidence ? (
         <div className="flex items-start gap-2 rounded-md border border-gold/40 bg-gold/10 px-3 py-2 text-xs text-ink">
           <AlertTriangle className="mt-0.5 size-4 text-gold" aria-hidden />
-          {t("rfqs.lowConfidence")}
+          <span>
+            {t("rfqs.lowConfidence")}
+            {noBestValue ? <span className="mt-1 block font-semibold">{t("rfqs.noBestValue")}</span> : null}
+          </span>
         </div>
       ) : null}
 

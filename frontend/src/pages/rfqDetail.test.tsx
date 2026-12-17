@@ -216,6 +216,27 @@ describe("rfq detail", () => {
     expect(body.tax_registration_no).toBeUndefined();
   });
 
+  it("does not crown a best value when every offer is low confidence", async () => {
+    mockApiVariant({
+      comparison: {
+        blocked_for_low_confidence: true,
+        columns: [
+          { ...comparison.columns[0], is_best_value: false, is_low_confidence: true },
+          { ...comparison.columns[0], offer_id: "o2", supplier_name: "Delta Steel", rank: 2,
+            is_best_value: false, is_low_confidence: true },
+        ],
+      },
+    });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    fireEvent.mouseDown(tabAt(1));
+    fireEvent.click(tabAt(1));
+
+    expect(await screen.findByText(/أفضل قيمة/)).toBeTruthy();
+    // The claim is about this RFQ, so it must not be made while the matrix says nobody can be trusted.
+    expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
+  });
+
   it("does not offer to record an offer on an RFQ that is closed", async () => {
     mockApiVariant({ rfq: { status: "closed" } });
     renderPage();

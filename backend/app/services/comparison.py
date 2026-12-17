@@ -207,7 +207,14 @@ async def build_matrix(session: AsyncSession, tenant: Tenant, rfq: RFQ) -> dict:
 
     columns = []
     ranked = {row["offer_id"]: row.get("rank") for row in scored}
-    best_offer = min((o for o in costs if o["status"] != "rejected"), key=lambda c: Decimal(c["tco_total"]), default=None)
+    # The best value is the cheapest offer a buyer can trust. A quote whose numbers are still below
+    # the confidence threshold cannot win: the screen paints the winner gold, tints its column and the
+    # recommendation names it, so a 2,000-times typo was being recommended in the same frame that
+    # flagged it. When every offer in the matrix is low-confidence, nobody is best value - the absence
+    # is the truth, and the notice above the table says why.
+    trusted = [cost for cost in costs
+               if cost["status"] != "rejected" and not cost["is_low_confidence"]]
+    best_offer = min(trusted, key=lambda c: Decimal(c["tco_total"]), default=None)
     for offer in offers:
         cost = cost_by_offer[offer.id]
         supplier = suppliers[offer.id]

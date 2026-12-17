@@ -82,7 +82,10 @@ async def test_comparison_matrix_ranks_offers_and_flags_low_confidence_cells():
         ranks = [column["rank"] for column in matrix["columns"]]
         assert None not in ranks
         assert ranks == sorted(ranks), "columns must be ordered by rank"
-        assert sum(1 for column in matrix["columns"] if column["is_best_value"]) == 1
+        # At most one, not exactly one: when every offer is low-confidence nobody is best value
+        # (`test_when_every_offer_is_low_confidence_nobody_is_best_value`). The old assertion said
+        # exactly one, which encoded the behaviour where a flagged typo could still wear the badge.
+        assert sum(1 for column in matrix["columns"] if column["is_best_value"]) <= 1
         for column in matrix["columns"]:
             assert 0 <= column["weighted_score"] <= 100
         for row in matrix["rows"]:
@@ -202,3 +205,48 @@ async def test_billing_usage_export_is_tenant_scoped(client, admin, manager, sec
     export = await client.get("/api/v1/billing/usage-export", headers=admin["headers"])
     assert export.status_code == 200
     assert second_tenant.slug == "isolation-co"
+
+
+async def test_a_low_confidence_offer_does_not_win_the_best_value_badge():
+    """The cheapest quote is not the best value when its numbers are unverified: the screen paints
+    that column gold and the recommendation names it, so the badge has to follow trust, not price."""
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        rfq = await _rfq_with_offers(session, tenant)
+        offers = list((await session.execute(
+            select(Offer).where(Offer.rfq_id == rfq.id).order_by(Offer.total_base.asc())
+        )).scalars().all())
+        assert len(offers) >= 2
+
+        cheapest, runner_up = offers[0], offers[1]
+        cheapest.is_low_confidence = True
+        await session.flush()
+
+        matrix = await comparison.build_matrix(session, tenant, rfq)
+        flagged = next(column for column in matrix["columns"] if column["offer_id"] == cheapest.id)
+        trusted = next(column for column in matrix["columns"] if column["offer_id"] == runner_up.id)
+
+        assert flagged["is_low_confidence"] is True
+        assert flagged["is_best_value"] is False, "a low-confidence quote must not be the best value"
+        assert trusted["is_best_value"] is True, "the cheapest trustworthy offer is the best value"
+        assert matrix["blocked_for_low_confidence"] is True
+        await session.rollback()
+
+
+async def test_when_every_offer_is_low_confidence_nobody_is_best_value():
+    """No winner is the honest answer. Falling back to the cheapest of a set nobody can trust would
+    put the gold badge back on the very quote the notice above it tells the buyer to verify."""
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        rfq = await _rfq_with_offers(session, tenant)
+        offers = list((await session.execute(select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all())
+        for offer in offers:
+            offer.is_low_confidence = True
+        await session.flush()
+
+        matrix = await comparison.build_matrix(session, tenant, rfq)
+        assert matrix["columns"], "the matrix still shows the offers"
+        assert not any(column["is_best_value"] for column in matrix["columns"]), \
+            "nobody is best value when every offer is low-confidence"
+        assert matrix["blocked_for_low_confidence"] is True
+        await session.rollback()

@@ -34,7 +34,7 @@
     "test_api_integrations": 15,
     "test_api_invoice_payload_money": 6,
     "test_api_llm_config_key": 2,
-    "test_api_manual_offer": 16,
+    "test_api_manual_offer": 19,
     "test_api_notification_scope": 3,
     "test_api_p2_route_hardening": 7,
     "test_api_p2p_accounting_e2e": 3,
@@ -124,7 +124,7 @@
     "test_services_approval_auth": 20,
     "test_services_approval_authority": 8,
     "test_services_assistant": 11,
-    "test_services_award_discovery": 9,
+    "test_services_award_discovery": 11,
     "test_services_budget": 11,
     "test_services_channels": 12,
     "test_services_extraction": 12,
@@ -154,5 +154,5 @@
     "test_ws_fanout": 6,
     "test_ws_hub": 3
   },
-  "total": 1615
+  "total": 1620
 }
