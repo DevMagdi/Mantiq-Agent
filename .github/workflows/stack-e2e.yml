@@ -1,22 +1,31 @@
 name: Stack E2E
 
 # The question this workflow answers is not "does the code pass its tests" but "does the thing we
-# ship come up and work". It deploys `deploy/docker-compose.yml` exactly as a single-node install
-# would - Postgres with the least-privilege roles, Redis, MinIO, the migration job, the API, the
-# Celery worker and beat, the OTel collector, and the nginx container that serves the built bundle -
-# waits for the API to report itself ready, and then drives the whole browser suite against
+# ship come up and work". It deploys `deploy/docker-compose.yml` the way a single-node install would -
+# Postgres with the least-privilege roles, Redis, the migration job, the API, the Celery worker and
+# beat, the OTel collector, and the nginx container that serves the built bundle - waits for the API
+# to report itself ready, and then drives every spec in `frontend/e2e` against
 # `http://localhost:8080`, i.e. through nginx, the way a client's browser reaches the product.
 #
-# No dev server, no `vite preview`, no test harness: the bundle under test is the one the `web`
-# image built, and the API under test is the container connecting as `procureai_login` with row-level
-# security in force. Two steps prove those two claims instead of assuming them, and both fail the
-# job: `Prove the API runs as the least-privilege role with RLS enforced` and
+# No dev server, no `vite preview`, no test harness: the bundle under test is the one the `web` image
+# built, and the API under test is the container connecting as `procureai_login` with row-level
+# security in force. Steps below prove those claims instead of assuming them, and fail the job:
+# `Prove the least-privilege role, RLS and the storage adapter in use` and
 # `Prove the web container serves the built bundle`.
+#
+# THE OBJECT STORE IS OMITTED, ON PURPOSE AND OUT LOUD. `deploy/docker-compose.yml` ships a `minio`
+# service on `minio/minio:latest`, and that image no longer exists: Docker Hub answers 404 for the
+# repository and MinIO's binary host answers 410 for the server, so the stack as shipped cannot be
+# pulled. This job therefore runs the product's own documented dev storage mode instead -
+# `docs/DECISIONS.md` #5, "No MinIO in dev. LocalStorage implements the same StorageAdapter protocol
+# under backend/var/storage" - through the second compose file below, and it asserts in the log that
+# the adapter really is LocalStorage. Everything else is the shipped stack, unmodified. A green run
+# here means "the deployment works with the object store omitted"; it does not mean S3 works, and the
+# job says so rather than leaving that inference to a reader.
 #
 # Where it runs: main (the commit that ships), `ci/**` (where this job is built and where the runs
 # that prove it live), and on demand. Not on every feature branch: one of these runs builds four
-# images and a full stack, and the branches that carry product work already get the full ci.yml
-# matrix. The prefix list follows the convention ci.yml already uses.
+# images and a full stack, and branches carrying product work already get the full ci.yml matrix.
 
 on:
   push:
@@ -36,12 +45,17 @@ permissions:
   contents: read
 
 env:
-  COMPOSE_FILE: deploy/docker-compose.yml
+  # Both files, always: the shipped stack plus the documented dev-storage overlay. Every `docker
+  # compose` call in this workflow therefore sees the same project, including `config` and `ps`.
+  COMPOSE_FILE: deploy/docker-compose.yml:deploy/docker-compose.no-object-store.yml
   # The stack's own credentials. They are per-run and disposable: `docker compose down -v` at the
   # end of the job destroys the database they protect.
   POSTGRES_PASSWORD: ci-postgres-password
   SECRET_KEY: ci-secret-key-0123456789abcdef0123456789
   ENCRYPTION_MASTER_KEY: ci-only-master-key-0123456789abcdef0123456789
+  # Given explicitly so `procureai bootstrap` never generates a SuperAdmin password into a report
+  # that could reach this log. Disposable, like the rest of this stack's credentials.
+  CI_SUPERADMIN_PASSWORD: ci-superadmin-0123456789abcdef
   # Migrations, bootstrap and the demo seed run as the database owner (the role the postgres image
   # creates). The API never uses this URL: it connects as `procureai_login`, which inherits
   # `procureai_app` and is therefore subject to every tenant policy.
@@ -58,8 +72,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Compose reads `deploy/.env` (the project directory of the compose file). Only the values the
-      # stack genuinely needs are set here; APP_DB_PASSWORD/AUTH_DB_PASSWORD are deliberately left
+      # Compose reads `deploy/.env` (the project directory of the first compose file). Only the values
+      # the stack genuinely needs are set here; APP_DB_PASSWORD/AUTH_DB_PASSWORD are deliberately left
       # out because `deploy/initdb/10-app-role.sh` runs inside the db container, which is not given
       # them, so changing them here would give the API a password the role does not have.
       - name: Write the stack's environment file
@@ -77,27 +91,69 @@ jobs:
           EOF
           cat deploy/.env | sed 's/^\(SECRET_KEY\|ENCRYPTION_MASTER_KEY\)=.*/\1=***/'
 
-      - name: Build and start the shipped stack
+      # A green run that quietly dropped a service is the failure mode this whole job exists to
+      # catch, so the environment is described in the log before anything starts, and the two claims
+      # it rests on are asserted rather than narrated.
+      - name: Say what this environment is
         run: |
-          docker compose up -d --build
-          docker compose ps -a
+          set -eu
+          bucket=$(docker compose config --format json | jq -r '.services.api.environment.AWS_STORAGE_BUCKET // ""')
+          if [ -n "$bucket" ]; then
+            echo "::error::this job runs the dev-storage mode, but the API was given bucket '$bucket'"
+            exit 1
+          fi
+          cat <<'BANNER'
+          ======================================================================================
+           OBJECT STORE: OMITTED. This is not the full shipped stack.
 
-      # `/ready` (not `/api/v1/ready`): the readiness probe is mounted on the app itself
-      # (`app/main.py::_install_system_routes`), and `deploy/nginx.conf` proxies only `/api/` and
-      # `/ws`, so the probe is polled on the API's published port. It is a real check - it runs
-      # `SELECT 1` on the least-privilege connection - so a 200 here means the database is reachable
-      # as `procureai_login`, not just that the process is listening.
+           deploy/docker-compose.yml ships a `minio` service on `minio/minio:latest`. That image no
+           longer exists (Docker Hub 404 for the repository and the tag; MinIO's own binary host
+           answers 410 Gone for the server), so the stack as shipped cannot be pulled at all. This
+           run uses the product's documented dev storage mode instead (docs/DECISIONS.md #5:
+           "No MinIO in dev. LocalStorage implements the same StorageAdapter protocol under
+           backend/var/storage"), via deploy/docker-compose.no-object-store.yml.
+
+           Consequence, stated so nobody has to infer it: a green run here proves the deployment
+           works with LocalStorage. It does NOT prove S3/MinIO works. The `minio` and `minio-init`
+           services are not started, and a later step asserts that the adapter in use is
+           LocalStorage rather than reporting it.
+          ======================================================================================
+          BANNER
+          echo "compose project services (all defined): $(docker compose config --services | sort | tr '\n' ' ')"
+
+      - name: Build and start the stack
+        run: |
+          set -eu
+          # Named explicitly, so `minio` and `minio-init` are not started even though the shipped
+          # file defines them. Everything else is the shipped stack, built from the shipped files.
+          docker compose up -d --build db redis migrate api worker beat web otel-collector
+          docker compose ps -a
+          running=$(docker compose ps --services --status running | sort | tr '\n' ' ')
+          echo "running: $running"
+          for service in db redis api worker beat web otel-collector; do
+            echo "$running" | grep -qw "$service" || { echo "::error::$service is not running"; exit 1; }
+          done
+          if echo "$running" | grep -qw minio; then
+            echo "::error::minio is running, but this job is the object-store-omitted mode"; exit 1
+          fi
+
+      # `/ready`, not `/api/v1/ready`: the readiness probe is mounted on the app itself
+      # (`app/main.py::_install_system_routes`), and there is no /api/v1/ready route. It is a real
+      # check - it runs `SELECT 1` on the least-privilege connection - so a 200 here means the
+      # database is reachable as `procureai_login`, not just that the process is listening.
       #
       # The wait is bounded and it fails on the first dead container instead of sleeping through it:
       # a one-shot service that exited non-zero (the `migrate` job, say) can never be waited out.
-      - name: Wait for the API to be ready
+      - name: Wait for the API to be ready, and for nginx to expose it
         run: |
           set -u
           deadline=$((SECONDS + 300))
+          api_ready=0
           while [ $SECONDS -lt $deadline ]; do
             if body=$(curl -fsS --max-time 5 http://localhost:8000/ready 2>/dev/null); then
-              echo "ready: $body"
-              exit 0
+              echo "api /ready: $body"
+              api_ready=1
+              break
             fi
             bad=$(docker compose ps -a --format '{{.Service}} {{.State}} {{.ExitCode}}' \
                   | awk '$2 ~ /exited/ && $3 != 0 {print $1" (exit "$3")"}')
@@ -112,28 +168,134 @@ jobs:
             fi
             sleep 5
           done
-          echo "::error::the API never answered /ready within 300s"
-          docker compose ps -a
-          docker compose logs --no-color --tail 200 db migrate api || true
+          if [ $api_ready -ne 1 ]; then
+            echo "::error::the API never answered /ready within 300s"
+            docker compose ps -a
+            docker compose logs --no-color --tail 200 db migrate api || true
+            exit 1
+          fi
+
+          # The same probe through the web container. deploy/nginx.conf now proxies it; before that
+          # it fell through to the SPA fallback and answered 200 with index.html, which would have
+          # made every load balancer in front of this deployment permanently green.
+          for attempt in $(seq 1 30); do
+            if body=$(curl -fsS --max-time 5 http://localhost:8080/ready 2>/dev/null); then
+              echo "web /ready: $body"
+              printf '%s' "$body" | grep -q '"status":"ready"' \
+                || { echo "::error::nginx answered /ready but the API is not ready: $body"; exit 1; }
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::nginx never proxied /ready to the API (a load balancer has nothing to probe)"
+          curl -sS -i http://localhost:8080/ready | head -20 || true
+          docker compose logs --no-color --tail 50 web api || true
           exit 1
 
-      # The demo tenant and its users, the second tenant the cross-tenant spec needs, and the seeded
-      # requisition/RFQ history the screens read. All of it as the owner role: the API role has no
-      # DDL and no cross-tenant write, which is the point of it.
-      - name: Bootstrap and seed the demo tenants as the owning role
+      # A failed migration must never be able to produce a schema that looks fine. `app/main.py`
+      # wraps the startup migration in try/except, and `app/services/migrations.py` falls back to
+      # `metadata.create_all` when the upgrade raises and the database is not SQLite-in-test - on
+      # PostgreSQL in dev that fallback runs, and it creates the tables WITHOUT the RLS policies,
+      # extensions and triggers the migrations add. The API would then serve an unprotected schema
+      # with a green /ready. So the job reads the API's own log and refuses the run if that path was
+      # taken, and the next step proves the privileges directly rather than trusting a log line.
+      - name: Assert the API never fell back to an unprotected schema
+        run: |
+          set -eu
+          docker compose logs --no-color api > /tmp/api-startup.log
+          echo "--- startup lines that matter"
+          grep -E "startup migrations|migrations applied|migration run failed|falling back|bootstrap failed" \
+            /tmp/api-startup.log || true
+
+          for forbidden in "falling back to metadata create for dev" "migration run failed at startup"; do
+            if grep -qF "$forbidden" /tmp/api-startup.log; then
+              echo "::error::the API log contains '$forbidden': the schema may have been created without its RLS policies"
+              grep -n -A 20 -F "$forbidden" /tmp/api-startup.log || true
+              exit 1
+            fi
+          done
+
+          # One of the two intended branches must be visible: the deployment disabled startup
+          # migrations (the `migrate` service owns them), or they were applied here.
+          grep -Eq "startup migrations are disabled for this deployment|migrations applied up to" \
+            /tmp/api-startup.log \
+            || { echo "::error::the API log shows no migration decision at all"; exit 1; }
+          echo "migration posture: ok"
+
+          # Not an assertion, a fact the report carries: with BOOTSTRAP_ON_START at its default the
+          # API tries to bootstrap as the least-privilege role and cannot. Say it here so a green run
+          # never hides it.
+          if grep -qF "bootstrap failed at startup" /tmp/api-startup.log; then
+            echo "::warning title=startup bootstrap fails under the least-privilege role::the API's startup bootstrap could not create users as procureai_login (same cause as the documented bootstrap path). The owner role bootstraps below."
+            {
+              echo "### The API's startup bootstrap fails under the least-privilege role"
+              echo
+              echo '```'
+              grep -n -A 12 -F "bootstrap failed at startup" /tmp/api-startup.log | head -30 || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Two things happen here, and the first one is the interesting one.
+      #
+      # The documented install path is the least-privilege role: README says
+      # `docker compose exec api procureai bootstrap --demo`, and the api container connects as
+      # procureai_login. So the documented command is what runs first, unchanged. If it works, it is
+      # the proof that the install path a client follows actually installs. If it does not, the run
+      # says so in a warning annotation, in this step's log and in the job summary, and the owning
+      # role does the bootstrap so the rest of the suite still has a tenant to test - a silent
+      # fallback would turn a broken install path into a green tick.
+      #
+      # The report is never printed raw: `procureai bootstrap` echoes bootstrap.py's whole report,
+      # including report["generated_passwords"], and this is a public repository's Actions log. Only
+      # the fields that prove the work happened are projected out.
+      - name: Bootstrap and seed the demo tenants
         run: |
           set -eu
           owner() {
-            docker compose exec -T -e DATABASE_URL="$OWNER_DATABASE_URL" api "$@"
+            docker compose exec -T -e DATABASE_URL="$OWNER_DATABASE_URL" \
+              -e BOOTSTRAP_SUPERADMIN_PASSWORD="$CI_SUPERADMIN_PASSWORD" api "$@"
           }
-          # `bootstrap` prints a generated SuperAdmin password; it goes to a file rather than the log.
-          if ! owner procureai bootstrap --demo > /tmp/bootstrap.json 2>/tmp/bootstrap.err; then
-            echo "::error::bootstrap failed"; cat /tmp/bootstrap.err /tmp/bootstrap.json; exit 1
+
+          echo "--- the documented path: procureai bootstrap --demo as procureai_login"
+          if docker compose exec -T api procureai bootstrap --demo \
+               > /tmp/bootstrap-approle.json 2>/tmp/bootstrap-approle.err; then
+            echo "the documented bootstrap path works as the application role"
+            jq -c '{tenants: [.tenants[].slug], created: [.created[] | {email, role}]}' \
+              /tmp/bootstrap-approle.json
+          else
+            echo "::warning title=documented bootstrap path fails::'docker compose exec api procureai bootstrap --demo' failed as procureai_login (the documented install path). Falling back to the owning role so the suite can still run; the error is below and in the job summary."
+            echo "--- app-role bootstrap: last 30 lines of stderr"
+            tail -30 /tmp/bootstrap-approle.err || true
+            {
+              echo "### The documented bootstrap path fails"
+              echo
+              echo '`docker compose exec api procureai bootstrap --demo` runs as `procureai_login`,'
+              echo 'which carries no tenant context, so the row-level-security policies on `app_user`'
+              echo 'refuse the insert. The owning role is used here so the suite can still run.'
+              echo
+              echo '```'
+              tail -15 /tmp/bootstrap-approle.err || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
-          head -c 300 /tmp/bootstrap.json; echo
-          owner procureai seed-demo
+
+          echo "--- bootstrap as the owning role (idempotent: a no-op when the app role already did it)"
+          if ! owner procureai bootstrap --demo > /tmp/bootstrap-owner.json 2>/tmp/bootstrap-owner.err; then
+            echo "::error::bootstrap as the owning role failed"
+            tail -30 /tmp/bootstrap-owner.err
+            exit 1
+          fi
+          jq -c '{tenants: [.tenants[].slug], created: [.created[] | {email, role}]}' /tmp/bootstrap-owner.json
+
+          echo "--- seed the demo tenant"
+          # seed-demo's report carries the demo password (published in README.md, but still a
+          # password): project it out instead of printing the CLI's raw output.
+          owner procureai seed-demo > /tmp/seed-nile.json 2>&1
+          jq -c 'del(.demo_password)' /tmp/seed-nile.json
           owner procureai create-tenant "E2E Two" e2e-two
-          owner procureai seed-demo --slug e2e-two
+          owner procureai seed-demo --slug e2e-two > /tmp/seed-two.json 2>&1
+          jq -c 'del(.demo_password)' /tmp/seed-two.json
 
       # verification-drawer.spec.ts reads `frontend/e2e/.seeded-rfq.json` at module scope and aborts
       # the whole suite's collection without it. The fixture is written by a script that lives in
@@ -148,18 +310,21 @@ jobs:
             -e SEED_OUT=/tmp/seeded-rfq.json \
             api python /tmp/seed_drawer_fixture.py
           docker compose cp api:/tmp/seeded-rfq.json frontend/e2e/.seeded-rfq.json
-          python3 -c "import json,sys; d=json.load(open('frontend/e2e/.seeded-rfq.json')); print('fixtures:', len(d['fixtures'])); assert len(d['fixtures']) >= 2"
+          python3 -c "import json; d=json.load(open('frontend/e2e/.seeded-rfq.json')); print('fixtures:', len(d['fixtures'])); assert len(d['fixtures']) >= 2"
 
       # Not a test of the app: a test of the claim that this environment is the one we say it is.
       # If the API were connected as the database owner, every policy would be bypassed and the suite
-      # would prove nothing about tenant isolation while staying green.
-      - name: Prove the API runs as the least-privilege role with RLS enforced
+      # would prove nothing about tenant isolation while staying green. And if the storage adapter
+      # were S3, this run would be claiming something about a bucket it never reached.
+      - name: Prove the least-privilege role, RLS and the storage adapter in use
         run: |
           docker compose exec -T api python - <<'PY'
           import asyncio
 
           from sqlalchemy import text
 
+          from app.adapters import registry
+          from app.core.config import settings
           from app.db.session import SessionLocal
 
 
@@ -174,8 +339,6 @@ jobs:
                       "FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' "
                       "WHERE c.relkind = 'r'"
                   ))).all()
-                  # The API's own view of the refresh/session tables is tenant-scoped too, so this is
-                  # the same query a request makes, on the same pool.
                   rls_setting = (await session.execute(text("SHOW row_security"))).scalar_one()
 
               protected = {name for name, forced in rows if forced}
@@ -189,6 +352,29 @@ jobs:
               assert rls_setting == "on", f"row_security is {rls_setting}"
               assert len(protected) >= 79, (
                   f"only {len(protected)} of {len(rows)} tenant-scoped tables enforce their policy")
+
+              storage = registry.resolve("storage")
+              adapter = type(storage).__name__
+              print(f"storage adapter: {adapter} (bucket={settings.aws_storage_bucket!r})")
+              assert adapter == "LocalStorage", (
+                  f"this job runs the object-store-omitted mode, but the API resolved {adapter}")
+              assert not settings.aws_storage_bucket, (
+                  f"AWS_STORAGE_BUCKET is {settings.aws_storage_bucket!r}, so this run would be "
+                  "claiming object storage it never reached")
+
+              # The privileges, not a log line: the application role must not be able to create a
+              # table. If it can, it holds DDL rights and every policy above is decoration.
+              async with SessionLocal() as session:
+                  try:
+                      await session.execute(text("CREATE TABLE ci_privilege_probe (id int)"))
+                  except Exception as exc:  # noqa: BLE001
+                      message = str(exc).lower()
+                      print(f"CREATE TABLE as {user} refused: {message.splitlines()[0][:140]}")
+                      assert "permission denied" in message, f"unexpected refusal: {message[:300]}"
+                      await session.rollback()
+                  else:
+                      raise AssertionError(
+                          "the application role created a table: it is not least-privilege")
 
 
           asyncio.run(main())
@@ -295,7 +481,20 @@ jobs:
             for (const [file, count] of Object.entries(byFile).sort()) console.log(`  ${count}  ${file}`);
             const total = Object.values(byFile).reduce((a, b) => a + b, 0);
             console.log(`collected ${total} tests from ${Object.keys(byFile).length} spec files`);
-            if ((s.expected || 0) < 30) { console.error("::error::the suite ran fewer tests than the repository holds"); process.exit(1); }
+            // Every spec file must be collected, and the total must be the number this repository
+            // actually holds. A floor below the real count would let a file lose tests and still be
+            // green, which is the failure this gate exists to prevent.
+            const required = [
+              "auth.spec.ts", "cross-tenant.spec.ts", "integrations.spec.ts", "journey.spec.ts",
+              "realtime.spec.ts", "screens.spec.ts", "sourcing.spec.ts", "storage.spec.ts",
+              "verification-drawer.spec.ts",
+            ];
+            for (const name of required) {
+              const found = Object.keys(byFile).some((file) => file.endsWith(name));
+              if (!found) { console.error(`::error::${name} was not collected`); process.exit(1); }
+            }
+            const floor = 36;
+            if ((s.expected || 0) < floor) { console.error(`::error::the suite ran ${s.expected || 0} tests; this repository holds ${floor} and a missing one is a leg that did not run`); process.exit(1); }
             if ((s.skipped || 0) > 0) { console.error("::error::a spec was skipped instead of run"); process.exit(1); }
             if ((s.unexpected || 0) > 0) { console.error("::error::a spec failed"); process.exit(1); }
             if ((s.flaky || 0) > 0) { console.error("::error::a spec only passed on retry"); process.exit(1); }
@@ -308,7 +507,7 @@ jobs:
           mkdir -p stack-artifacts
           docker compose ps -a > stack-artifacts/compose-ps.txt 2>&1 || true
           docker compose logs --no-color --timestamps > stack-artifacts/stack.log 2>&1 || true
-          for service in db redis minio migrate api worker beat web otel-collector; do
+          for service in db redis migrate api worker beat web otel-collector; do
             docker compose logs --no-color --timestamps "$service" > "stack-artifacts/$service.log" 2>&1 || true
           done
           ls -l stack-artifacts

@@ -37,6 +37,16 @@ x-api-env: &api-env
   AWS_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-procureai-secret}
   OTEL_ENABLED: ${OTEL_ENABLED:-false}
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+  # Deployment switches that decide which modules exist at all. Forwarded so an operator can turn
+  # them on from .env instead of editing this file; the defaults are the shipped ones. The browser
+  # suite visits /accounting, /accounting/reports and /accounting/setup, so the CI stack sets this
+  # to true - it is the stack's own switch, not a test-only override.
+  ACCOUNTING_ENABLED: ${ACCOUNTING_ENABLED:-false}
+  # Stated rather than left to a default, because the deployment's whole tenant story rests on it:
+  # the API connects as the least-privilege role and the policies must be in force.
+  TENANT_RLS_ENABLED: ${TENANT_RLS_ENABLED:-true}
+  # `memory` is exact for one replica; `redis` shares one sliding window across them.
+  RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-memory}
 
 services:
   db:
@@ -83,7 +93,12 @@ services:
       dockerfile: deploy/Dockerfile.api
     # The only process with DDL rights: the owning role applies the schema, then exits.
     command: ["alembic", "upgrade", "head"]
-    working_dir: /app/backend
+    # `/app`, not `/app/backend`: deploy/Dockerfile.api sets WORKDIR /app and copies
+    # backend/app, backend/migrations and backend/alembic.ini into it. `/app/backend` does not exist
+    # in the image, so the container could not start at all - and `api` waits on this service
+    # completing, so the whole stack never came up. Found by the first run of
+    # .github/workflows/stack-e2e.yml; the file had only ever been YAML-validated (docs/PROGRESS.md).
+    working_dir: /app
     environment:
       <<: *api-env
       DATABASE_URL: postgresql+asyncpg://procureai:${POSTGRES_PASSWORD:-change-me}@db:5432/procureai
@@ -127,6 +142,44 @@ services:
       redis: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
     restart: unless-stopped
+
+  # The API is handed a bucket name and never creates it (docs/ENVIRONMENT.md: "the bucket must
+  # already exist; the application never creates it"). Without this step the stack comes up green and
+  # the first upload fails with NoSuchBucket, so the bucket is part of the deployment.
+  #
+  # Not a dependency of `api`: a deployment that has no object store (the documented dev mode in
+  # docs/DECISIONS.md #5, `AWS_STORAGE_BUCKET` empty and LocalStorage in use) must be able to start
+  # the rest of the stack. The retry loop covers the race with MinIO's own startup.
+  #
+  # UNEXERCISED as of this commit: minio/minio:latest no longer exists, so nothing in CI can run
+  # this service. It is here so the object store is not left half-wired, and it must be run once a
+  # store image is chosen.
+  minio-init:
+    image: amazon/aws-cli:latest
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-procureai}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-procureai-secret}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_ENDPOINT: http://minio:9000
+      AWS_STORAGE_BUCKET: ${AWS_STORAGE_BUCKET:-procureai}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        attempt=0
+        until aws --endpoint-url "$$AWS_ENDPOINT" s3api head-bucket --bucket "$$AWS_STORAGE_BUCKET" 2>/dev/null; do
+          attempt=$$((attempt + 1))
+          if [ "$$attempt" -gt 30 ]; then
+            echo "the object store never answered at $$AWS_ENDPOINT" >&2
+            exit 1
+          fi
+          aws --endpoint-url "$$AWS_ENDPOINT" s3api create-bucket --bucket "$$AWS_STORAGE_BUCKET" >/dev/null 2>&1 || true
+          sleep 2
+        done
+        echo "bucket $$AWS_STORAGE_BUCKET ready"
+    depends_on:
+      minio: {condition: service_started}
+    restart: "no"
 
   web:
     build:
