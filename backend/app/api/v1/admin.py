@@ -898,7 +898,12 @@ async def public_form_submit(token: str, payload: dict = Body(...),
                              session: AsyncSession = Depends(get_session_dep)):
     result = await submit_form(session, token, payload)
     await session.commit()
-    await audit(session, tenant_id=None, action="public.quote_submitted", actor_type="supplier",
+    # The token resolves to the tenant that issued it, and `submit_form` binds the session to that
+    # tenant before it writes anything. The submission is that tenant's event, so its audit row is
+    # too: writing it with `tenant_id=None` put a supplier action at the genesis of the platform
+    # chain, and every later platform row then failed verification as a broken chain.
+    tenant_id = session.info.get("tenant_id")
+    await audit(session, tenant_id=tenant_id, action="public.quote_submitted", actor_type="supplier",
                 actor_label="supplier-portal", entity_type="extraction", entity_id=result.get("extraction_id"),
                 after={"offer_id": result.get("offer_id")})
     await session.commit()
