@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from typing import Any
 
 from fastapi import Depends, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import Forbidden, Unauthorized
+from app.core.errors import Forbidden, NotFound, Unauthorized
 from app.core.rbac import permissions_for, visible_permissions
 from app.core.security import decode_token
 from app.db.models.entities import Tenant, User
@@ -57,6 +58,24 @@ def _bearer(request: Request) -> str:
     if header.lower().startswith("bearer "):
         return header[7:].strip()
     raise Unauthorized("Missing bearer token.")
+
+
+async def tenant_row(session: AsyncSession, model: Any, row_id: str, *, tenant_id: str,
+                     message: str) -> Any:
+    """Fetch one tenant-owned row by id, or raise 404.
+
+    Every route that takes an id from the path needs the same three things: the row must exist, it
+    must belong to the caller's tenant, and a foreign id must answer 404 rather than 403 so the
+    response is not an existence oracle. That rule was hand-written in twelve modules; a thirteenth
+    could forget the tenant half of the filter and nothing would notice, because the row would still
+    be found. It lives here so it is written once.
+    """
+    row = (await session.execute(
+        select(model).where(model.id == row_id, model.tenant_id == tenant_id)
+    )).scalar_one_or_none()
+    if row is None:
+        raise NotFound(message)
+    return row
 
 
 async def get_session_dep() -> AsyncIterator[AsyncSession]:

@@ -41,9 +41,9 @@ whether anything may be awarded.
 | Contracts | `backend/app/api/deps.py`, `core/errors.py` | bearer auth, tenant context, problem+json errors |
 | Services | `backend/app/services/*` | all business rules; no HTTP concerns |
 | Agents | `backend/app/agents/*` | orchestrator graph, tool registry, guardrails, policy engine, LLM abstraction |
-| Data | `backend/app/db/models/entities.py`, `migrations/versions/*` | 60+ tables, one Alembic chain (0001→0012) |
+| Data | `backend/app/db/models/entities.py`, `migrations/versions/*` | 86 tables, one Alembic chain (0001→0030) |
 | Adapters | `backend/app/adapters/*` | every external dependency behind an interface with a fake |
-| Web | `frontend/src/**` | 15 pages over 17 routes, 11 signature components, AR-RTL default + EN, single navy theme |
+| Web | `frontend/src/**` | 25 pages over 27 routes, 16 shared components, AR-RTL default + EN, single navy theme |
 
 ## 2. Request lifecycle (the commercial spine)
 

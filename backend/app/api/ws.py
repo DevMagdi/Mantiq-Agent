@@ -103,7 +103,6 @@ bus.attach_local(hub.broadcast_local)
 
 #: Kept as a re-export: the implementation lives in `services/events.py` so that service code never
 #: imports the HTTP layer. New callers should import it from there.
-from app.services.events import publish  # noqa: E402,F401
 
 
 def _is_ping(raw: str) -> bool:

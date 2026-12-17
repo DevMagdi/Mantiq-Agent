@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.adapters.base import InboundMessage
-from app.api.deps import Context, require
+from app.api.deps import Context, require, tenant_row
 from app.api.v1.pagination import Page, paged
 from app.core.audit import audit
 from app.core.errors import Conflict, NotFound, ValidationFailed
@@ -60,12 +60,8 @@ router = APIRouter(tags=["rfq"])
 
 
 async def _tenant_rfq(ctx: Context, rfq_id: str) -> RFQ:
-    rfq = (await ctx.session.execute(
-        select(RFQ).where(RFQ.id == rfq_id, RFQ.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not rfq:
-        raise NotFound("RFQ not found.")
-    return rfq
+    return await tenant_row(ctx.session, RFQ, rfq_id, tenant_id=ctx.tenant_id,
+                            message="RFQ not found.")
 
 
 # ------------------------------------------------------------------ RFQ CRUD

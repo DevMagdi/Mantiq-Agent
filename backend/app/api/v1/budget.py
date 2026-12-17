@@ -28,7 +28,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from app.api.deps import Context, require
+from app.api.deps import Context, require, tenant_row
 from app.core.audit import audit
 from app.core.config import settings
 from app.core.errors import NotFound, ValidationFailed
@@ -206,12 +206,8 @@ def _entry_view(entry: BudgetLedgerEntry) -> dict:
 
 
 async def _tenant_budget(ctx: Context, budget_id: str) -> Budget:
-    budget = (await ctx.session.execute(
-        select(Budget).where(Budget.id == budget_id, Budget.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not budget:
-        raise NotFound("Budget not found.")
-    return budget
+    return await tenant_row(ctx.session, Budget, budget_id, tenant_id=ctx.tenant_id,
+                            message="Budget not found.")
 
 
 # ------------------------------------------------------------------ reads
@@ -579,13 +575,8 @@ class CodingIn(BaseModel):
 
 
 async def _tenant_pr(ctx: Context, pr_id: str) -> PurchaseRequisition:
-    pr = (await ctx.session.execute(
-        select(PurchaseRequisition).where(PurchaseRequisition.id == pr_id,
-                                          PurchaseRequisition.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not pr:
-        raise NotFound("Requisition not found.")
-    return pr
+    return await tenant_row(ctx.session, PurchaseRequisition, pr_id, tenant_id=ctx.tenant_id,
+                            message="Requisition not found.")
 
 
 async def _committed_entry(ctx: Context, pr_id: str) -> str | None:

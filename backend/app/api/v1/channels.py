@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.adapters.base import registry
-from app.api.deps import Context, require
+from app.api.deps import Context, require, tenant_row
 from app.api.v1.uploads import read_upload
 from app.core.audit import audit
 from app.core.errors import NotFound, ValidationFailed
@@ -29,21 +29,13 @@ router = APIRouter(tags=["channels"])
 
 # ------------------------------------------------------------------ helpers
 async def _supplier(ctx: Context, supplier_id: str) -> Supplier:
-    row = (await ctx.session.execute(
-        select(Supplier).where(Supplier.id == supplier_id, Supplier.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not row:
-        raise NotFound("Supplier not found.")
-    return row
+    return await tenant_row(ctx.session, Supplier, supplier_id, tenant_id=ctx.tenant_id,
+                            message="Supplier not found.")
 
 
 async def _rfq(ctx: Context, rfq_id: str) -> RFQ:
-    row = (await ctx.session.execute(
-        select(RFQ).where(RFQ.id == rfq_id, RFQ.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not row:
-        raise NotFound("RFQ not found.")
-    return row
+    return await tenant_row(ctx.session, RFQ, rfq_id, tenant_id=ctx.tenant_id,
+                            message="RFQ not found.")
 
 
 async def _invitation(ctx: Context, rfq_id: str, supplier_id: str) -> RFQSupplier:

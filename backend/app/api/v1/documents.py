@@ -22,7 +22,7 @@ import logging
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy import select
 
-from app.api.deps import Context, require
+from app.api.deps import Context, require, tenant_row
 from app.core.audit import audit
 from app.core.errors import NotFound
 from app.db.models.entities import GoodsReceipt, PurchaseOrder, Supplier, SupplierInvoice
@@ -39,13 +39,8 @@ def _pdf(content: bytes, filename: str) -> Response:
 
 
 async def _po(ctx: Context, po_id: str) -> PurchaseOrder:
-    po = (await ctx.session.execute(
-        select(PurchaseOrder).where(PurchaseOrder.id == po_id,
-                                    PurchaseOrder.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
-    if not po:
-        raise NotFound("Purchase order not found.")
-    return po
+    return await tenant_row(ctx.session, PurchaseOrder, po_id, tenant_id=ctx.tenant_id,
+                            message="Purchase order not found.")
 
 
 async def _supplier(ctx: Context, supplier_id: str | None) -> Supplier | None:
