@@ -248,6 +248,13 @@ async def list_comments(ctx: Context = Depends(current_context), rfq_id: str | N
 
 
 # ------------------------------------------------------------------ tenant settings & admin
+#: Keys inside ``tenant.settings`` that belong to the platform, not to the tenant. They are hidden from
+#: ``GET /settings`` and refused by ``PATCH /settings``. ``wrapped_dek`` is the key that encrypts every
+#: secret this tenant stores (integration credentials, LLM keys, the mail password), so a merge from
+#: this endpoint could replace it and leave the tenant's own credentials undecryptable.
+RESERVED_TENANT_SETTINGS = frozenset({"wrapped_dek", "password_resets"})
+
+
 @router.get("/settings", summary="Tenant settings")
 async def get_settings(ctx: Context = Depends(require("settings:read"))):
     return {"tenant": {"id": ctx.tenant.id, "name": ctx.tenant.name, "slug": ctx.tenant.slug,
@@ -255,7 +262,7 @@ async def get_settings(ctx: Context = Depends(require("settings:read"))):
                        "currency": ctx.tenant.currency, "plan": ctx.tenant.plan_code,
                        "data_region": ctx.tenant.data_region},
             "settings": {k: v for k, v in (ctx.tenant.settings or {}).items()
-                         if k not in {"wrapped_dek", "password_resets"}}}
+                         if k not in RESERVED_TENANT_SETTINGS}}
 
 
 class SettingsIn(BaseModel):
@@ -271,7 +278,15 @@ async def patch_settings(payload: SettingsIn, ctx: Context = Depends(require("se
     changes = payload.model_dump(exclude_none=True)
     tenant_settings = dict(ctx.tenant.settings or {})
     if "settings" in changes:
-        tenant_settings.update(changes.pop("settings"))
+        incoming = changes.pop("settings")
+        reserved = sorted(RESERVED_TENANT_SETTINGS.intersection(incoming))
+        if reserved:
+            raise ValidationFailed(
+                f"{', '.join(reserved)} is managed by the platform and cannot be set as a tenant "
+                "setting.", code="settings_key_reserved",
+                extra={"reserved_keys": reserved},
+            )
+        tenant_settings.update(incoming)
     for key, value in changes.items():
         setattr(ctx.tenant, key, value)
     tenant_settings.setdefault("country", "EG")
