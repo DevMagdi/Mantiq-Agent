@@ -702,8 +702,11 @@ function ReceiptDrawer({
     return key === "rejected" ? "0" : line.outstanding_qty;
   };
 
-  // The API refuses these quantities, so the drawer says so before the request instead of letting
-  // the user discover the rule from a validation error.
+  // The same rules the receiving service enforces (app/services/receiving.py), and no stricter:
+  // a negative quantity, accepted + rejected above what arrived (QUANTITY_OVERFLOW), or accepted
+  // above what the order still owes (OVER_RECEIPT). Deliberately NOT "accepted + rejected must
+  // equal received": the service allows a short acceptance, and a form that refused it would be the
+  // same defect in the other direction.
   const badLines = outstanding
     .filter((line) => {
       const received = Number(value(line.line_no, "received") || 0);
@@ -715,8 +718,8 @@ function ReceiptDrawer({
         received < 0 ||
         accepted < 0 ||
         rejected < 0 ||
-        received > outstandingQty ||
-        Math.abs(accepted + rejected - received) > 1e-6
+        accepted + rejected > received + 1e-6 ||
+        accepted > outstandingQty + 1e-6
       );
     })
     .map((line) => line.line_no);
