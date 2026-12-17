@@ -118,9 +118,8 @@ async def test_mfa_setup_enable_disable_cycle(client, buyer):
         # The buyer is a shared demo account and this test is the only thing that ever turns MFA on
         # for it, so the flag is cleared directly whatever happened above. Left set, every later test
         # that signs in as the buyer gets a challenge instead of a token, which reports as an error in
-        # a file that has nothing to do with MFA. The restore cannot go through the API on this
-        # connection: `/auth/mfa/verify` answers 401 here because it reads `app_user` with no tenant
-        # bound, and that is a finding of its own (see the report), not something this fixture fixes.
+        # a file that has nothing to do with MFA: that is how one broken verify step showed up as 84
+        # errors across 26 files before `verify_mfa` learned to bind its tenant.
         from sqlalchemy import select
         from tenant_db import bound_session
 

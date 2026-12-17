@@ -161,12 +161,22 @@ async def login(session: AsyncSession, *, email: str, password: str, tenant_slug
 
 async def verify_mfa(session: AsyncSession, *, challenge_token: str, code: str, user_agent: str = "",
                      ip: str = "") -> dict:
+    from app.db.session import bind_tenant
+
     try:
         payload = decode_token(challenge_token, "access")
     except ValueError as exc:
         raise Unauthorized("MFA challenge expired. Please sign in again.") from exc
+    # The challenge is completed before any tenant is bound, and `app_user` is invisible without one:
+    # under row-level security the read below matched nothing, so every verification answered 401 and
+    # a user who turned MFA on could never sign in again. The challenge token carries the tenant it
+    # was issued for, so bind that first and refuse a token whose user is not in it.
+    tenant_id = payload.get("tenant_id") or ""
+    if not tenant_id:
+        raise Unauthorized("MFA challenge is not valid.")
+    await bind_tenant(session, tenant_id)
     user = (await session.execute(select(User).where(User.id == payload["sub"]))).scalar_one_or_none()
-    if not user or not user.mfa_enabled:
+    if not user or not user.mfa_enabled or user.tenant_id != tenant_id:
         raise Unauthorized("MFA challenge is not valid.")
     tenant = (await session.execute(select(Tenant).where(Tenant.id == user.tenant_id))).scalar_one()
     secret = decrypt_secret_raw(user.totp_secret) if user.totp_secret else ""
