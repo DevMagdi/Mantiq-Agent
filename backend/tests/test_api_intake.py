@@ -57,7 +57,20 @@ async def test_excel_preview_confirm(client, buyer):
     body = preview.json()
     assert body["attachment_id"]
     assert len(body["rows"]) == 2
-    mapping = body.get("mapping") or {}
+    mapping = body["suggested_mapping"]
+    # The sheet's own columns, each to its field: the price column is not a unit of measure, and
+    # "Required by" is a needed-by date. This is the shape that used to import zero valid rows.
+    assert mapping == {
+        "Item description": "description",
+        "Qty": "quantity",
+        "UoM": "uom",
+        "Unit price": "target_price",
+        "Required by": "needed_by",
+    }
+    assert [row["uom"] for row in body["rows"]] == ["t", "roll"]
+    assert [row["target_price"] for row in body["rows"]] == ["21500", "210"]
+    assert body["stats"] == {"rows": 2, "valid": 2, "invalid": 0, "manual_correction_ratio": 0.0}
+    assert body["errors"] == []
 
     confirm = await client.post("/api/v1/intake/excel/confirm", headers=buyer["headers"], json={
         "attachment_id": body["attachment_id"], "mapping": mapping, "rows": body["rows"],
