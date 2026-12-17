@@ -353,6 +353,10 @@ async def ask(session: AsyncSession, tenant: Tenant, user: User, permissions: se
         return {"ok": False, "error": "The assistant is disabled for this tenant.",
                 "codes": ["BLOCK_FEATURE_OFF"]}
 
+    # The question is stored (AssistantTurn below) and echoed back in the session view, so a NUL byte
+    # in it would be refused by PostgreSQL at the insert. The endpoint refuses one with a 422; this
+    # keeps a non-HTTP caller (a voice transcript) from reaching the same wall.
+    text = (text or "").replace("\x00", "")
     intent = classify(text)
     required = INTENT_PERMISSIONS.get(intent)
     assistant_session = None

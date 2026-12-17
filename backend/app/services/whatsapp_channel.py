@@ -11,7 +11,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import InboundMessage
@@ -24,6 +24,7 @@ from app.db.models.entities import (
     Tenant,
     User,
 )
+from app.db.session import bind_tenant
 from app.services import channels
 from app.services import integrations as integration_adapters
 from app.services import phone as phone_numbers
@@ -68,9 +69,30 @@ async def tenant_for_phone_number_id(session: AsyncSession, number_id: str) -> T
     The mapping lives where the operator already put it: `integration_config(kind="whatsapp")`
     with `config.phone_number_id`. Disabled rows are skipped — a disabled integration must not be
     able to receive traffic either.
+
+    This runs before any tenant is bound, so it cannot read `integration_config` itself: the policy
+    on that table matches no row without a tenant, which is what makes the table safe. The question
+    is put to `whatsapp_tenant_for_number()` instead (migration 0033), a SECURITY DEFINER function
+    that answers with a tenant id and nothing else, so the pre-tenant role never gains the ability to
+    read every tenant's integration credentials. The caller passes the session that role owns; the
+    `tenant` row itself is readable by it.
     """
     if not number_id:
         return None
+    # Two ways to ask the same question, and which one is correct depends on the database. On
+    # PostgreSQL the policies on `integration_config` refuse this read before a tenant is bound, so
+    # the question goes to `whatsapp_tenant_for_number()` (migration 0033). SQLite has no policies and
+    # no such function, and the SQLite harness is a test backend that never ships: there the plain
+    # read is both possible and correct.
+    if session.bind is not None and session.bind.dialect.name == "postgresql":
+        tenant_id = (await session.execute(
+            select(func.whatsapp_tenant_for_number(number_id))
+        )).scalar_one_or_none()
+        if not tenant_id:
+            return None
+        return (await session.execute(
+            select(Tenant).where(Tenant.id == tenant_id)
+        )).scalar_one_or_none()
     rows = list((await session.execute(
         select(IntegrationConfig).where(IntegrationConfig.kind == "whatsapp")
     )).scalars().all())
@@ -179,6 +201,13 @@ async def handle_webhook(session: AsyncSession, tenant: Tenant, payload: dict[st
     Order matters. Receipts first (they are cheap and idempotent), then consent keywords, then the
     message pipeline — stopping an opted-out supplier's text from ever reaching an RFQ.
     """
+    # Bind before anything is written. The route that calls this resolved the tenant from the
+    # payload, but resolving a tenant and *binding* a session to it are two different things: the
+    # row-level-security policies read `app.tenant_id`, and a session that never set it writes into a
+    # table whose WITH CHECK matches no row. Every inbound message used to die here on the first
+    # channel event, which under the shipped connection is every WhatsApp webhook. `bind_tenant`
+    # sets the GUC on the transaction that is already open, which `session.info[...]` alone does not.
+    await bind_tenant(session, tenant.id)
     provider = await integration_adapters.adapter_for(session, tenant, "whatsapp")
     statuses = provider.parse_statuses(payload) if hasattr(provider, "parse_statuses") else []
     receipts = []
@@ -355,6 +384,14 @@ async def ingest_inbound_whatsapp(session: AsyncSession, tenant: Tenant,
     Consent keywords are handled first for suppliers, because an opt-out must be honoured even when the
     supplier also happens to be a colleague — but the opt-out never swallows a colleague's request.
     """
+    # The first write in every branch below is tenant-scoped, so the session is bound here rather
+    # than at each call site: this function is the entry point both the webhook and the services
+    # use, and an unbound session would refuse the insert instead of failing visibly at the caller.
+    await bind_tenant(session, tenant.id)
+    # A WhatsApp body is whatever the sender typed. PostgreSQL refuses NUL in a text or jsonb value,
+    # so one message containing it would fail the whole delivery; the body is also copied into the
+    # channel-event detail, which is jsonb.
+    inbound.body = (inbound.body or "").replace("\x00", "")
     sender_supplier = await _supplier_by_wa_id(session, tenant, inbound.sender)
     if sender_supplier is not None:
         consent = await handle_consent_keyword(session, tenant, sender_supplier, "whatsapp", inbound.body)

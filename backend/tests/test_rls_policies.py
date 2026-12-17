@@ -128,6 +128,7 @@ async def _visible(session, table: str, row_id: str) -> int:
         text(f"SELECT count(*) FROM {table} WHERE id = :id"), {"id": row_id})).scalar_one()
 
 
+@pytest.mark.rls_shape
 @pytest.mark.parametrize("table", PROBED_TABLES)
 async def test_a_row_of_this_table_is_invisible_without_a_bound_tenant(table):
     async with SessionLocal() as session:

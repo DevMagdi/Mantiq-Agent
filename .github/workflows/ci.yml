@@ -74,7 +74,13 @@ jobs:
           SECRET_KEY: ci-secret-key-0123456789abcdef0123456789
           LLM_PROVIDER: fake
           RATE_LIMIT_ENABLED: "false"
-        run: pytest tests -q --cov=app --cov-report=term-missing --cov-report=xml
+        # `rls_shape` marks the tests that assert row-level security is actually in force: a policy
+        # refusing an unbound write, and the connection really being the least-privilege role. SQLite
+        # has no policies and no pg_roles, so those tests cannot mean anything here and the job that
+        # can run them is `rls` (and, once the harness moves, `postgres-suite`). Deselecting them is
+        # not skipping a check: nothing else in this job covers that property, and pretending to on a
+        # backend that cannot express it is the failure this marker exists to prevent.
+        run: pytest tests -q -m "not rls_shape" --cov=app --cov-report=term-missing --cov-report=xml
 
       - name: Enforce the coverage floor
         run: |

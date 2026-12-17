@@ -666,6 +666,12 @@ async def _build_offer(session: AsyncSession, tenant: Tenant, *, rfq: RFQ, suppl
 async def ingest_inbound(session: AsyncSession, tenant: Tenant, inbound: InboundMessage,
                          *, attachment_payloads: list[tuple[str, bytes]] | None = None) -> dict:
     """Match an inbound reply to an RFQ, persist it, and run extraction."""
+    # A webhook body is not schema-validated: Meta, Twilio and the mail relay hand us whatever bytes
+    # the sender typed. PostgreSQL refuses a text value containing NUL, so one hostile reply would
+    # turn the whole inbound webhook into a 500. Stripped once, at the one function every channel's
+    # inbound reply passes through.
+    inbound.body = (inbound.body or "").replace("\x00", "")
+    inbound.subject = (inbound.subject or "").replace("\x00", "")
     rfq, supplier = await match_inbound(session, tenant, inbound)
     if not rfq or not supplier:
         return {"matched": False, "reason": "No RFQ/supplier match", "rfq_id": None}
