@@ -700,6 +700,15 @@ enterprise-grade direction, and recorded here. Format: **decision — why — co
     the ledger as the record of what was received. There is no returns module in this build: the
     obligation is recorded, named and shown, and the physical return is executed and evidenced through
     the supplier credit note that settles it.
+
+    *Open question, deliberately left to the owner.* Excluding a cancelled order from
+    `spend_breakdown` removes the value of goods that were received and invoiced, while the budget
+    keeps that money consumed (correctly: the goods are real). So on a cancelled-with-receipts order
+    the dashboard and the budget disagree by exactly the received value. Neither answer is obviously
+    right — the dashboard could show the received value as spend under a cancelled order, or keep it
+    out and let the budget carry it — and it is a question about how the business reads its own
+    numbers, so it is recorded here rather than decided in code. The current behaviour is the
+    conservative one: no spend reported for an order the company gave back.
 142. **An order with no approving step on record is held to the limit an award of its size would need
     today, and refused when no limit is configured.** Seeded, imported and pre-approval orders have no
     `Approval` row to measure authority against; the fallback is the same `ApprovalLimit` table the
