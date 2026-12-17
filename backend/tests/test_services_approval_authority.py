@@ -11,12 +11,14 @@ success, and asserts the absence of the purchase order, so a refused decision wr
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import func, select
 
 from app.db.models.entities import (
     RFQ,
+    Approval,
     ApprovalChain,
     ApprovalLimit,
     ApprovalStep,
@@ -49,7 +51,10 @@ async def _fresh_rfq(session, tenant) -> tuple[RFQ, Offer]:
     offer = (await session.execute(
         select(Offer).where(Offer.rfq_id == rfq.id).order_by(Offer.total_base.asc())
     )).scalars().first()
-    rfq.status = "open"
+    # `replied` is what the product writes once suppliers have answered, and one of the four
+    # statuses the database's own open-RFQ predicate names. "open" is a value nothing writes, and
+    # the approval endpoint refuses a chain on a status it cannot award in.
+    rfq.status = "replied"
     for other in (await session.execute(select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all():
         other.status = "verified"
     await session.flush()
@@ -266,9 +271,17 @@ async def test_an_approval_with_no_offer_attached_does_not_award_by_rank():
         finance = await _user(session, "finance@nile.example.com")
 
         before = await _order_count(session, rfq.id)
-        rows = await approval_service.request_approval(
-            session, tenant, rfq, offer_ids=[], amount=Decimal("100000"))
-        assert rows[0].offer_id is None
+        # A chain with no offer attached can no longer be created through the endpoint: an RFQ with
+        # nothing awardable is refused before any row is written. The row is written here the way
+        # older data carries it, because what this test pins is that `decide` still refuses to turn
+        # the highest weighted score into an award.
+        approval = Approval(tenant_id=tenant.id, rfq_id=rfq.id, offer_id=None, chain_id=None, step_no=1,
+                            approver_role="finance_approver", status="pending",
+                            amount=Decimal("100000"), currency=rfq.currency,
+                            due_at=datetime.now(UTC) + timedelta(hours=24))
+        session.add(approval)
+        await session.flush()
+        rows = [approval]
 
         result = await approval_service.decide(session, tenant, rows[0], decision="approve",
                                                comment="ok", user=finance)
