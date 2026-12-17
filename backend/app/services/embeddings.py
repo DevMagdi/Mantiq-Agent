@@ -19,7 +19,7 @@ import math
 from typing import Any
 
 import httpx
-from sqlalchemy import select, text
+from sqlalchemy import String, cast, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -28,6 +28,16 @@ from app.db.models.entities import Supplier
 log = logging.getLogger("procureai.embeddings")
 
 _TIMEOUT = httpx.Timeout(20.0, connect=5.0)
+
+
+class EmbeddingDimensionError(RuntimeError):
+    """A provider returned a vector this deployment cannot store.
+
+    Raised at the boundary - where the provider's answer arrives - rather than at the write. A vector
+    of the wrong width is accepted by the JSON column and dropped from ``embedding_vec``, and on
+    PostgreSQL ``nearest()`` reads only ``embedding_vec``: the write then looks successful, the warning
+    is the only trace, and semantic search silently answers "nothing" to every query.
+    """
 
 
 def provider_configured() -> bool:
@@ -93,6 +103,14 @@ async def embed_texts(texts: list[str]) -> list[list[float]] | None:
         vectors.append([float(value) for value in raw])
     if len(vectors) != len(cleaned):
         raise RuntimeError(f"embeddings returned {len(vectors)} vectors for {len(cleaned)} inputs")
+    expected = int(settings.embedding_dimensions)
+    wrong = [len(vector) for vector in vectors if len(vector) != expected]
+    if wrong:
+        log.error("embedding dimension %s != EMBEDDING_DIMENSIONS %s: refusing %s of %s vectors from %s",
+                  wrong[0], expected, len(wrong), len(vectors), _endpoint())
+        raise EmbeddingDimensionError(
+            f"embeddings returned {wrong[0]}-dimensional vectors; this deployment stores {expected}"
+        )
     return vectors
 
 
@@ -103,11 +121,14 @@ async def _write_pgvector(session: AsyncSession, supplier_id: str, vector: list[
         return
     expected = int(settings.embedding_dimensions)
     if len(vector) != expected:
-        log.warning(
-            "embedding length %s != EMBEDDING_DIMENSIONS %s; JSON stored, vector column skipped",
-            len(vector), expected,
+        # embed_texts() refuses this at the boundary, so reaching here means a vector arrived by some
+        # other route. Skipping it quietly is what made semantic search look healthy while returning
+        # nothing, so it is an error rather than a warning.
+        log.error("refusing a %s-dimensional vector for supplier=%s: embedding_vec holds %s",
+                  len(vector), supplier_id, expected)
+        raise EmbeddingDimensionError(
+            f"refusing to write a {len(vector)}-dimensional vector to embedding_vec({expected})"
         )
-        return
     literal = "[" + ",".join(f"{value:.8f}" for value in vector) + "]"
     await session.execute(
         text("UPDATE supplier SET embedding_vec = CAST(:vector AS vector) WHERE id = :id"),
@@ -166,38 +187,71 @@ async def rerank(query: str, rows: list[Supplier]) -> list[Supplier]:
     return sorted(rows, key=sort_key, reverse=True)
 
 
+async def _lexical(session: AsyncSession, tenant_id: str, query: str, limit: int) -> list[Supplier]:
+    """The lexical answer for a query: the same predicate the supplier list filters on.
+
+    Used when the vector path cannot answer - provider off, provider failing, no stored vectors, or
+    vectors this deployment cannot use. Returning an empty page there would report "no supplier
+    matches" for a query the keyword index can answer perfectly well.
+    """
+    like = f"%{query.strip()}%"
+    return list((await session.execute(
+        select(Supplier).where(
+            Supplier.tenant_id == tenant_id,
+            Supplier.deleted_at.is_(None),
+            or_(Supplier.name.ilike(like), Supplier.name_ar.ilike(like),
+                Supplier.city.ilike(like), cast(Supplier.categories, String).ilike(like)),
+        ).order_by(Supplier.overall_score.desc(), Supplier.name.asc()).limit(limit)
+    )).scalars().all())
+
+
 async def nearest(session: AsyncSession, tenant_id: str, query: str, *, limit: int = 20,
                   floor: float = 0.2) -> list[Supplier]:
     """Suppliers closest to ``query`` when the lexical filter matched nothing.
 
     PostgreSQL uses ``embedding_vec <=>`` (the HNSW index). Everywhere else the
     JSON column is scored in process — the same vectors, no second algorithm.
+
+    When no vector can be used - the provider is off or failing, the tenant has no stored vectors, or
+    the only vectors are of a width this deployment cannot store - the answer comes from the lexical
+    index instead of an empty list. A dead vector path must not look like "no supplier matches".
     """
     if not query.strip() or not provider_configured():
         return []
     try:
         vectors = await embed_texts([query])
     except Exception as exc:
-        log.warning("embedding nearest skipped: %s", exc)
-        return []
+        log.warning("embedding nearest skipped, answering from the lexical index: %s", exc)
+        return await _lexical(session, tenant_id, query, limit)
     if not vectors:
-        return []
+        return await _lexical(session, tenant_id, query, limit)
     query_vec = vectors[0]
     bind = session.get_bind()
     if bind.dialect.name == "postgresql":
         literal = "[" + ",".join(f"{value:.8f}" for value in query_vec) + "]"
-        found = await session.execute(
-            text(
-                "SELECT id FROM supplier "
-                "WHERE tenant_id = :tenant AND deleted_at IS NULL AND embedding_vec IS NOT NULL "
-                "ORDER BY embedding_vec <=> CAST(:vector AS vector) "
-                "LIMIT :limit"
-            ),
-            {"tenant": tenant_id, "vector": literal, "limit": limit},
-        )
+        try:
+            found = await session.execute(
+                text(
+                    "SELECT id FROM supplier "
+                    "WHERE tenant_id = :tenant AND deleted_at IS NULL AND embedding_vec IS NOT NULL "
+                    "ORDER BY embedding_vec <=> CAST(:vector AS vector) "
+                    "LIMIT :limit"
+                ),
+                {"tenant": tenant_id, "vector": literal, "limit": limit},
+            )
+        except Exception as exc:  # noqa: BLE001 - a search must degrade, not fail the request
+            # pgvector refuses a comparison between different widths ("different vector dimensions"),
+            # and a stored vector that does not match the query's is a database error here, not an
+            # empty result. The endpoint behind this must answer from the lexical index instead of
+            # turning a misconfigured provider into a 500.
+            log.error("nearest could not compare vectors for tenant=%s, answering from the lexical "
+                      "index: %s", tenant_id, exc)
+            return await _lexical(session, tenant_id, query, limit)
         ids = [row[0] for row in found]
         if not ids:
-            return []
+            log.warning("nearest found no stored vector for tenant=%s; answering from the lexical index",
+                        tenant_id)
+            return await _lexical(session, tenant_id, query, limit)
         rows = list((await session.execute(
             select(Supplier).where(Supplier.id.in_(ids))
         )).scalars().all())
@@ -221,4 +275,6 @@ async def nearest(session: AsyncSession, tenant_id: str, query: str, *, limit: i
         if similarity >= floor:
             scored.append((similarity, supplier))
     scored.sort(key=lambda item: item[0], reverse=True)
+    if not scored:
+        return await _lexical(session, tenant_id, query, limit)
     return [supplier for _similarity, supplier in scored[:limit]]
