@@ -14,9 +14,9 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
+from app.api.v1.budget import _sums
 from app.db.models.entities import Tenant
 from app.db.session import SessionLocal
-from app.api.v1.budget import _sums
 
 PERIOD = {"period_start": "2026-01-01T00:00:00Z", "period_end": "2026-12-31T00:00:00Z"}
 

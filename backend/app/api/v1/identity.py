@@ -19,8 +19,7 @@ from app.core.rbac import ALL_PERMISSIONS, ROLE_PERMISSIONS, ROLES, permissions_
 from app.core.security import hash_password, password_policy_errors
 from app.db.models.entities import ApprovalLimit, Role, Tenant, User
 from app.services import auth as auth_service
-from app.services import numbers
-from app.services import oidc
+from app.services import numbers, oidc
 from app.services.common import notify
 
 router = APIRouter(tags=["identity"])

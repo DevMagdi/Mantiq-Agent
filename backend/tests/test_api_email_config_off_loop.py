@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 
 from app.services import email_config, email_provider
-from app.services.email_provider import SendResult, SenderConfig
+from app.services.email_provider import SenderConfig, SendResult
 
 
 async def test_the_test_send_runs_off_the_event_loop(client, admin, monkeypatch):

@@ -42,8 +42,7 @@ from app.db.models.entities import (
     UsageEvent,
     User,
 )
-from app.services import analytics
-from app.services import features
+from app.services import analytics, features
 from app.services.billing_helpers import generate_invoice
 from app.services.common import usage_summary
 from app.services.portal import form_view, portal_view, submit_form, submit_portal

@@ -14,7 +14,7 @@ import uuid
 
 from sqlalchemy import select
 
-from app.db.models.entities import ExtractionResult, RFQ, RFQSupplier, Supplier, Tenant
+from app.db.models.entities import RFQ, ExtractionResult, Supplier, Tenant
 from app.db.session import SessionLocal
 
 

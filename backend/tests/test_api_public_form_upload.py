@@ -14,7 +14,6 @@ from sqlalchemy import func, select
 
 from app.db.models.entities import ExtractionResult, Offer
 from app.db.session import SessionLocal
-
 from tests.test_services_privacy_portal import _open_rfq_with_token
 
 
