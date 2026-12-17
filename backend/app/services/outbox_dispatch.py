@@ -16,7 +16,7 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.entities import Notification, OutboxEvent, Tenant, User
@@ -30,6 +30,11 @@ log = logging.getLogger("procureai.outbox")
 HANDLED_TOPICS = ("notification.email",)
 
 MAX_ATTEMPTS = 5
+#: A queued notification that is a day old is not late, it is wrong: an approval reminder for
+#: something decided last week, or a PO notice for an order already cancelled. It is expired instead of
+#: delivered, so binding the workers to their tenants cannot flush a backlog at a customer.
+MAX_AGE = timedelta(hours=24)
+EXPIRED = "expired"
 # A pass stops claiming new events after this long and leaves the rest pending for the next pass, so one
 # slow mail server cannot turn a pass into an hour of silence. With SMTP_TIMEOUT_SECONDS at 20 this is
 # three hanging sends; anything still queued is picked up on the next fire.
@@ -153,11 +158,24 @@ async def deliver_notification(session: AsyncSession, event: OutboxEvent) -> Non
                         reply_to=sender.reply_to)
 
 
+async def expire_stale(session: AsyncSession, *, now: datetime | None = None) -> int:
+    """Retire events that are too old to be worth sending. Returns how many."""
+    now = now or datetime.now(UTC)
+    result = await session.execute(
+        update(OutboxEvent)
+        .where(OutboxEvent.status.in_(("pending", "retrying")),
+               OutboxEvent.created_at < now - MAX_AGE)
+        .values(status=EXPIRED, last_error=f"expired: older than {MAX_AGE} and never delivered")
+    )
+    return int(result.rowcount or 0)
+
+
 async def dispatch(session: AsyncSession, *, limit: int = 50, handler=None,
                    deadline_seconds: float | None = PASS_DEADLINE_SECONDS) -> dict:
     """One pass over the outbox. Returns counts so a worker log says what happened."""
     handler = handler or deliver_notification
     sent = failed = dead = deferred = 0
+    expired = await expire_stale(session)
     stop_at = (time.monotonic() + deadline_seconds) if deadline_seconds else None
     for event in await claim(session, limit):
         if stop_at is not None and time.monotonic() > stop_at:
@@ -186,6 +204,9 @@ async def dispatch(session: AsyncSession, *, limit: int = 50, handler=None,
         else:
             event.status, event.published_at = "published", datetime.now(UTC)
             sent += 1
-        await session.flush()
+        # One commit per event, not one per pass: the send has already left the process, so a crash
+        # between the send and the commit would re-send the whole batch on the next pass.
+        await session.commit()
     await session.commit()
-    return {"sent": sent, "retrying": failed, "dead": dead, "deferred": deferred}
+    return {"sent": sent, "retrying": failed, "dead": dead, "deferred": deferred,
+            "expired": expired}

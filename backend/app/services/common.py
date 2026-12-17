@@ -9,17 +9,18 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import registry
-from app.api.ws import publish
 from app.core.config import settings
 from app.db.base import utcnow
 from app.db.models.entities import (
     FxRate,
     Notification,
+    OutboxEvent,
     Plan,
     Tenant,
     UsageEvent,
     User,
 )
+from app.services.events import publish
 
 log = logging.getLogger("procureai.services")
 
@@ -96,9 +97,18 @@ async def notify(
         "id": row.id, "kind": kind, "title": title, "title_ar": row.title_ar,
         "body": body, "link": link, "severity": severity, "created_at": str(row.created_at),
     })
-    # In-app only. Email fan-out is NOT queued here yet: the outbox consumer (outbox_dispatch) delivers
-    # `notification.email` events and honours notification_prefs and quiet hours, but nothing enqueues one
-    # from notify() so far. Until that producer exists, an approval notification stays inside the product.
+    # The outbox consumer (`outbox_dispatch`) delivers `notification.email` events, honours the
+    # recipient's preferences and quiet hours, and retries with a backoff. Nothing used to write one,
+    # so the whole e-mail path existed and never carried a single message: an approval was announced
+    # in the product and nowhere else. The event carries what the consumer needs to re-render the
+    # notification in the tenant's language rather than the English it was raised in.
+    if user_id:
+        session.add(OutboxEvent(
+            tenant_id=tenant_id, topic="notification.email",
+            payload={"user_id": user_id, "notification_id": row.id, "key": kind,
+                     "body": body, "values": {}},
+        ))
+        await session.flush()
     return row
 
 

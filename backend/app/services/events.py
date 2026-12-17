@@ -173,3 +173,13 @@ class EventBus:
 
 
 bus = EventBus()
+
+
+def publish(tenant_id: str, event: str, payload: dict[str, Any]) -> None:
+    """Fire-and-forget publish from service code (safe when no event loop is running).
+
+    This lives here rather than in `app/api/ws.py` so that a service never has to import the HTTP
+    layer to push a live update.
+    """
+    bus.publish_soon(tenant_id, event, payload)
+

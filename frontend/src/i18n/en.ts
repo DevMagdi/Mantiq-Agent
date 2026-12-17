@@ -477,6 +477,7 @@ const en: typeof ar = {
   purchaseOrders: {
     title: "Purchase orders",
     subtitle: "Delivery, three-way matching and settlement after the award",
+    finalNote: "This order is final: once issued it cannot be cancelled in the platform. A wrong award is corrected with a credit note and a new order.",
     empty: "No purchase orders yet",
     emptyHint: "A purchase order is created when an approval chain fully approves an award.",
     shipConfirmTitle: "Mark this order in transit?",
