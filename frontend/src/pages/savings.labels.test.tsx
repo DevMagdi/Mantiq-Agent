@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -73,6 +73,11 @@ function analyticsAnswer(path: string): unknown {
   return { items: [] };
 }
 
+const BY_BUYER = [
+  { name: "Omar Khaled", orders: 3, amount: "950000", baseline: "1000000", savings: "50000", savings_pct: 5 },
+  { name: "Hala Mansour", orders: 1, amount: "300000", baseline: "0", savings: "0", savings_pct: null },
+];
+
 function dashboardAnswer(basis: "requisition_estimate" | "none"): unknown {
   return {
     kpis: {
@@ -96,7 +101,7 @@ function dashboardAnswer(basis: "requisition_estimate" | "none"): unknown {
     },
     spend: { by_supplier: [], by_category: [], by_plant: [], total: "0" },
     price_trends: [],
-    savings_by_buyer: [],
+    savings_by_buyer: BY_BUYER,
     recent_rfqs: [],
   };
 }
@@ -142,6 +147,48 @@ describe("savings figures say what they measure", () => {
     // estimate and not the budget.
     expect((await screen.findAllByText(/against requisition estimate/i)).length).toBeGreaterThan(0);
     expect(screen.queryByText(/against budget/i)).toBeNull();
+  });
+
+  it("heads the by-buyer table with what each column actually holds", async () => {
+    // The headers said "Offers received" over an awarded-RFQ count and "Total" over the awarded
+    // value, and the card promised savings with no savings column - three false claims on the
+    // landing page. This asserts the header and the value under it, together.
+    apiMock.get.mockImplementation((path = "") =>
+      Promise.resolve(path.startsWith("/api/v1/dashboard") ? dashboardAnswer("requisition_estimate") : { items: [] }),
+    );
+    renderPage(<DashboardPage />);
+
+    const table = await screen.findByRole("table");
+    expect(within(table).getByText("RFQs awarded")).toBeTruthy();
+    expect(within(table).getByText("Awarded")).toBeTruthy();
+    expect(within(table).getByText("Saved vs. estimate")).toBeTruthy();
+    // Omar: 3 awarded RFQs - not the 3 offers the old header would have claimed, and not a count of
+    // purchase orders either.
+    const omar = within(table).getByText("Omar Khaled").closest("tr") as HTMLElement;
+    expect(within(omar).getByText("3")).toBeTruthy();
+    expect(within(omar).getByText(/950,000\.00/)).toBeTruthy();
+    expect(within(omar).getByText(/50,000\.00 · 5\.0%/)).toBeTruthy();
+    // Hala has no baseline: the cell says so rather than printing a percentage.
+    const hala = within(table).getByText("Hala Mansour").closest("tr") as HTMLElement;
+    expect(within(hala).getByText(/no estimate/i)).toBeTruthy();
+    // And the old labels are gone from this table.
+    expect(within(table).queryByText(/Offers received/i)).toBeNull();
+    expect(within(table).queryByText(/^Total$/)).toBeNull();
+  });
+
+  it("prints an em dash, not zero, on the savings card when no award has a baseline", async () => {
+    apiMock.get.mockImplementation((path = "") =>
+      Promise.resolve(path.startsWith("/api/v1/dashboard") ? dashboardAnswer("none") : { items: [] }),
+    );
+    renderPage(<DashboardPage />);
+
+    // With no baseline the saving is unknown, and "EGP 0.00" plus a 0.0% trend would read as "we
+    // saved nothing" - a claim nobody can support. The card prints the dash money() already returns
+    // for null. Scoped to the card: the spend total beside it is a real zero.
+    const card = (await screen.findByText(/Savings realised/i)).closest(".kpi-card") as HTMLElement;
+    expect(within(card).getByText("—")).toBeTruthy();
+    expect(within(card).queryByText(/0\.00/)).toBeNull();
+    expect(within(card).queryByText(/0\.0%/)).toBeNull();
   });
 
   it("says there is nothing to compare against when no award has an estimate", async () => {

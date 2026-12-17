@@ -22,7 +22,7 @@ import {
 } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { date, money, num } from "@/lib/format";
-import { useAuth } from "@/lib/session";
+import { useAuth, useTenantCurrency } from "@/lib/session";
 import { PERM } from "@/lib/permissions";
 import type { AppLang } from "@/i18n";
 import type { CostCenter, GlAccount, JournalEntryView, JournalList } from "@/lib/types";
@@ -48,6 +48,7 @@ const emptyLine = (): DraftLine => ({
 export default function JournalPage() {
   const { t, i18n } = useTranslation();
   const lang = (i18n.language === "ar" ? "ar" : "en") as AppLang;
+  const currency = useTenantCurrency();
   const { can } = useAuth();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -159,7 +160,7 @@ export default function JournalPage() {
              icon={<BookOpen className="size-3.5" />} hint={t("accounting.journal.kpi.entriesHint")} />
         <Kpi label={t("accounting.journal.kpi.posted")} value={num(entries.data?.posted ?? 0, lang)}
              icon={<CheckCircle2 className="size-3.5" />} hint={t("accounting.journal.kpi.postedHint")} />
-        <Kpi label={t("accounting.journal.kpi.value")} value={money(entries.data?.posted_total ?? "0", "EGP", lang)}
+        <Kpi label={t("accounting.journal.kpi.value")} value={money(entries.data?.posted_total ?? "0", currency, lang)}
              icon={<Scale className="size-3.5" />} hint={t("accounting.journal.kpi.valueHint")} />
       </div>
 

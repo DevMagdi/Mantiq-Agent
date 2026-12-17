@@ -204,6 +204,13 @@ one rule (`BLOCK_PRICE_ABOVE_WALKWAY`, `BLOCK_ROUND_LIMIT`, `BLOCK_NO_OPT_IN`,
 `BLOCK_COMPETITOR_DISCLOSURE`, `BLOCK_AUTO_VALUE_THRESHOLD`, `BLOCK_OUTSIDE_HOURS`). Fix the policy
 version, not the block, and record the reason in the approval comment.
 
+**Migration 0039 rewrites supplier screening status.** It sets `supplier.sanctions_status` to
+`not_configured` where it was `clear`, because no list was ever consulted. `supplier` is FORCE RLS,
+so the UPDATE reaches zero rows when migrations run as a non-superuser table owner without
+`BYPASSRLS` - the shipped stack runs them as the postgres image's owner and is unaffected, and 0018
+already depends on the same thing. If your install migrates as a least-privilege role, run 0039 as
+the owner and check `SELECT count(*) FROM supplier WHERE sanctions_status = 'clear';` returns 0.
+
 **Migrations fail at startup.** The API logs and continues to `/health`; check
 `alembic current` vs `alembic heads`, ensure the DB user can create extensions, and re-run
 `procureai migrate`. Never edit an applied migration — add a new revision.

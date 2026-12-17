@@ -7,7 +7,7 @@ import { PageHeading } from "@/components/Shell";
 import { Card, EmptyState, ErrorState, Kpi, LoadingBlock, StatusChip, cn } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { date, money, num } from "@/lib/format";
-import { useAuth } from "@/lib/session";
+import { useAuth, useTenantCurrency } from "@/lib/session";
 import { PERM } from "@/lib/permissions";
 import type { AppLang } from "@/i18n";
 import type { Page, PoStatus, PurchaseOrderSummary, SupplierBalanceRow } from "@/lib/types";
@@ -26,6 +26,7 @@ const FILTERS: { value: "all" | PoStatus; labelKey: string }[] = [
 export default function PurchaseOrdersPage() {
   const { t, i18n } = useTranslation();
   const lang = (i18n.language === "ar" ? "ar" : "en") as AppLang;
+  const currency = useTenantCurrency();
   const { can } = useAuth();
   const [status, setStatus] = useState<"all" | PoStatus>("all");
 
@@ -90,10 +91,10 @@ export default function PurchaseOrdersPage() {
         {canSeeBalances ? (
           <Kpi
             label={t("purchaseOrders.outstanding")}
-            value={money(balances.data?.total_outstanding ?? "0", "EGP", lang)}
+            value={money(balances.data?.total_outstanding ?? "0", currency, lang)}
             hint={
               Number(balances.data?.total_overdue ?? 0) > 0
-                ? `${t("purchaseOrders.balance.overdue")}: ${money(balances.data?.total_overdue, "EGP", lang)}`
+                ? `${t("purchaseOrders.balance.overdue")}: ${money(balances.data?.total_overdue, currency, lang)}`
                 : t("purchaseOrders.balance.derived")
             }
             icon={<Wallet className="size-4" />}

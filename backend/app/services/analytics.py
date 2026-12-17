@@ -390,6 +390,14 @@ async def report_excel(session: AsyncSession, tenant: Tenant) -> bytes:
 
     for key, value in summary.items():
         sheet.append([metric_label(key), metric_value(key, value)])
+    # The workbook prints the same savings figure as the screen, so it has to state the same thing
+    # about it: which baseline it used and how many awards it does not cover. A reader with the
+    # spreadsheet and no screen had no way to know the number was measured against the requisition
+    # estimate rather than a budget.
+    savings_detail = summary.get("savings") or {}
+    for detail_key in ("basis", "rfqs_counted", "rfqs_without_baseline"):
+        if detail_key in savings_detail:
+            sheet.append([metric_label(f"savings_{detail_key}"), str(savings_detail[detail_key])])
     spend = await spend_breakdown(session, tenant)
     for name, rows in [("spend_by_category", spend["by_category"]),
                        ("spend_by_supplier", spend["by_supplier"]),

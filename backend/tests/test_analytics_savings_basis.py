@@ -127,3 +127,19 @@ async def test_the_period_the_screen_asks_for_reaches_the_query(client, manager,
                                 params={"days": 30})
     assert response.status_code == 200, response.text
     assert seen["days"] == 30
+
+
+async def test_the_workbook_states_the_baseline_the_figure_uses(client, manager) -> None:
+    """The export prints the same figure as the screen, so it must say the same thing about it."""
+    import io
+
+    import openpyxl
+
+    response = await client.get("/api/v1/analytics/export", headers=manager["headers"])
+    assert response.status_code == 200, response.text
+
+    sheet = openpyxl.load_workbook(io.BytesIO(response.content)).worksheets[0]
+    rows = {str(row[0]).strip(): row[1] for row in sheet.iter_rows(values_only=True) if row and row[0]}
+    assert rows.get("savings basis") == analytics.SAVINGS_BASIS_ESTIMATE
+    assert int(rows["savings rfqs counted"]) >= 1
+    assert "savings rfqs without baseline" in rows

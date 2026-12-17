@@ -192,11 +192,15 @@ export default function AnalyticsPage() {
                     <td className="text-sm">{row.name}</td>
                     <td className="text-end tabular text-sm">{num(row.orders, lang)}</td>
                     <td className="text-end tabular text-sm">{money(row.amount, currency, lang)}</td>
-                    <td className="text-end tabular text-sm text-[color:var(--ok-ink)]">
+                    <td className="text-end tabular text-sm">
                       {row.savings_pct === null ? (
                         <span className="text-ink-subtle">{t("analytics.noBaseline")}</span>
                       ) : (
-                        `${money(row.savings, currency, lang)} · ${percent(row.savings_pct)}`
+                        // An award above the estimate is a loss. Printing it in the ok colour made a
+                        // buyer who overpaid look like a buyer who saved.
+                        <span className={Number(row.savings) < 0 ? "text-[color:var(--danger-ink)]" : "text-[color:var(--ok-ink)]"}>
+                          {`${money(row.savings, currency, lang)} · ${percent(row.savings_pct)}`}
+                        </span>
                       )}
                     </td>
                   </tr>
@@ -214,7 +218,9 @@ export default function AnalyticsPage() {
         </Card>
 
         <Card>
-          <CardHeader title={t("analytics.spendByCategory")} subtitle={t("analytics.period")} />
+          {/* This card renders `by_supplier`: it was titled "Spend by category", so it was a
+              mislabelled card rather than the duplicate it looked like. */}
+          <CardHeader title={t("analytics.spendBySupplier")} subtitle={t("analytics.period")} />
           <div className="space-y-2 p-4">
             {(spend.data?.by_supplier ?? []).map((row) => (
               <div key={row.label} className="flex items-center justify-between gap-2 text-sm">

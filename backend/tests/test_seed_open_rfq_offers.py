@@ -93,3 +93,11 @@ async def test_the_comparison_endpoint_ranks_the_seeded_offers(client, buyer, db
         "a column with no TCO is a comparison the buyer cannot act on"
     assert body["ranking"], "the matrix must rank the offers it shows"
     assert body["rows"], "the matrix must carry the RFQ's lines"
+
+
+async def test_the_open_rfq_says_replied_once_its_offers_are_in(db) -> None:
+    """The RFQ's own status has to agree with its invitations: a board card reading "sent" beside
+    three received offers is the same falsehood one level up."""
+    rfq = next(rfq for rfq in await _seeded_rfqs(db) if rfq.title == DEMO_OPEN_TITLE)
+
+    assert rfq.status == "replied"

@@ -54,7 +54,14 @@ type DashboardPayload = {
   spend: { by_supplier: { label: string; value: string }[]; by_category: { label: string; value: string }[]; by_plant: { label: string; value: string }[]; total: string };
   price_trends: { period: string; avg_price: number; samples: number }[];
   forecast?: { points: { period: number; forecast: number; lower: number; upper: number }[]; method: string; alpha: number; band: number; based_on: number };
-  savings_by_buyer?: { name: string; orders: number; amount: string }[];
+  savings_by_buyer?: {
+    name: string;
+    orders: number;
+    amount: string;
+    baseline?: string;
+    savings?: string;
+    savings_pct?: number | null;
+  }[];
   recent_rfqs?: RFQSummary[];
   generated_at?: string;
 };
@@ -92,6 +99,11 @@ export default function DashboardPage() {
   const kpis = data.kpis;
   const spendRows = data.spend?.by_category ?? [];
   const trend = data.price_trends ?? [];
+  // Savings are only a figure when an award has a baseline to measure against. With none, the KPI
+  // prints an em dash: "EGP 0.00" and a 0.0% trend read as "we saved nothing", which is a different
+  // and unproven statement.
+  const hasSavingsBaseline = kpis.savings.basis === "requisition_estimate";
+  const savingsExcluded = kpis.savings.rfqs_without_baseline ?? 0;
 
   return (
     <div className="space-y-5">
@@ -106,10 +118,10 @@ export default function DashboardPage() {
         <Kpi label={t("dashboard.kpis.offers")} value={num(kpis.offers_total, lang)} hint={t("dashboard.kpis.perRfq", { value: num(kpis.avg_offers_per_rfq ?? 0, lang, 1) })} icon={<Truck className="size-4" />} />
         <Kpi
           label={t("dashboard.kpis.savings")}
-          value={money(kpis.savings.savings_amount, currency, lang)}
-          trend={{ value: kpis.savings.savings_pct, label: t("dashboard.kpis.savings") }}
+          value={money(hasSavingsBaseline ? kpis.savings.savings_amount : null, currency, lang)}
+          trend={hasSavingsBaseline ? { value: kpis.savings.savings_pct, label: t("dashboard.kpis.savings") } : undefined}
           hint={
-            kpis.savings.basis === "requisition_estimate"
+            hasSavingsBaseline
               ? `${percent(kpis.savings.savings_pct)} ${t("dashboard.kpis.vsEstimate")}`
               : t("dashboard.kpis.noBaseline")
           }
@@ -170,19 +182,25 @@ export default function DashboardPage() {
             </div>
             <div className="rounded-md border border-line bg-surface p-3 text-xs text-ink-muted">
               <p className="flex items-center gap-1.5 font-medium text-ink">
-                <CircleDollarSign className="size-4 text-gold" aria-hidden /> {money(kpis.savings.final, currency, lang)}
+                <CircleDollarSign className="size-4 text-gold" aria-hidden />{" "}
+                {money(hasSavingsBaseline ? kpis.savings.final : null, currency, lang)}
               </p>
               <p className="mt-1">
-                {`${t("dashboard.savingsEstimate")}: ${money(kpis.savings.initial, currency, lang)}`}
+                {`${t("dashboard.savingsEstimate")}: ${money(hasSavingsBaseline ? kpis.savings.initial : null, currency, lang)}`}
               </p>
               <p className="mt-1">
-                {`${t("dashboard.savingsAwarded")}: ${money(kpis.savings.final, currency, lang)}`}
+                {`${t("dashboard.savingsAwarded")}: ${money(hasSavingsBaseline ? kpis.savings.final : null, currency, lang)}`}
               </p>
-              <p className="mt-1 text-[color:var(--ok-ink)]">
-                {kpis.savings.basis === "requisition_estimate"
+              <p className={hasSavingsBaseline ? "mt-1 text-[color:var(--ok-ink)]" : "mt-1 text-ink-subtle"}>
+                {hasSavingsBaseline
                   ? `${percent(kpis.savings.savings_pct)} ${t("dashboard.kpis.vsEstimate")}`
                   : t("dashboard.kpis.noBaseline")}
               </p>
+              {savingsExcluded > 0 ? (
+                <p className="mt-1 text-2xs text-ink-subtle">
+                  {t("dashboard.savingsExcluded", { count: savingsExcluded })}
+                </p>
+              ) : null}
             </div>
           </div>
         </Card>
@@ -242,13 +260,17 @@ export default function DashboardPage() {
 
       <div className="grid gap-4 xl:grid-cols-2">
         <Card>
-          <CardHeader title={t("analytics.savingsByBuyer")} subtitle={t("dashboard.savingsTitle")} />
+          {/* The headers name the columns they sit over. They used to say "Offers received" over an
+              awarded-RFQ count and "Total" over the awarded value, and the card said "savings" while
+              showing no savings column at all - three claims the numbers under them did not support. */}
+          <CardHeader title={t("analytics.savingsByBuyer")} subtitle={t("analytics.savingsBasis")} />
           <table className="table-dense">
             <thead>
               <tr>
                 <th>{t("common.buyers")}</th>
-                <th className="text-end">{t("dashboard.kpis.offers")}</th>
-                <th className="text-end">{t("common.total")}</th>
+                <th className="text-end">{t("analytics.rfqsAwarded")}</th>
+                <th className="text-end">{t("analytics.awarded")}</th>
+                <th className="text-end">{t("analytics.savingsVsEstimate")}</th>
               </tr>
             </thead>
             <tbody>
@@ -257,11 +279,20 @@ export default function DashboardPage() {
                   <td className="text-sm">{row.name}</td>
                   <td className="text-end tabular text-sm">{num(row.orders, lang)}</td>
                   <td className="text-end tabular text-sm">{money(row.amount, currency, lang)}</td>
+                  <td className="text-end tabular text-sm">
+                    {row.savings_pct === null || row.savings_pct === undefined ? (
+                      <span className="text-ink-subtle">{t("analytics.noBaseline")}</span>
+                    ) : (
+                      <span className={Number(row.savings) < 0 ? "text-[color:var(--danger-ink)]" : "text-[color:var(--ok-ink)]"}>
+                        {`${money(row.savings, currency, lang)} · ${percent(row.savings_pct)}`}
+                      </span>
+                    )}
+                  </td>
                 </tr>
               ))}
               {(data.savings_by_buyer ?? []).length === 0 ? (
                 <tr>
-                  <td colSpan={3}>
+                  <td colSpan={4}>
                     <EmptyState title={t("common.empty")} />
                   </td>
                 </tr>

@@ -428,6 +428,15 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
         offer.tco_total = subtotal
         invitation.status = "responded"
         invitation.responded_at = datetime.now(UTC) - timedelta(days=1)
+    # Offers are in, so the RFQ itself says "replied". Leaving it at "sent" put a board card reading
+    # "sent" beside three received offers - the same falsehood as an invitation that claims a reply
+    # with nothing behind it, one level up.
+    rfq3.status = "replied"
+    rfq3.stage_history = [
+        *(rfq3.stage_history or []),
+        {"stage": "replied", "at": (datetime.now(UTC) - timedelta(hours=20)).isoformat(),
+         "actor": "system"},
+    ]
     await session.flush()
 
     # A requisition in the ready state. The New RFQ drawer's requisition picker offers only ready
