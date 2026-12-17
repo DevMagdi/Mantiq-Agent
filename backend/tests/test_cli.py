@@ -12,6 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -137,9 +141,28 @@ def test_doctor_reports_configuration():
 
 
 def test_bootstrap_is_idempotent():
-    result = _invoke("bootstrap", "--demo")
-    assert result.exit_code == 0, result.output
-    body = _json(result.output)
+    """Bootstrap creates the first tenant and its superadmin, so it runs as the owning role.
+
+    In the prepared production shape this process is the least-privilege login role, and the command
+    refuses it on purpose: under the policies the first tenant cannot be created there. The owner is a
+    different connection, so the command has to run in a process of its own - and that is also how a
+    deployment runs it (the compose `migrate` service, once, before the API starts).
+    """
+    owner = os.environ.get("OWNER_DATABASE_URL", "")
+    if not owner:
+        result = _invoke("bootstrap", "--demo")
+        assert result.exit_code == 0, result.output
+        body = _json(result.output)
+        assert body.get("platform_tenant") or body.get("tenants")
+        return
+    completed = subprocess.run(
+        [sys.executable, "-m", "app.cli", "bootstrap", "--demo"],
+        env={**os.environ, "DATABASE_URL": owner},
+        cwd=str(Path(__file__).resolve().parents[1]),
+        capture_output=True, text=True, timeout=300, check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    body = _json(completed.stdout)
     assert body.get("platform_tenant") or body.get("tenants")
 
 
