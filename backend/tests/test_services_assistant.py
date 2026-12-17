@@ -61,9 +61,15 @@ async def test_a_requester_can_track_their_own_request_but_not_someone_elses():
 async def test_a_document_you_do_not_own_is_refused_without_leaking_it():
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
+        # A code the assistant's own parser recognises (PO-YYYY-NNNNN): other suites leave purchase
+        # orders with other code shapes behind, and picking one of those would fail on the parser
+        # rather than on the permission this test is about.
         po = (await session.execute(
-            select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id)
+            select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id,
+                                        PurchaseOrder.code.like("PO-____-_____"))
+            .order_by(PurchaseOrder.code)
         )).scalars().first()
+        assert po is not None, "the demo seed must ship a purchase order with a parseable code"
         result = await _ask(session, tenant, "requester@nile.example.com", f"Where is {po.code}?")
         # The requester may read purchase orders in general, but this one is not theirs: the answer
         # says "cannot find" rather than confirming a document they may not see.
@@ -212,9 +218,13 @@ async def test_the_assistant_never_reports_an_award_or_acceptance_capability():
 async def test_a_manager_can_track_a_purchase_order_through_the_lifecycle():
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
+        # Same reason as the test above: only a PO-YYYY-NNNNN code is one the assistant parses.
         po = (await session.execute(
-            select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id)
+            select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant.id,
+                                        PurchaseOrder.code.like("PO-____-_____"))
+            .order_by(PurchaseOrder.code)
         )).scalars().first()
+        assert po is not None, "the demo seed must ship a purchase order with a parseable code"
         result = await _ask(session, tenant, "manager@nile.example.com", f"Where is {po.code}?")
         assert result["intent"] == "document_status"
         assert result["blocked_code"] == ""

@@ -144,11 +144,14 @@ async def test_report_excel_is_a_valid_workbook():
         sheet = workbook[documents.label("spend_by_supplier", tenant)[:28]]
         rows = list(sheet.iter_rows(values_only=True))
         assert len(rows) > 1, "the spend sheet holds only its header row"
-        labels = [str(row[0]) for row in rows[1:]]
-        assert supplier.name in labels, "the order this test booked is missing from the report"
+        # The sheet's amounts must add up to the same total the service reports. Comparing the sum
+        # rather than one supplier's row keeps this independent of how many orders the database
+        # holds: the sheet folds everything past the tenth supplier into an "Other" row.
         spend = await analytics.spend_breakdown(session, tenant)
-        expected = next(row["value"] for row in spend["by_supplier"] if row["label"] == supplier.name)
-        assert rows[1 + labels.index(supplier.name)][1] == documents.money(expected, tenant)
+        amounts = [Decimal(str(cell).replace(",", "").split(" ")[0]) for _label, cell in
+                   (row[:2] for row in rows[1:])]
+        assert sum(amounts) == Decimal(spend["total"]), (sum(amounts), spend["total"])
+        assert Decimal(spend["total"]) > 0
         await session.rollback()
 
 

@@ -6,8 +6,10 @@ instructions. Each must fail closed or land in review — never auto-approve.
 """
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
+from conftest import unique
 from sqlalchemy import func, select
 from tenant_db import bound_session
 
@@ -43,8 +45,19 @@ async def _open_rfq_with_token(client, buyer, requester) -> tuple[str, str, dict
     submitted = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
     assert submitted.status_code in {200, 201}, submitted.text
 
-    supplier = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
-                                 params={"page_size": 1})).json()["items"][0]
+    # A supplier created for this test: a public form token left on a supplier the rest of the suite
+    # shares would decide that supplier's channel in every later run (a supplier holding a form link
+    # resolves to web_form), and the fixture would be answering for somebody else's test.
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        own = Supplier(tenant_id=tenant.id, name=unique("Portal Supplier"), status="approved",
+                       country="EG", city="Cairo", preferred_language="ar")
+        session.add(own)
+        await session.flush()
+        await upsert_contact(session, tenant, own, name="Portal Contact",
+                             email=f"portal.{uuid.uuid4().hex[:8]}@example.com", phone="")
+        await session.commit()
+        supplier = {"id": own.id, "name": own.name}
     rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
         "pr_id": pr_id, "supplier_ids": [supplier["id"]], "deadline_days": 7,
     })
