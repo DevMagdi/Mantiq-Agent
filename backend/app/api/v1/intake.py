@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.api.deps import Context, require
+from app.api.deps import Context, require, require_any
 from app.core.audit import audit
 from app.core.config import settings
 from app.core.errors import Conflict, NotFound, ValidationFailed
@@ -320,7 +320,7 @@ class NormalizeIn(BaseModel):
 
 @router.post("/requests/{pr_id}/lines/{line_id}/normalize", summary="Confirm/correct item normalization")
 async def normalize_line_endpoint(pr_id: str, line_id: str, payload: NormalizeIn,
-                                  ctx: Context = Depends(require("pr:update", "pr:verify"))):
+                                  ctx: Context = Depends(require_any("pr:update", "pr:verify"))):
     line = (await ctx.session.execute(
         select(PRLine).where(PRLine.id == line_id, PRLine.pr_id == pr_id, PRLine.tenant_id == ctx.tenant_id)
     )).scalar_one_or_none()

@@ -37,3 +37,22 @@ async def test_the_write_roles_still_get_past_the_permission_check(client, manag
     resp = await client.post(f"/api/v1/rfqs/{MISSING}/request-approval",
                              headers=manager["headers"], json={"amount": "1000"})
     assert resp.status_code in {404, 422}, f"a permitted role should pass the permission check: {resp.status_code}"
+
+
+async def test_a_requester_can_still_normalise_their_own_request_line(client, requester, buyer):
+    """pr:verify must not lock the requester out of fixing their own request.
+
+    The normalisation endpoint is reachable by two different jobs: the requester editing their own
+    line (pr:update) and a buyer confirming extracted data (pr:verify). Requiring both broke the
+    first one, which the intake suite caught.
+    """
+    created = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
+        "text": "Need 5 t rebar 12mm, target 21000 EGP per ton.", "title": "Normalise me",
+    })
+    pr_id = created.json()["id"]
+    detail = (await client.get(f"/api/v1/requests/{pr_id}", headers=requester["headers"])).json()
+    line_id = detail["lines"][0]["id"]
+    resp = await client.post(f"/api/v1/requests/{pr_id}/lines/{line_id}/normalize",
+                             headers=requester["headers"],
+                             json={"taxonomy_code": "30102400"})
+    assert resp.status_code == 200, resp.text

@@ -115,6 +115,23 @@ def require(*permissions: str):
     return _dep
 
 
+def require_any(*permissions: str):
+    """Dependency factory requiring at least one of the permissions.
+
+    Some routes are legitimately reachable by two different jobs: normalising a request line is the
+    requester fixing their own request (pr:update) or a buyer confirming extracted data (pr:verify).
+    Demanding both locked the requester out of their own request.
+    """
+
+    async def _dep(ctx: Context = Depends(current_context)) -> Context:
+        if not any(permission in ctx.permissions for permission in permissions):
+            raise Forbidden(f"Missing permission: one of {', '.join(permissions)}",
+                            extra={"required_permissions": list(permissions)})
+        return ctx
+
+    return _dep
+
+
 async def platform_context(ctx: Context = Depends(current_context)) -> Context:
     """Only the vendor SuperAdmin may operate across tenants."""
     if not ctx.user.is_superadmin:
