@@ -101,11 +101,6 @@ hub = Hub()
 bus.attach_local(hub.broadcast_local)
 
 
-def publish(tenant_id: str, event: str, payload: dict[str, Any]) -> None:
-    """Fire-and-forget publish from sync services (safe if no loop is running)."""
-    bus.publish_soon(tenant_id, event, payload)
-
-
 def _is_ping(raw: str) -> bool:
     """Accept both the browser's bare `ping` and a JSON `{"type": "ping"}` frame."""
     stripped = raw.strip()

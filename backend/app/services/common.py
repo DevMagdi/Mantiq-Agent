@@ -9,7 +9,6 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import registry
-from app.api.ws import publish
 from app.core.config import settings
 from app.db.base import utcnow
 from app.db.models.entities import (
@@ -20,6 +19,7 @@ from app.db.models.entities import (
     UsageEvent,
     User,
 )
+from app.services.events import publish
 
 log = logging.getLogger("procureai.services")
 

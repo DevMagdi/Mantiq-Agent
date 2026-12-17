@@ -173,3 +173,12 @@ class EventBus:
 
 
 bus = EventBus()
+
+
+def publish(tenant_id: str, event: str, payload: dict[str, Any]) -> None:
+    """Fire-and-forget publish for service code; a no-op when no loop is running.
+
+    This lives beside the bus, not on the WebSocket hub, so the service layer never imports the API
+    layer. The hub subscribes to the bus; the bus does not know the hub exists.
+    """
+    bus.publish_soon(tenant_id, event, payload)
