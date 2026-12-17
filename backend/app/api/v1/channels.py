@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.adapters.base import registry
 from app.api.deps import Context, require, tenant_row
 from app.api.v1.uploads import read_upload
+from app.api.validation import CleanText
 from app.core.errors import NotFound, ValidationFailed
 from app.db.models.entities import (
     RFQ,
@@ -459,7 +460,8 @@ async def call_detail(call_id: str, ctx: Context = Depends(require("voice:call")
 
 # ------------------------------------------------------------------ internal assistant
 class AskIn(BaseModel):
-    text: str = Field(min_length=1, max_length=2000)
+    # `CleanText`: a NUL byte in the question used to reach PostgreSQL and come back as a 500.
+    text: CleanText = Field(min_length=1, max_length=2000)
     channel: str = Field("text", pattern="^(text|voice)$")
     locale: str = Field("ar", pattern="^(ar|en)$")
     session_id: str | None = None

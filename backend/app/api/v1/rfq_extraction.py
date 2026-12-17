@@ -285,7 +285,7 @@ async def inbound(channel: str, request: Request):
     from app.adapters.twilio import TwilioSmsProvider, TwilioWhatsAppProvider
     from app.adapters.whatsapp import CloudWhatsAppProvider
     from app.core.config import settings
-    from app.db.session import SessionLocal
+    from app.db.session import SessionLocal, bind_tenant
     from app.services import integrations as integration_adapters
     from app.services import whatsapp_channel
     from app.services.audit import audit as audit_event
@@ -358,8 +358,11 @@ async def inbound(channel: str, request: Request):
         # Bind the session to the tenant before touching a tenant-scoped row. Row-level security reads
         # this GUC; without it every read returns zero rows and every write is refused, so an unbound
         # session fails silently instead of loudly — which is how the webhook "worked" while processing
-        # nothing.
-        session.info["tenant_id"] = tenant.id
+        # nothing. `session.info[...]` alone is not enough: the `after_begin` hook has already run for
+        # the transaction this session opened when it resolved the tenant, so the GUC has to be set on
+        # that transaction explicitly. Every channel below (email, SMS, WhatsApp) writes its first
+        # tenant row on this same transaction.
+        await bind_tenant(session, tenant.id)
 
         # The provider is resolved *for this tenant*: a signature must be checked with the credentials
         # that tenant saved on the Integrations screen, not with whatever the platform default is.

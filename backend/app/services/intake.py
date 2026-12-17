@@ -331,7 +331,7 @@ async def create_pr(
     pr = PurchaseRequisition(
         tenant_id=tenant.id,
         code=await next_code(session, PurchaseRequisition, tenant.id, "PR"),
-        title=title or (lines[0]["description"][:120] if lines else "Purchase request"),
+        title=(title or (lines[0]["description"][:120] if lines else "Purchase request"))[:240],
         source=source,
         status="draft",
         requested_by=requested_by,
@@ -479,6 +479,10 @@ async def confirm_excel_import(session: AsyncSession, tenant: Tenant, *, attachm
 async def intake_free_text(session: AsyncSession, tenant: Tenant, *, text: str, source: str = "text",
                            requested_by: str | None = None, plant_code: str | None = None,
                            title: str | None = None) -> PurchaseRequisition:
+    # Every intake caller funnels through here — text, voice transcript, OCR, WhatsApp, e-mail — and
+    # only the HTTP ones pass a schema that refuses a NUL byte. PostgreSQL cannot store one at all, so
+    # it is stripped once, here, rather than at each entry point.
+    text = (text or "").replace("\x00", "")
     scan = scan_untrusted(text)
     parsed = parse_free_text(text, tenant.currency)
     pr = await create_pr(session, tenant, lines=parsed["lines"], title=title, source=source,

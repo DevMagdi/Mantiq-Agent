@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.db.models.entities import Tenant, User
+from app.db.session import bind_tenant
 from app.services.audit import audit
 
 log = logging.getLogger("procureai.oidc")
@@ -241,6 +242,11 @@ async def complete(session: AsyncSession, *, code: str, state: str, cookie: str,
     if not secrets.compare_digest(str(txn.get("state") or ""), state):
         raise SsoError("state")
     tenant = await _tenant(session, str(txn.get("slug") or ""))
+    # The callback is the one request path that reaches a tenant without a signed token: the tenant
+    # comes from the SSO transaction cookie. Until it is bound, the row-level-security policies match
+    # no row, so the first audit write (`auth.sso_unknown_user` on an address this tenant never
+    # provisioned) was refused and the callback answered 500 instead of refusing the sign-in.
+    await bind_tenant(session, tenant.id)
     issuer = str(txn.get("iss") or "")
     if issuer != _issuer_for(tenant):
         raise SsoError("state")

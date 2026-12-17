@@ -11,6 +11,7 @@ from sqlalchemy import select
 from app.api.deps import Context, require, require_any
 from app.api.v1.pagination import Page, paged
 from app.api.v1.uploads import read_upload
+from app.api.validation import CleanText
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
     Attachment,
@@ -223,9 +224,12 @@ async def excel_confirm(payload: ImportConfirmIn, ctx: Context = Depends(require
 
 # ------------------------------------------------------------------ text / voice / scan / email
 class TextIntakeIn(BaseModel):
-    text: str = Field(min_length=2, max_length=20000)
-    plant_code: str | None = None
-    title: str | None = None
+    # `CleanText` refuses a NUL byte: PostgreSQL cannot store one, and the client used to get a 500.
+    # `title` is bounded by `purchase_requisition.title` (varchar 240) — an unbounded title was the
+    # same overflow class as the settings and API-key names, reachable from this route.
+    text: CleanText = Field(min_length=2, max_length=20000)
+    plant_code: str | None = Field(None, max_length=32)
+    title: CleanText | None = Field(None, max_length=240)
 
 
 @router.post("/intake/text", status_code=201, summary="Create a requisition from free text (AR/EN)")
@@ -263,9 +267,9 @@ async def intake_scan(ctx: Context = Depends(require("pr:create")), file: Upload
 
 
 class EmailIntakeIn(BaseModel):
-    sender: str
-    subject: str
-    body: str
+    sender: str = Field(max_length=320)
+    subject: CleanText = Field(max_length=240)
+    body: CleanText = Field(max_length=20000)
 
 
 @router.post("/intake/email", status_code=201, summary="Email-to-PR (inbound address / forwarded mail)")

@@ -24,6 +24,7 @@ from app.db.models.entities import (
     Tenant,
     User,
 )
+from app.db.session import bind_tenant
 from app.services import channels
 from app.services import integrations as integration_adapters
 from app.services import phone as phone_numbers
@@ -179,6 +180,13 @@ async def handle_webhook(session: AsyncSession, tenant: Tenant, payload: dict[st
     Order matters. Receipts first (they are cheap and idempotent), then consent keywords, then the
     message pipeline — stopping an opted-out supplier's text from ever reaching an RFQ.
     """
+    # Bind before anything is written. The route that calls this resolved the tenant from the
+    # payload, but resolving a tenant and *binding* a session to it are two different things: the
+    # row-level-security policies read `app.tenant_id`, and a session that never set it writes into a
+    # table whose WITH CHECK matches no row. Every inbound message used to die here on the first
+    # channel event, which under the shipped connection is every WhatsApp webhook. `bind_tenant`
+    # sets the GUC on the transaction that is already open, which `session.info[...]` alone does not.
+    await bind_tenant(session, tenant.id)
     provider = await integration_adapters.adapter_for(session, tenant, "whatsapp")
     statuses = provider.parse_statuses(payload) if hasattr(provider, "parse_statuses") else []
     receipts = []
@@ -355,6 +363,14 @@ async def ingest_inbound_whatsapp(session: AsyncSession, tenant: Tenant,
     Consent keywords are handled first for suppliers, because an opt-out must be honoured even when the
     supplier also happens to be a colleague — but the opt-out never swallows a colleague's request.
     """
+    # The first write in every branch below is tenant-scoped, so the session is bound here rather
+    # than at each call site: this function is the entry point both the webhook and the services
+    # use, and an unbound session would refuse the insert instead of failing visibly at the caller.
+    await bind_tenant(session, tenant.id)
+    # A WhatsApp body is whatever the sender typed. PostgreSQL refuses NUL in a text or jsonb value,
+    # so one message containing it would fail the whole delivery; the body is also copied into the
+    # channel-event detail, which is jsonb.
+    inbound.body = (inbound.body or "").replace("\x00", "")
     sender_supplier = await _supplier_by_wa_id(session, tenant, inbound.sender)
     if sender_supplier is not None:
         consent = await handle_consent_keyword(session, tenant, sender_supplier, "whatsapp", inbound.body)

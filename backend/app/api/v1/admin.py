@@ -299,9 +299,13 @@ async def get_settings(ctx: Context = Depends(require("settings:read"))):
 
 
 class SettingsIn(BaseModel):
-    name: str | None = None
+    # `tenant.name` is varchar(200). SQLite stores a longer value without complaint and PostgreSQL
+    # raises StringDataRightTruncation, which reaches the client as a 500 on a request the user can
+    # trigger from the settings screen. The length is declared here so the answer is a 422 that names
+    # the field instead of a database error.
+    name: str | None = Field(None, max_length=200)
     locale: str | None = Field(None, pattern="^(ar|en)$")
-    timezone: str | None = None
+    timezone: str | None = Field(None, max_length=64)
     currency: str | None = Field(None, min_length=3, max_length=3)
     settings: dict | None = None
 
@@ -342,7 +346,8 @@ async def list_api_keys(ctx: Context = Depends(require("admin:api_keys"))):
 
 
 class ApiKeyIn(BaseModel):
-    name: str
+    # `api_key.name` is varchar(120); the same overflow as `tenant.name` above, and the same fix.
+    name: str = Field(min_length=1, max_length=120)
     scopes: list[str] = Field(default_factory=lambda: ["read"])
 
     @field_validator("scopes")

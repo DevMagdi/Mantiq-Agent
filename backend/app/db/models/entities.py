@@ -71,7 +71,9 @@ class User(Base, UUIDMixin, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
-    totp_secret: Mapped[str] = mapped_column(String(64), default="")
+    # 80 characters once wrapped: 12-byte nonce + AES-GCM ciphertext of the 32-byte secret, base64url.
+    # varchar(64) held the bare Base32 secret; see migration 0032.
+    totp_secret: Mapped[str] = mapped_column(String(128), default="")
     backup_codes: Mapped[list] = mapped_column(JSONVariant, default=list)
     locale: Mapped[str] = mapped_column(String(8), default="ar")
     preferred_currency: Mapped[str] = mapped_column(String(3), default="EGP")
