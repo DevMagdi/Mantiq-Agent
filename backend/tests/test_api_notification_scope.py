@@ -11,13 +11,13 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import Notification, Tenant, User
-from app.db.session import SessionLocal
 
 
 async def _nile_users() -> tuple[Tenant, User, User]:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         users = (await session.execute(
             select(User).where(User.tenant_id == tenant.id).order_by(User.created_at)
@@ -26,7 +26,7 @@ async def _nile_users() -> tuple[Tenant, User, User]:
 
 
 async def _notification(tenant_id: str, user_id: str | None) -> str:
-    async with SessionLocal() as session:
+    async with bound_session(tenant_id) as session:
         row = Notification(tenant_id=tenant_id, user_id=user_id, kind="test",
                            title=f"Fixture {uuid.uuid4().hex[:6]}",
                            created_at=datetime.now(UTC))
@@ -36,7 +36,7 @@ async def _notification(tenant_id: str, user_id: str | None) -> str:
 
 
 async def _read_at(notification_id: str):
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         return (await session.execute(
             select(Notification.read_at).where(Notification.id == notification_id)
         )).scalar_one()

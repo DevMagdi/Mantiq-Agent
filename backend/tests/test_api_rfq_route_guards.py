@@ -13,13 +13,13 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import RFQ, ExtractionResult, Supplier, Tenant
-from app.db.session import SessionLocal
 
 
 async def _nile():
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         rfq = (await session.execute(
             select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at)
@@ -33,7 +33,7 @@ async def _nile():
 async def _orphan_extraction() -> str:
     """An extraction whose RFQ id points at nothing: the row an RFQ deletion leaves behind."""
     tenant, _rfq, supplier = await _nile()
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         row = ExtractionResult(tenant_id=tenant.id, rfq_id=str(uuid.uuid4()), supplier_id=supplier.id,
                                source_kind="text", status="pending", confidence=0.4,
                                needs_review=True, issues=[], raw_text="fixture")

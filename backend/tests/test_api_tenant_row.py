@@ -14,23 +14,22 @@ from decimal import Decimal
 import pytest
 from conftest import DEMO_PASSWORD, unique
 from sqlalchemy import select
+from tenant_db import bound_session, tenant_id_for
 
 from app.api.deps import tenant_row
 from app.core.errors import NotFound
 from app.db.models.entities import RFQ, PurchaseOrder, Supplier, Tenant, User
-from app.db.session import SessionLocal
 
 PO_MESSAGE = "Purchase order not found."
 
 
 async def _nile_tenant_id() -> str:
-    async with SessionLocal() as session:
-        return (await session.execute(select(Tenant.id).where(Tenant.slug == "nile"))).scalar_one()
+    return await tenant_id_for("nile")
 
 
 async def _seed_po() -> str:
     """A purchase order in the Nile tenant, so a foreign caller has something real to be refused."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         rfq = (await session.execute(
             select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at)
@@ -60,14 +59,14 @@ async def _second_tenant_headers(client) -> dict:
 async def test_the_row_is_returned_to_its_own_tenant():
     po_id = await _seed_po()
     tenant_id = await _nile_tenant_id()
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         row = await tenant_row(session, PurchaseOrder, po_id, tenant_id=tenant_id, message=PO_MESSAGE)
         assert row.id == po_id
 
 
 async def test_a_foreign_tenant_gets_not_found_not_forbidden():
     po_id = await _seed_po()
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         with pytest.raises(NotFound) as excinfo:
             await tenant_row(session, PurchaseOrder, po_id, tenant_id="isolation-co",
                              message=PO_MESSAGE)
@@ -77,7 +76,7 @@ async def test_a_foreign_tenant_gets_not_found_not_forbidden():
 async def test_a_missing_row_and_a_foreign_row_answer_the_same_way():
     """No existence oracle: the two refusals must be indistinguishable."""
     po_id = await _seed_po()
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         foreign = pytest.raises(NotFound)
         with foreign as foreign_info:
             await tenant_row(session, PurchaseOrder, po_id, tenant_id="isolation-co",
@@ -92,7 +91,7 @@ async def test_a_missing_row_and_a_foreign_row_answer_the_same_way():
     "", "not-a-uuid", "0", "x" * 300, "' OR '1'='1", "00000000-0000-0000-0000-000000000000",
 ])
 async def test_a_malformed_id_is_not_found_and_never_a_server_error(row_id):
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         with pytest.raises(NotFound):
             await tenant_row(session, PurchaseOrder, row_id, tenant_id="isolation-co",
                              message=PO_MESSAGE)
@@ -141,7 +140,7 @@ async def test_a_role_taken_away_mid_flow_stops_the_read(client, buyer):
     po_id = await _seed_po()
     assert (await client.get(f"/api/v1/purchase-orders/{po_id}",
                              headers=buyer["headers"])).status_code == 200
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         user = (await session.execute(
             select(User).where(User.email == "buyer@nile.example.com")
         )).scalar_one()
@@ -152,7 +151,7 @@ async def test_a_role_taken_away_mid_flow_stops_the_read(client, buyer):
         resp = await client.get(f"/api/v1/purchase-orders/{po_id}", headers=buyer["headers"])
         assert resp.status_code == 403, resp.text
     finally:
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             user = (await session.execute(
                 select(User).where(User.email == "buyer@nile.example.com")
             )).scalar_one()

@@ -17,9 +17,9 @@ from decimal import Decimal
 
 from conftest import unique
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.db.models.entities import PurchaseOrder, Tenant, User
-from app.db.session import SessionLocal
 
 
 async def _ready_request(client, requester) -> dict:
@@ -297,7 +297,7 @@ async def test_a_mismatched_invoice_never_reaches_the_ledger(client, manager, bu
 
 
 async def _new_po_id() -> str:
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         from app.db.models.entities import RFQ, Supplier
 
@@ -321,7 +321,7 @@ async def test_the_user_directory_still_exposes_the_new_roles(client, admin):
     users = (await client.get("/api/v1/users", headers=admin["headers"], params={"page_size": 100})).json()
     roles = {role for row in users["items"] for role in (row.get("roles") or [])}
     assert {"controller", "auditor"} <= roles
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         controller = (await session.execute(
             select(User).where(User.tenant_id == tenant.id, User.primary_role == "controller")

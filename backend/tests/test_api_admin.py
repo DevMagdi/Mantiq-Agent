@@ -97,20 +97,41 @@ async def test_mfa_setup_enable_disable_cycle(client, buyer):
     assert enabled.status_code == 200
     assert enabled.json().get("backup_codes")
 
-    challenge = await client.post("/api/v1/auth/login",
-                                  json={"email": "buyer@nile.example.com", "password": DEMO_PASSWORD})
-    assert challenge.status_code == 200 and challenge.json()["mfa_required"] is True
-    assert "access_token" not in challenge.json()
+    try:
+        challenge = await client.post("/api/v1/auth/login",
+                                      json={"email": "buyer@nile.example.com", "password": DEMO_PASSWORD})
+        assert challenge.status_code == 200 and challenge.json()["mfa_required"] is True
+        assert "access_token" not in challenge.json()
 
-    verified = await client.post("/api/v1/auth/mfa/verify", json={
-        "challenge_token": challenge.json()["challenge_token"], "code": totp_now(setup.json()["secret"]),
-    })
-    assert verified.status_code == 200 and verified.json().get("access_token")
+        verified = await client.post("/api/v1/auth/mfa/verify", json={
+            "challenge_token": challenge.json()["challenge_token"],
+            "code": totp_now(setup.json()["secret"]),
+        })
+        assert verified.status_code == 200 and verified.json().get("access_token")
 
-    # Restore: disable MFA so the rest of the suite keeps the simple login flow.
-    headers = {"authorization": f"Bearer {verified.json()['access_token']}"}
-    disabled = await client.post("/api/v1/auth/mfa/disable", headers=headers, json={"code": totp_now(setup.json()["secret"])})
-    assert disabled.status_code == 200
+        # Restore: disable MFA so the rest of the suite keeps the simple login flow.
+        headers = {"authorization": f"Bearer {verified.json()['access_token']}"}
+        disabled = await client.post("/api/v1/auth/mfa/disable", headers=headers,
+                                     json={"code": totp_now(setup.json()["secret"])})
+        assert disabled.status_code == 200
+    finally:
+        # The buyer is a shared demo account and this test is the only thing that ever turns MFA on
+        # for it, so the flag is cleared directly whatever happened above. Left set, every later test
+        # that signs in as the buyer gets a challenge instead of a token, which reports as an error in
+        # a file that has nothing to do with MFA. The restore cannot go through the API on this
+        # connection: `/auth/mfa/verify` answers 401 here because it reads `app_user` with no tenant
+        # bound, and that is a finding of its own (see the report), not something this fixture fixes.
+        from sqlalchemy import select
+        from tenant_db import bound_session
+
+        from app.db.models.entities import User
+
+        async with bound_session(slug="nile") as session:
+            row = (await session.execute(
+                select(User).where(User.email == "buyer@nile.example.com"))).scalar_one()
+            row.mfa_enabled = False
+            row.backup_codes = []
+            await session.commit()
 
 
 # ------------------------------------------------------------------ users & RBAC
@@ -234,14 +255,14 @@ async def test_a_new_api_key_says_it_is_not_honoured_yet(client, admin):
 async def test_an_empty_scope_list_becomes_read_rather_than_a_scopeless_key(client, admin):
     """The form sends [] when the field is blank; that must not mint a key that can do nothing."""
     from sqlalchemy import select
+    from tenant_db import bound_session
 
     from app.db.models.entities import ApiKey
-    from app.db.session import SessionLocal
 
     created = await client.post("/api/v1/api-keys", headers=admin["headers"],
                                 json={"name": "Blank scopes", "scopes": []})
     assert created.status_code in {200, 201}
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         row = (await session.execute(
             select(ApiKey).where(ApiKey.id == created.json()["id"])
         )).scalar_one()
@@ -262,11 +283,11 @@ async def test_llm_config_requires_admin_permission_and_accepts_override(client,
     finally:
         # The tenant override would otherwise decide the LLM for every later test in this suite.
         from sqlalchemy import delete
+        from tenant_db import bound_session
 
         from app.db.models.entities import LlmProviderConfig, Tenant
-        from app.db.session import SessionLocal
 
-        async with SessionLocal() as session:
+        async with bound_session(slug="nile") as session:
             tenant = (await session.execute(
                 select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
             await session.execute(delete(LlmProviderConfig).where(

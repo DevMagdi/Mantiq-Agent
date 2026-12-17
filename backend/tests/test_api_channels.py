@@ -8,11 +8,11 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import select
+from tenant_db import bound_session
 
 from app.adapters.base import registry
 from app.adapters.whatsapp import FakeWhatsAppProvider
 from app.db.models.entities import RFQ, RFQSupplier, Supplier, Tenant
-from app.db.session import SessionLocal
 from app.services.messaging import set_opt_in
 from app.services.suppliers import upsert_contact
 
@@ -45,7 +45,7 @@ async def _call_policy(session) -> None:
 async def _scene(*, phone: str = "+201009990011", whatsapp_opt_in: bool = True,
                  country: str = "EG") -> dict:
     """A dedicated supplier + sent RFQ so each test owns its conversation."""
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         suffix = uuid.uuid4().hex[:6]
         supplier = Supplier(tenant_id=tenant.id, name=f"API Supplier {suffix}",

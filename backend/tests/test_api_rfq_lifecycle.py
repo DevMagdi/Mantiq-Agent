@@ -326,11 +326,11 @@ async def test_editing_the_arabic_invitation_does_not_change_the_english_one(cli
     text. A test that only checks both halves render would pass on the broken code.
     """
     from sqlalchemy import select
+    from tenant_db import bound_session
 
     from app.db.models.entities import ChannelMessage, MessageTemplate
-    from app.db.session import SessionLocal
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         rows = (await session.execute(
             select(MessageTemplate).where(MessageTemplate.code == "rfq_invitation",
                                           MessageTemplate.channel == "email"))).scalars().all()
@@ -358,7 +358,7 @@ async def test_editing_the_arabic_invitation_does_not_change_the_english_one(cli
     dispatched = await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
     assert dispatched.status_code == 200, dispatched.text
 
-    async with SessionLocal() as session:
+    async with bound_session(slug="nile") as session:
         bodies = [row.body for row in (await session.execute(
             select(ChannelMessage).where(ChannelMessage.rfq_id == rfq_id))).scalars().all()]
     joined = "\n".join(bodies)
