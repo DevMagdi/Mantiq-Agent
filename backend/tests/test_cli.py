@@ -223,6 +223,11 @@ def test_purge_deletes_expired_rows_inside_each_tenant_and_nowhere_else():
     rows stayed. So the rows are seeded first and their fate is asserted, in both directions - the
     expired row goes, and a fresh row in another tenant survives, which is what catches a purge that
     reaches across tenants.
+
+    Read the coverage honestly: only the prepared PostgreSQL shape discriminates here. On the SQLite
+    fallback an unbound session sees every row, so the pre-fix command deleted and counted correctly
+    there and this test would have passed - a green SQLite run is not evidence for the purge fix. What
+    it keeps on both backends is the per-tenant, no-over-deletion half.
     """
     expired = _in_its_own_loop(_seed_notification("nile", days=400))
     other_slug = _in_its_own_loop(_another_tenant_slug())
