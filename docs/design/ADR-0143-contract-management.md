@@ -61,7 +61,7 @@ reading the trail reads a fiction. The schema is the audit evidence; inventing d
 NOT NULL constraint is the shortcut this codebase has spent a year removing.
 
 **The cost is larger than the schema change, and the first revision understated it.** It said five
-call sites. A grep for `rfq_id` on a purchase order returns at least fourteen, and three are crashes
+call sites. A grep for `rfq_id` on a purchase order returns at least fifteen, and three are crashes
 rather than gaps: `approval.py:413` raises `NoResultFound` and it is the only place authority is
 enforced, so on a call-off nothing is checked at all; `po.py:181-186` dereferences `rfq.code`,
 `rfq.incoterm`, `rfq.delivery_location` and `rfq.payment_terms` while writing `document_html`, so
@@ -70,8 +70,10 @@ creating a contract order fails; `po_cancel.py:145` resolves the RFQ to `None` a
 holder of the approver role with a limit can cancel a contract order. The rest is silence:
 `analytics.py:148` puts the money in `Uncategorised`, `analytics.py:251` drops it from the buyer
 report, `award_link.py:92` calls it awardless, `receiving.py:240/379/470` and `invoicing.py:285` skip
-budget consumption, `audit_package.py:83` produces a bundle with no approvals, and `p2p` writes
-`rfq_sent` and `offers_received` rows for a competition that never happened.
+budget consumption, `audit_package.py:83` produces a bundle with no approvals, `p2p` writes
+`rfq_sent` and `offers_received` rows for a competition that never happened, and the approvals inbox
+groups chains by `rfq_id` so every call-off approval lands in one unlabelled `None` bucket. That last
+one is the screen the default approval path depends on.
 
 That list is in the design as a build checklist. A design that stops at the schema hands the team a
 feature that crashes on its first document.
@@ -110,6 +112,17 @@ ledger cannot express. The ceiling changes by amendment, and the amendment is th
 **Why a unique constraint and not only a service guard.** `budget.py` guards with
 `_existing(kind, ref_type, ref_id)`, which is correct and is one forgotten `if` away from a double
 release. `uq_contract_ledger_movement` is the backstop, and a retried issue is a normal Tuesday.
+
+**One release and one unrelease per document, permanently.** The constraint also means a document
+that was unreleased can never be released again. That is deliberate rather than a gap: cancelling an
+order is terminal here (DECISIONS 139), so re-issuing the same order is not a legitimate operation,
+and a correction is a new call-off and a new order with its own approval. Stated in the design so a
+builder does not add a fourth kind to work around a constraint that is doing its job.
+
+**`remaining` is committed, not spent.** It measures what can still be drawn on. Values that become
+known after issue, an invoice total, a receipt, a price correction, release nothing, because a
+ceiling is exhausted by being drawn on and not by being paid. The screen labels it "available to
+commit"; a CFO who reads it as headroom against spend reads it wrong.
 
 **Rejected: a `hold`/reservation lifecycle.** It closes the race at creation and costs a second
 lifecycle, an expiry sweep and a new set of states, to protect a control that only bites when a
@@ -179,6 +192,11 @@ the owner raised the release, they are excluded as its requester, which is the r
 **Award-only branches refuse.** Split award, offer selection and `finalize_award` return
 `APPROVAL_NOT_AN_AWARD` when the subject is not an award. A release has no split, and saying so is
 better than a stack trace.
+
+**The subject also scopes `pending_steps`.** It filters `Approval.rfq_id == approval.rfq_id`, which
+for a standalone call-off approval compiles to `IS NULL` and matches every standalone call-off
+approval in the tenant: it can mark another contract's queued step pending and return a next step
+instead of completing. Scoping by the subject is the same fix as the gate, in the same function.
 
 **Call-offs go through the chain by default.** An earlier draft let an in-ceiling release skip
 approval, on the reasoning that the agreement had been approved once. The Egyptian market default, and
@@ -284,9 +302,10 @@ percentage.
 
 ### 15. The price key is normalised on both sides, and stored
 
-**Decision.** `normalise_item_key` (casefold, collapse non-word runs, split digit runs from letter
-runs, trim, truncate to 120) is applied when a key is written, and stored as `item_key_norm` on
-`price_history`, `contract_line` and `price_agreement_line`. Comparisons join on it.
+**Decision.** `normalise_item_key` truncates the raw string to 120 characters **first**, then
+casefolds, collapses non-word runs, splits digit runs from letter runs, and trims. It is applied when
+a key is written, and stored as `item_key_norm` on `price_history`, `contract_line` and
+`price_agreement_line`. Comparisons join on it.
 
 **Why.** The first revision assumed a normalised contract key would meet `price_history.item_key` in
 the middle. It would not: `item_key` is the first RFQ line's description truncated to 120 characters,
@@ -297,6 +316,17 @@ than as an error, so the contract price would silently never apply and nothing w
 **Why stored rather than computed.** A normalised expression on both sides would need an expression
 index and the same function in two places. A stored column is comparable, indexable, and backfillable
 in one pass. The cost is that two writers must agree, which is what the shared test asserts.
+
+**Why the order matters.** `price_history.item_key` is truncated to 120 raw characters when it is
+written. Normalising a longer string on the contract side computes the key from a different prefix,
+so the two never meet, and they fail to meet precisely for the long industrial descriptions the
+feature is for. Both sides truncate first, and a test asserts it.
+
+**Every writer, not just the extraction path.** `services/extraction.py` writes the key from a
+supplier reply; `services/seed.py:_make_price_history` writes the demo tenant's. Missing the second
+means every contract price comparison on the demo data shows nothing, in front of the person who
+asked for the feature. `benchmark_price` keeps the raw key and is compared by exact equality: it is
+a market series, not a contract price, and this design does not claim otherwise.
 
 **Rejected: normalising only on read.** It leaves the history raw and makes every query carry the
 function, and the truncation rule has to be re-derived at each site.
@@ -346,6 +376,8 @@ and supplier scorecards (a contracted line has a promised date to measure agains
 | Price comparison silently finds nothing | raw against normalised keys, or a key over 120 characters | `item_key_norm` on both sides, backfilled, with a shared test |
 | A unit comparison runs one to one | `drum` against `pcs` returns 1.0 | the plausibility rule, and `unit_conversion` as the override |
 | The rail shows a competition that never happened | `p2p` writes `rfq_sent` and `offers_received` from the RFQ it does not have | `derive_stage` and `record_stage` corrected, and the frontend renders `stages()` per order |
+| A call-off approval completes the wrong chain | `pending_steps` filters `rfq_id IS NULL` and matches every standalone call-off approval in the tenant | scope `pending_steps` by the subject; a test with two open call-offs on different contracts |
+| The demo shows no contract prices | `seed.py` writes `price_history` without `item_key_norm` | named as a writer in decision 15, and a test asserts a seeded row is resolvable |
 | The migration collides with another branch | two heads, alembic refuses to upgrade | `test_migrations_graph.py` names the collision; this revision is 0040 with a provisional parent literal |
 
 ## Where this design is uncertain

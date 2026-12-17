@@ -741,7 +741,10 @@ than quietly fixed.
     dereferences the RFQ while writing `document_html`, and `po_cancel.py:145` passes `None` into
     `authority()` so the segregation set is empty. The rest is silence: analytics drops the money into
     `Uncategorised`, `savings_by_buyer` skips it, `award_link` calls it awardless, receipts and
-    invoices skip budget consumption, and the rail shows a competition that never happened.
+    invoices skip budget consumption, the rail shows a competition that never happened, and the
+    approvals inbox groups by `rfq_id` so every call-off approval lands in one unlabelled bucket.
+    `pending_steps` needs the same treatment: it filters on `rfq_id`, which for a standalone call-off
+    approval is `IS NULL` and matches every other one in the tenant.
 145. **The ceiling is an append-only ledger written at one point only: order issue.** The first
     revision said call-off creation in one section and order issue in another. Release at creation
     leaks ceiling for every abandoned call-off and has no state that gives it back; check at creation
@@ -751,7 +754,10 @@ than quietly fixed.
     race fails at issue with the shortfall named. There is no `adjust` kind: the ceiling is
     `contract.value`, changed by an amendment, so an adjust would either double count or need a
     negative row that a positive-movement ledger refuses. One row per `(kind, ref_type, ref_id)` is
-    enforced by a unique constraint, not only by the service guard `budget.py` uses.
+    enforced by a unique constraint, not only by the service guard `budget.py` uses, which also means
+    a document that was unreleased can never be released again: cancellation is terminal here, so a
+    correction is a new call-off and a new order. Remaining is **committed, not spent**, and the screen
+    says "available to commit".
 146. **Contract periods are calendar dates, not timestamps.** A contract runs to a day, and
     `2027-03-31T00:00Z` is already 1 April in Cairo, so a call-off on the last afternoon of the
     contract would be refused a day early. The cost is two date conventions in one schema; the column
@@ -800,7 +806,11 @@ than quietly fixed.
     contract key never equalled it and anything longer than 120 characters could never match at all;
     the comparison returns empty, which reads as "no samples" rather than as an error. `item_key_norm`
     is written on `price_history`, `contract_line` and `price_agreement_line`, backfilled in 0040, and
-    is the only key a price comparison joins on. One test asserts the migration's normaliser and the
+    is the only key a price comparison joins on. The raw string is truncated to 120 characters **before**
+    normalising, on both sides, or a long description is keyed from two different prefixes and the
+    comparison silently finds nothing. `services/extraction.py` and `services/seed.py` both write it;
+    missing the seed means the demo data shows no contract prices at all. `benchmark_price` keeps the
+    raw key and is not part of the comparison. One test asserts the migration's normaliser and the
     service's agree.
 156. **Unit conversion must be plausible, not merely present.** `numbers.unit_factor` reads a
     hardcoded table in which `pcs`, `box`, `set`, `bag`, `roll` and `drum` are all 1, and

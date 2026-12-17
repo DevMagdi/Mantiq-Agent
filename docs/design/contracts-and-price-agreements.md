@@ -40,7 +40,7 @@ The gap is not a missing field on that flow. It is a missing object in front of 
 
 **The read path assumes the RFQ even more thoroughly than the write path.** This is the part that
 makes the schema change expensive, and it is why it is listed here rather than buried in section 9.
-A grep for `rfq_id` on a purchase order returns at least fourteen places, and three of them are
+A grep for `rfq_id` on a purchase order returns at least fifteen places, and three of them are
 crashes rather than gaps:
 
 | site | what it does with an order that has no RFQ |
@@ -56,6 +56,7 @@ crashes rather than gaps:
 | `receiving.py:240`, `379`, `470` | `if not po.rfq_id: return`, so a contract receipt consumes no budget |
 | `invoicing.py:285` | the same guard on budget variance |
 | `audit_package.py:83` | approvals looked up by `po.rfq_id`, so the auditor bundle has none |
+| `api/v1/approvals.py` | the approval inbox groups chains by `rfq_id`, so every call-off approval lands in the `None` bucket with no code, no title, and a chain that is the union of every call-off in the tenant. This is the screen the default approval path depends on |
 | `po_send.py:55` | sends with no RFQ reference (harmless) |
 
 Every one of these is in scope for the build. A design that only changes the schema hands the team a
@@ -258,8 +259,11 @@ route the request (`intake.py`). Setting it does three things:
    `pr_line.target_price` is written from the agreed price. Today that field is a number a human
    typed; after this it is grounded in a document, which is also what makes any later savings figure
    defensible.
-2. The line is checked against the contract's `contract_line` scope. An item the agreement does not
-   cover is refused with `CONTRACT_SCOPE_MISMATCH` and the covered categories listed.
+2. When a line does not resolve to an item the agreement covers, the buyer gets the picker in
+   section 15, not a refusal: the live agreements for that supplier, the nearest lines by name, and
+   the choice between a line and "off contract" with a reason. The requisition is where a human
+   decides what a purchase is; refusing here would make the picker unreachable and would tell the
+   buyer only that the answer is no.
 3. The RFQ step is skipped. A need covered by a live agreement is not competed again; it gets a
    call-off. `create_rfq_from_pr` refuses with `CONTRACT_COVERS_REQUEST` when the requisition carries
    a contract, and offers an explicit override for the buyer who wants to test the market.
@@ -269,7 +273,11 @@ route the request (`intake.py`). Setting it does three things:
 `create_call_off(session, tenant, contract, lines, actor)`:
 
 1. resolves each line's price and compares it with what the caller proposed. A difference beyond
-   tolerance is handled by `contract.price_variance_policy` (section 6);
+   tolerance is handled by `contract.price_variance_policy` (section 6). Every line must also carry a
+   `contract_line_id`: a release is attributed to a contract line, so by the time a call-off exists
+   the decision the picker offered has to be made. A line with no contract line is refused with
+   `CONTRACT_SCOPE_MISMATCH` and the covered lines listed. That is the same predicate as the picker,
+   at the later moment where a decision is required rather than offered;
 2. computes `amount` in the contract's currency, converting any line priced in another currency at
    the day's rate (`services.common.get_fx_rate`), and stores the rate on the line;
 3. runs `check_release`, a **read-only** check of the remaining ceiling, and shows the result. It
@@ -381,6 +389,20 @@ computed from `contract_ledger`, for the same reason `budget.py` derives its sta
 `budget_ledger_entry`: a number on a row and the rows that justify it drift, and the drift is always
 discovered by someone else.
 
+**`remaining` is committed, not spent.** It measures how much of the agreement can still be drawn on.
+A value that becomes known after the order is issued, the invoice total, the receipt, a price
+correction, releases nothing, because the ceiling is exhausted by being drawn on and not by being
+paid. A CFO who reads remaining as headroom against spend will read it wrong, and the screen has to
+label it "available to commit", not "budget left".
+
+**One release and one unrelease per document, and that is the end of it.** `uq_contract_ledger_movement`
+allows exactly one of each kind per `(contract, ref_type, ref_id)`, so a document that has been
+unreleased can never be released again. That is not a gap to work around: cancelling a purchase order
+is terminal in this product (DECISIONS 139), so re-issuing the same order is not a legitimate
+operation. A correction is a new call-off and a new order, which is a new document with its own
+approval and its own audit row. The constraint makes that structural rather than a convention
+someone has to remember.
+
 ### One write point
 
 **A release is written when the order is issued, and nowhere else.** Not at call-off creation, and
@@ -474,6 +496,13 @@ No new chain type. Contract compliance is a precondition on the existing one, an
   approved amount. What changes is that the amount approved may be bounded by a contract.
 * `resolve_chain` is untouched. Bands are still bands. A call-off approval uses the same bands as an
   award of the same size, which is the point of putting it in the chain.
+* `pending_steps` must be scoped by the subject, not by `rfq_id`. It currently filters
+  `Approval.rfq_id == approval.rfq_id`, which for a standalone call-off approval compiles to
+  `IS NULL` and matches every standalone call-off approval in the tenant: the function can mark
+  another contract's queued step pending and return a next step instead of completing. With a
+  subject it filters on `call_off_id`, `amendment_id` or `rfq_id`, whichever the approval carries.
+* The approvals inbox (`api/v1/approvals.py`) groups by `rfq_id` and must group by the subject's
+  code and title, or every call-off approval is an unlabelled row in one bucket.
 
 ### Three-way matching
 
@@ -599,6 +628,7 @@ else.
 | Requisition | a contract picker showing the agreed price per line as it resolves, and, when a covered item does not match, the candidate picker from section 15 with "use this line" and "off contract with a reason" |
 | Purchase order detail | a contract badge, the agreed price per line, the variance state, and a rail with no fabricated RFQ stages |
 | Call-off detail | the ceiling check as it stood when raised, labelled "available now, not reserved", and the approval or the setting that skipped it |
+| Approvals inbox | grouped by subject, so a call-off approval shows its contract and call-off codes and its own chain, not one unlabelled bucket shared with every other call-off in the tenant |
 | Analytics | contract coverage: share of spend placed under an agreement, and off-contract spend by category. The number a procurement head opens with, and unlike the 12.5 percent column it is computable from documents |
 
 Arabic labels go in `services/documents.py:LABELS` for anything printed, and in `src/i18n` for
@@ -709,13 +739,22 @@ never applies.
 
 So the key is normalised on both sides, and stored:
 
-* `normalise_item_key` casefolds, collapses every run of non-word characters to one space, splits a
-  digit run from a letter run (so `12mm` and `12 mm` are the same key, and `B420D` and `b 420 d`
-  are), trims, and truncates to 120 characters, the same cap `price_history` already applies;
+* `normalise_item_key` **truncates the raw string to 120 characters first**, then casefolds, then
+  collapses every run of non-word characters to one space, then splits a digit run from a letter run
+  (so `12mm` and `12 mm` are the same key, and `B420D` and `b 420 d` are), then trims. The order
+  matters: `price_history.item_key` is cut to 120 raw characters when it is written, so normalising
+  a longer string on the contract side would compute the key from a different prefix and the two
+  would never meet, for exactly the long industrial descriptions this feature exists for;
 * `price_history.item_key_norm` is added and backfilled in migration 0040;
 * `contract_line` and `price_agreement_line` store `item_key_norm` and the unique tier constraint is
   on it;
-* `services/extraction.py` writes `item_key_norm` when it writes `price_history` from now on;
+* `services/extraction.py` writes `item_key_norm` when it writes `price_history` from now on, and
+  `services/seed.py:_make_price_history` does too. The seed is not optional housekeeping: the demo
+  tenant's rows are written by it, so without the change every contract price comparison on the demo
+  data shows nothing, and the feature looks broken in front of the person who asked for it;
+* `benchmark_price` keeps the raw key and is compared by exact equality. It is not part of this
+  comparison: it is a market series, not a contract price. The design says so rather than implying
+  one key shape covers all three tables;
 * one test asserts the migration's normaliser and the service's agree, because a divergence makes
   every contract price look absent rather than wrong.
 

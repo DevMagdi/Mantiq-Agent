@@ -156,8 +156,10 @@ class ContractLine(Base, UUIDMixin, AuditMixin, TenantMixin):
     contract_id: Mapped[str] = mapped_column(String(36), index=True)
     line_no: Mapped[int] = mapped_column(Integer)
     item_id: Mapped[str | None] = mapped_column(String(36))
-    #: The same key `price_history` and `benchmark_price` use, so a contracted price and an observed
-    #: price can be compared without an item master that this product does not yet have a screen for.
+    #: The same key shape `price_history` uses, so a contracted price and an observed price can be
+    #: compared without an item master that this product does not yet have a screen for.
+    #: `benchmark_price` still carries the raw key compared by exact equality and is not part of this
+    #: comparison: it is a benchmark series, not a contract price.
     item_key: Mapped[str] = mapped_column(String(200), default="", index=True)
     #: The canonical form (see `normalise_item_key`), and the only key a price comparison joins on.
     #: `item_key` is the string as it was written; this is the string as it is matched.
@@ -296,7 +298,10 @@ class ContractLedger(Base, UUIDMixin, TenantMixin):
     contract_id: Mapped[str] = mapped_column(String(36), index=True)
     contract_line_id: Mapped[str | None] = mapped_column(String(36), index=True)
     kind: Mapped[str] = mapped_column(String(16))
-    amount: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
+    #: No default. `CHECK (amount > 0)` is the rule, so a default of zero would turn a construction
+    #: error into an IntegrityError at flush, where the traceback points at the session rather than
+    #: at the caller that forgot to pass an amount.
+    amount: Mapped[Decimal] = mapped_column(money())
     currency: Mapped[str] = mapped_column(String(3), default="EGP")
     #: The rate actually used, so a later FX move cannot rewrite what a release cost on the day.
     rate_to_base: Mapped[Decimal] = mapped_column(Numeric(24, 10), default=Decimal("1"))

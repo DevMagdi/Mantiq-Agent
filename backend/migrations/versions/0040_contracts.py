@@ -93,12 +93,18 @@ ITEM_KEY_MAX = 120
 def normalise_item_key(value: str | None) -> str:
     """The canonical form of an item key, shared by both sides of every price comparison.
 
-    Casefolded, every run of non-word characters collapsed to one space, trimmed, truncated to the
-    same 120 characters `price_history` already truncates to. `app.services.contracts.normalise_item_key`
-    must apply exactly this rule, and a test asserts the two agree, because a divergence would make
-    every contract price look absent rather than wrong.
+    The raw string is truncated to 120 characters first, then casefolded, with every run of non-word
+    characters collapsed to one space, digit runs split from letter runs, and trimmed.
+    `app.services.contracts.normalise_item_key` must apply exactly this rule, in this order, and a
+    test asserts the two agree, because a divergence makes every contract price look absent rather
+    than wrong.
     """
-    text = re.sub(r"[\W_]+", " ", (value or "").casefold(), flags=re.UNICODE)
+    # Truncated first, then normalised, on both sides. `price_history.item_key` is cut to 120 raw
+    # characters when it is written, so normalising a longer string here and a shorter one there
+    # would compute the key from two different prefixes and the two would never meet: the silent
+    # "no samples" result this column exists to prevent, arriving for exactly the long industrial
+    # descriptions the feature is for.
+    text = re.sub(r"[\W_]+", " ", (value or "")[:ITEM_KEY_MAX].casefold(), flags=re.UNICODE)
     # A digit run and a letter run are split apart, so "12mm" and "12 mm" are the same key and
     # "B420D" is the same as "b 420 d". Without this the two most common ways of writing the same
     # specification never match, which is the miss this whole column exists to avoid.
