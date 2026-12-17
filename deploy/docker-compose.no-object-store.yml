@@ -3,8 +3,11 @@
 # docs/DECISIONS.md #5: "No MinIO in dev. `LocalStorage` implements the same `StorageAdapter`
 # protocol under `backend/var/storage`; compose wires MinIO for production." This overlay is how that
 # mode is selected against the shipped file: an empty bucket makes `app/adapters/registry.py` resolve
-# `LocalStorage`, exactly as a dev install does. Nothing else changes - the API, the worker, beat, the
-# database, Redis and nginx are the shipped ones.
+# `LocalStorage`, exactly as a dev install does. Both switches have to be cleared, not just the
+# bucket: `AWS_ENDPOINT: http://minio:9000` is set unconditionally in the shipped file, and leaving it
+# pointing at a container that is not running would describe an object store this stack does not
+# have. Nothing else changes - the API, the worker, beat, the database, Redis and nginx are the
+# shipped ones.
 #
 # Why it exists: `deploy/docker-compose.yml` ships a `minio` service on `minio/minio:latest`, and that
 # image no longer exists. Docker Hub answers 404 for the repository and the tag, MinIO's own binary
@@ -24,9 +27,12 @@ services:
   api:
     environment:
       AWS_STORAGE_BUCKET: ""
+      AWS_ENDPOINT: ""
   worker:
     environment:
       AWS_STORAGE_BUCKET: ""
+      AWS_ENDPOINT: ""
   beat:
     environment:
       AWS_STORAGE_BUCKET: ""
+      AWS_ENDPOINT: ""

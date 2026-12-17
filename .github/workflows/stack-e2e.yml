@@ -361,6 +361,9 @@ jobs:
               assert not settings.aws_storage_bucket, (
                   f"AWS_STORAGE_BUCKET is {settings.aws_storage_bucket!r}, so this run would be "
                   "claiming object storage it never reached")
+              assert not settings.aws_endpoint, (
+                  f"AWS_ENDPOINT still points at {settings.aws_endpoint!r}: the stack would describe "
+                  "an object store it does not run")
 
               # The privileges, not a log line: the application role must not be able to create a
               # table. If it can, it holds DDL rights and every policy above is decoration.
@@ -379,6 +382,78 @@ jobs:
 
           asyncio.run(main())
           PY
+
+      # The upload path, end to end, with bytes. `frontend/e2e/storage.spec.ts` drives the API and
+      # asserts on what comes back; this step goes one level deeper and proves where the bytes went:
+      # it posts a real file through nginx, reads the attachment row inside the API container, and
+      # compares the sha256 of the object on disk with the sha256 of the file it sent.
+      #
+      # The product has no download route for intake attachments (`documents.py` renders PO, invoice
+      # and receipt PDFs and never reads storage), so the read-back happens where the object is: in
+      # the adapter's own directory inside the container serving the API. If the adapter were still
+      # S3Storage this step fails at the first compare instead of implying uploads were untested.
+      - name: Prove an upload reaches the storage adapter and the disk
+        run: |
+          set -eu
+          BASE=http://localhost:8080
+          fail() { echo "::error::$1"; exit 1; }
+
+          token=$(curl -fsS -X POST "$BASE/api/v1/auth/login" \
+            -H 'content-type: application/json' \
+            -d '{"email":"manager@nile.example.com","password":"Demo!Pilot2026"}' \
+            | jq -r '.access_token // empty')
+          [ -n "$token" ] || fail "could not sign in through nginx to upload"
+
+          printf 'Description,Quantity,Unit,Unit price\nReinforcing steel bar 12mm,40,ton,21000\nBinding wire,200,kg,45\n' > /tmp/upload.csv
+          want=$(sha256sum /tmp/upload.csv | awk '{print $1}')
+          echo "uploading /tmp/upload.csv (sha256 $want) through $BASE"
+
+          response=$(curl -fsS -X POST "$BASE/api/v1/intake/excel/preview" \
+            -H "authorization: Bearer $token" \
+            -F "file=@/tmp/upload.csv;type=text/csv") \
+            || fail "the upload endpoint refused the file"
+          printf '%s' "$response" | jq -c '{attachment_id, stats}' || fail "the upload answered no JSON"
+          attachment=$(printf '%s' "$response" | jq -r '.attachment_id // empty')
+          [ -n "$attachment" ] || fail "the upload was not recorded as an attachment"
+
+          # The row the API wrote: the key it stored the object under, and the digest it recorded.
+          row=$(docker compose exec -T -e DATABASE_URL="$OWNER_DATABASE_URL" -e ATTACHMENT_ID="$attachment" \
+            api python - <<'PY'
+          import asyncio
+          import os
+
+          from sqlalchemy import text
+
+          from app.db.session import SessionLocal
+
+
+          async def main() -> None:
+              async with SessionLocal() as session:
+                  key, digest = (await session.execute(
+                      text("SELECT storage_key, sha256 FROM attachment WHERE id = :i"),
+                      {"i": os.environ["ATTACHMENT_ID"]},
+                  )).one()
+              print(f"{key}\t{digest}")
+
+
+          asyncio.run(main())
+          PY
+          )
+          key=$(printf '%s' "$row" | cut -f1)
+          digest=$(printf '%s' "$row" | cut -f2)
+          echo "attachment row: key=$key sha256=$digest"
+          [ "$digest" = "$want" ] || fail "the recorded sha256 ($digest) is not the uploaded file's ($want)"
+          case "$key" in
+            */intake/*) : ;;
+            *) fail "unexpected storage key: $key" ;;
+          esac
+
+          # The object itself, in the container that serves the API, under the key the row names.
+          stored=$(docker compose exec -T api sha256sum "/app/var/storage/$key" | awk '{print $1}') \
+            || fail "no object at /app/var/storage/$key in the api container"
+          [ "$stored" = "$want" ] || fail "the stored object's sha256 ($stored) is not the uploaded file's ($want)"
+          size=$(docker compose exec -T api stat -c %s "/app/var/storage/$key")
+          echo "stored object: /app/var/storage/$key, $size bytes, sha256 matches the uploaded file"
 
       # The `web` image is nginx serving `frontend/dist` from the multi-stage build. A `vite preview`
       # server, a dev server or a stale image all answer 200 on `/`, so the assertions are about what
