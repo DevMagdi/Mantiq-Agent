@@ -851,17 +851,22 @@ async def public_form_submit(token: str, payload: dict = Body(...),
 @router.post("/public/form/{token}/upload", summary="Attach a file to a public quote")
 async def public_form_upload(token: str, file: UploadFile = File(...),
                              session: AsyncSession = Depends(get_session_dep)):
-    data = await file.read()
-    if len(data) > settings.max_upload_mb * 1024 * 1024:
-        raise ValidationFailed(f"File exceeds {settings.max_upload_mb} MB.")
-    view = await form_view(session, token)
-    result = await submit_form(session, token, {
-        "lines": [{"description": line["description"], "unit_price": "1", "quantity": line["quantity"],
-                   "uom": line["uom"]} for line in view["lines"]],
-        "notes": f"Attachment: {file.filename}",
-    })
-    await session.commit()
-    return result
+    """Not offered: the quote form takes prices, and a file on its own carries none.
+
+    This endpoint used to answer 200 and record a quotation with every line priced at 1. The uploaded
+    bytes were read, checked against the size limit and then dropped — never stored — while the line
+    validator downstream requires a positive price, so the route invented one. A quotation nobody
+    quoted then entered the verification queue and the comparison as a real offer.
+
+    Refusing is the honest answer until the file can be stored and parsed. The link is still resolved
+    first, so an unknown or expired token is a 404 like every other public route.
+    """
+    await form_view(session, token)
+    raise ValidationFailed(
+        "This form does not accept attachments. Enter your prices in the form; the buyer can attach "
+        "your file to the quotation.",
+        code="public_form_attachment_unsupported",
+    )
 
 
 @router.get("/public/supplier/{token}", summary="Supplier self-service profile page")
