@@ -224,6 +224,31 @@ async def test_a_short_delivery_is_not_in_full_even_when_it_arrived_on_time(db):
     assert otif["in_full_orders"] == 0
 
 
+async def test_an_early_complete_delivery_is_measured_even_if_the_promise_is_next_week(db):
+    """A delivery that arrived today counts today, whatever date the supplier promised."""
+    tenant = await _tenant(db)
+    supplier = await _supplier(db, tenant)
+    po = await _po(db, tenant, supplier, promised_at=datetime.now(UTC) + timedelta(days=7))
+    await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=1))
+
+    otif = await supplier_performance.otif_metrics(db, tenant.id, supplier.id, WINDOW_START, WINDOW_END)
+
+    assert otif["orders_measured"] == 1
+    assert otif["score"] == 100.0
+
+
+async def test_an_order_promised_and_completed_outside_the_period_is_not_measured(db):
+    tenant = await _tenant(db)
+    supplier = await _supplier(db, tenant)
+    po = await _po(db, tenant, supplier, promised_at=datetime.now(UTC) - timedelta(days=200))
+    await _receipt(db, tenant, po, received_at=datetime.now(UTC) - timedelta(days=199))
+
+    otif = await supplier_performance.otif_metrics(db, tenant.id, supplier.id, WINDOW_START, WINDOW_END)
+
+    assert otif["orders_measured"] == 0
+    assert otif["score"] is None
+
+
 async def test_an_order_with_no_promise_is_unmeasured_not_assumed_on_time(db):
     tenant = await _tenant(db)
     supplier = await _supplier(db, tenant)

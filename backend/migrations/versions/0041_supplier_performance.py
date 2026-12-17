@@ -1,8 +1,17 @@
 """supplier performance measured from deliveries, and the periodic review record
 
-Revision ID: 0039_supplier_performance
+Revision ID: 0041_supplier_performance
 Revises: 0038_audit_chain_unique
 Create Date: 2026-12-17 00:00:00
+
+Revision number: the landing order is fixed by the demo, not by who is ready first. The pre-demo
+fixes take 0039, the contracts design takes 0040, and this revision takes 0041 behind them. Until both
+of those are on main this file hangs off 0038, which leaves more than one head; **at landing it must be
+re-parented onto the contracts 0040 revision id** (`down_revision = "<contracts 0040 id>"`), which is
+the one moment the id is knowable, because the contracts branch is not on main yet. Naming an id that
+does not exist in this tree would make `alembic upgrade head` fail here, so the parent stays 0038 until
+then. Taking a duplicate revision id instead would be worse: a duplicate id on main breaks every later
+migration rather than just failing the merge loudly.
 
 A supplier's quality rating was only ever set by hand, so a delivery the requester rejected at
 inspection left the score untouched: the receipts, the promised dates and the three-way match results
@@ -30,7 +39,7 @@ from alembic import op
 from sqlalchemy import Text
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0039_supplier_performance"
+revision: str = "0041_supplier_performance"
 down_revision: str | None = "0038_audit_chain_unique"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

@@ -720,4 +720,20 @@ enterprise-grade direction, and recorded here. Format: **decision — why — co
     order (a limit lowered after issue), the same limit test takes over so an order cannot become
     uncancellable, and the audit row records that basis.
 
+143. **Supplier performance is measured from deliveries, judged over a period, and overridable only
+    with a name and a reason.** Quality was a typed field and `rate_from_outcomes` passed it through, so
+    a delivery the requester rejected at inspection left the score untouched while the receipt held the
+    evidence. Quality is now accepted ÷ delivered quantity (quantity weighted, so rejecting 1 of 1,000
+    is not the same event as rejecting 1 of 1; a receipt rejected at inspection counts as nothing
+    accepted); OTIF is per order, in full and on time against the promised date, with an order that has
+    no promise reported as unmeasured rather than assumed on time; invoice accuracy is the share of
+    invoices whose recorded three-way match came out clean. The composite is a weighted mean over only
+    the metrics that have data and null when there are none, because "no evidence" and "bad" are
+    different statements. A manual judgement survives, but beside the measured value with an actor and
+    a reason in the audit chain, and the scorecard says which number is in force. Reviews record one
+    period each, with the snapshot the reviewer saw, so a bad year stops following a supplier for ever.
+    Weights and the grace period are tenant settings with documented defaults (0.40/0.40/0.20, 0 days).
+    Consequence: `supplier.rating_quality` is now derived, a typed quality figure needs a reason, and
+    `POST /suppliers/{id}/ratings` refuses a quality value without one.
+
 ## Frontend theme

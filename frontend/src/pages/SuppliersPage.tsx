@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { PageHeading } from "@/components/Shell";
 import { DataTable } from "@/components/DataTable";
 import { SupplierChannelsPanel } from "@/components/SupplierChannelsPanel";
+import { SupplierPerformancePanel } from "@/components/SupplierPerformancePanel";
 import { Badge, Card, Drawer, EmptyState, ErrorState, LoadingBlock, Progress, Spinner, StatusChip, useToast } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { date, num, percent } from "@/lib/format";
@@ -249,6 +250,10 @@ export default function SuppliersPage() {
               ) : (
                 <p className="text-ink-muted">{t("common.none")}</p>
               )}
+            </section>
+            <section>
+              <p className="label">{t("suppliers.performance.title")}</p>
+              <SupplierPerformancePanel supplierId={selected.id} />
             </section>
             <section>
               <p className="label">{t("channels.supplierTitle")}</p>

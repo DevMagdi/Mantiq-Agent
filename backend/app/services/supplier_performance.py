@@ -211,26 +211,30 @@ async def quality_metrics(session: AsyncSession, tenant_id: str, supplier_id: st
 async def otif_metrics(session: AsyncSession, tenant_id: str, supplier_id: str, start: datetime,
                        end: datetime, *, grace_days: int = DEFAULT_ON_TIME_GRACE_DAYS) -> dict:
     """On time in full, per purchase order, against the date the supplier promised."""
-    orders = list((await session.execute(
+    # An order belongs to the period when the promise fell inside it, or when it was completed inside
+    # it. The second case is not a detail: an order promised for next week that arrived complete today
+    # has been delivered, and leaving it out would show a buyer "0 orders measured" while the delivery
+    # sat in the same period. Both conditions need the completion date, so this reads one supplier's
+    # orders and filters them below rather than guessing in SQL.
+    candidates = list((await session.execute(
         select(PurchaseOrder).where(
             PurchaseOrder.tenant_id == tenant_id,
             PurchaseOrder.supplier_id == supplier_id,
             PurchaseOrder.status != "cancelled",
             PurchaseOrder.promised_at.is_not(None),
-            PurchaseOrder.promised_at >= start,
-            PurchaseOrder.promised_at <= end,
         ).order_by(PurchaseOrder.promised_at)
     )).scalars().all())
+    orders: list[PurchaseOrder] = []
 
     measured: list[dict] = []
     on_time_in_full = 0
     on_time = 0
     in_full = 0
-    if orders:
+    if candidates:
         receipts = list((await session.execute(
             select(GoodsReceipt).where(
                 GoodsReceipt.tenant_id == tenant_id,
-                GoodsReceipt.po_id.in_([order.id for order in orders]),
+                GoodsReceipt.po_id.in_([order.id for order in candidates]),
                 GoodsReceipt.status == "confirmed",
             ).order_by(GoodsReceipt.received_at, GoodsReceipt.created_at)
         )).scalars().all())
@@ -238,7 +242,7 @@ async def otif_metrics(session: AsyncSession, tenant_id: str, supplier_id: str, 
         for receipt in receipts:
             by_po.setdefault(receipt.po_id, []).append(receipt)
 
-        for order in orders:
+        for order in candidates:
             lines = _ordered_lines(order)
             if not lines:
                 continue
@@ -254,6 +258,11 @@ async def otif_metrics(session: AsyncSession, tenant_id: str, supplier_id: str, 
             promised = order.promised_at
             if promised is not None and promised.tzinfo is None:
                 promised = promised.replace(tzinfo=UTC)
+            promised_in_period = bool(promised and start <= promised <= end)
+            completed_in_period = bool(completed_at and _within(completed_at, start, end))
+            if not (promised_in_period or completed_in_period):
+                continue
+            orders.append(order)
             deadline = promised + timedelta(days=grace_days) if promised else None
             is_full = completed_at is not None
             is_on_time = bool(is_full and deadline and completed_at and completed_at <= deadline)

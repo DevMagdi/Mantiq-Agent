@@ -45,6 +45,8 @@ const EXPECTED_NAMES = [
   "MatchLine", "MatchResult", "MessageTemplateView", "NegotiationDraft",
   "NegotiationPolicy", "Notification", "NotificationFeed", "Offer",
   "PRLine", "PRStatus", "Page", "PaymentReason",
+  "SupplierInvoiceMetric", "SupplierMetric", "SupplierOtifMetric", "SupplierQualityMetric",
+  "SupplierReview", "SupplierScorecard",
   "CancellationObligations", "PoCancellation",
   "PaymentSuggestion", "PermissionInfo", "PoAccounting", "PoStatus",
   "PublicForm", "PublicPortal", "PurchaseOrderDetail", "PurchaseOrderLine",
