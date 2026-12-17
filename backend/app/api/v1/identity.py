@@ -404,6 +404,8 @@ class LimitIn(BaseModel):
             raise ValueError("max_amount must be a decimal number")
         if parsed < 0:
             raise ValueError("max_amount must not be negative")
+        if parsed >= numbers.MAX_AMOUNT:
+            raise ValueError("max_amount is out of range")
         return str(parsed)
 
 

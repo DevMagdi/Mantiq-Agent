@@ -461,6 +461,8 @@ async def simulate_reply(rfq_id: str, payload: SimulateReplyIn, ctx: Context = D
     base_price = numbers.parse_decimal(payload.unit_price) if payload.unit_price else Decimal("21500")
     if base_price is None or base_price <= 0:
         raise ValidationFailed("unit_price must be a positive number.")
+    if base_price >= numbers.MAX_AMOUNT:
+        raise ValidationFailed("unit_price is out of range.")
     attachments: list[tuple[str, bytes]] = []
     if payload.kind == "pdf":
         attachments.append(("quotation.pdf", _sample_pdf(supplier.name, str(base_price), payload.lead_time_days,
@@ -756,6 +758,8 @@ async def inbound(channel: str, request: Request):
 
     body = await request.body()
     async with SessionLocal() as session:
+        # The signature is checked before anything is parsed: an unauthenticated body must not reach a
+        # parser at all.
         # Parse the body once: Meta's payload decides the tenant, Twilio's form decides the signature.
         try:
             json_payload = await request.json() if body else {}
@@ -781,7 +785,15 @@ async def inbound(channel: str, request: Request):
 
         tenant = None
         if number_id:
-            tenant = await whatsapp_channel.tenant_for_phone_number_id(session, number_id)
+            # The number-to-tenant map lives in `integration_config`, which is tenant-scoped with FORCE
+            # ROW LEVEL SECURITY. No tenant is bound yet (the number is what decides it), so on this
+            # session the lookup returns zero rows and every WhatsApp webhook would 404. It runs on the
+            # same cross-tenant connection the sign-in lookup uses, and only the tenant id it returns is
+            # used afterwards.
+            from app.db.session import auth_session_scope
+
+            async with auth_session_scope() as directory:
+                tenant = await whatsapp_channel.tenant_for_phone_number_id(directory, number_id)
             if tenant is None:
                 # Nothing belongs to this number. Answer 200 so Meta does not retry forever, log the
                 # id (never a token or a body), and leave a trail an operator can find.
@@ -921,8 +933,15 @@ class PolicyIn(BaseModel):
 @router.put("/rfqs/{rfq_id}/policy", summary="Create a versioned negotiation policy")
 async def put_policy(rfq_id: str, payload: PolicyIn, ctx: Context = Depends(require("negotiation:policy"))):
     rfq = await _tenant_rfq(ctx, rfq_id)
-    target = numbers.parse_decimal(payload.target_price)
-    walkaway = numbers.parse_decimal(payload.walkaway_price)
+    try:
+        target = numbers.bounded(numbers.parse_decimal(payload.target_price), numbers.MAX_AMOUNT,
+                                 field="target_price")
+        walkaway = numbers.bounded(numbers.parse_decimal(payload.walkaway_price), numbers.MAX_AMOUNT,
+                                   field="walkaway_price")
+        threshold = numbers.bounded(numbers.parse_decimal(payload.value_threshold) or Decimal("0"),
+                                    numbers.MAX_AMOUNT, field="value_threshold")
+    except ValueError as exc:
+        raise ValidationFailed(str(exc)) from exc
     if not target or not walkaway:
         raise ValidationFailed("target_price and walkaway_price must be numeric.")
     if walkaway < target:
@@ -933,7 +952,7 @@ async def put_policy(rfq_id: str, payload: PolicyIn, ctx: Context = Depends(requ
         ctx.session, ctx.tenant, rfq=rfq, supplier_id=payload.supplier_id, target_price=target,
         walkaway_price=walkaway, max_rounds=payload.max_rounds,
         allowed_concessions=payload.allowed_concessions, tone=payload.tone, mode=payload.mode,
-        value_threshold=numbers.parse_decimal(payload.value_threshold) or Decimal("0"),
+        value_threshold=threshold,
         currency=payload.currency, notes=payload.notes, created_by=ctx.user_id,
     )
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="negotiation.policy_set", actor_id=ctx.user_id,
@@ -1136,6 +1155,8 @@ async def start_approval(rfq_id: str, payload: RequestApprovalIn,
                          ctx: Context = Depends(require("comparison:read", "rfq:update"))):
     rfq = await _tenant_rfq(ctx, rfq_id)
     declared = numbers.parse_decimal(payload.amount) if payload.amount else None
+    if declared is not None and abs(declared) >= numbers.MAX_AMOUNT:
+        raise ValidationFailed("amount is out of range.")
     if declared is None:
         # No amount from the client: the chain approves what the named offers commit, which is the same
         # number the award will check itself against.

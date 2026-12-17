@@ -21,6 +21,9 @@ x-api-env: &api-env
   LLM_API_KEY: ${LLM_API_KEY:-}
   EMAIL_PROVIDER: ${EMAIL_PROVIDER:-fake}
   WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-fake}
+  # The e-mail relay's shared secret. A stack running APP_ENV=staging or production refuses an unsigned
+  # inbound e-mail without it, so it is forwarded explicitly rather than left to a default.
+  INBOUND_EMAIL_SECRET: ${INBOUND_EMAIL_SECRET:-}
   TELEPHONY_PROVIDER: ${TELEPHONY_PROVIDER:-fake}
   SEARCH_PROVIDER: ${SEARCH_PROVIDER:-fake}
   PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-fake}

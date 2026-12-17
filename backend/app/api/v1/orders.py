@@ -9,7 +9,7 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import func, select
 
 from app.api.deps import Context, require, tenant_row
@@ -303,9 +303,9 @@ async def confirm_receipt(receipt_id: str, payload: ConfirmationIn,
 
 
 # ------------------------------------------------------------------ invoices & 3-way match
-#: The largest amount an invoice line may carry. Well above any real document and far below the point
-#: where quantizing a Decimal raises.
-MAX_AMOUNT = numbers.Decimal("1e15")
+#: The schema's own bounds: money is Numeric(18, 4), quantity Numeric(18, 6).
+MAX_AMOUNT = numbers.MAX_AMOUNT
+MAX_QUANTITY = numbers.MAX_QUANTITY
 
 
 def _decimal_text(value: str, *, field: str, positive: bool = False) -> str:
@@ -315,10 +315,11 @@ def _decimal_text(value: str, *, field: str, positive: bool = False) -> str:
         raise ValueError(f"{field} must be a decimal number")
     if parsed < 0:
         raise ValueError(f"{field} must not be negative")
-    if abs(parsed) >= MAX_AMOUNT:
+    limit = MAX_QUANTITY if field == "quantity" else MAX_AMOUNT
+    if abs(parsed) >= limit:
         # `parse_decimal` reads "1e999999" as a Decimal the ledger cannot quantize, and the quantize
-        # raised InvalidOperation — a 500 for a typo. A trillion is already beyond any real invoice.
-        raise ValueError(f"{field} is out of range")
+        # raised InvalidOperation — a 500 for a typo. The bound is the column's, not a round number.
+        raise ValueError(f"{field} is out of range (the largest this system holds is {limit})")
     if positive and parsed == 0:
         raise ValueError(f"{field} must be greater than zero")
     return str(parsed)
@@ -346,6 +347,16 @@ class InvoiceLineIn(BaseModel):
     @classmethod
     def _unit_price_is_a_number(cls, value: str) -> str:
         return _decimal_text(value, field="unit_price")
+
+    @model_validator(mode="after")
+    def _line_total_fits(self) -> InvoiceLineIn:
+        # quantity * unit_price is what the invoice stores and the match compares. Two values each just
+        # under their own bound multiply to about 1e26, and the quantize on that product raises — the 500
+        # this bound exists to prevent.
+        total = numbers.parse_decimal(self.quantity) * numbers.parse_decimal(self.unit_price)
+        if abs(total) >= MAX_AMOUNT:
+            raise ValueError("quantity times unit_price is out of range")
+        return self
 
 
 class InvoiceIn(BaseModel):
