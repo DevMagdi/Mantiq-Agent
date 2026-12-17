@@ -35,6 +35,19 @@ export function num(value: number | string | null | undefined, lang: Lang = "en"
   }).format(amount);
 }
 
+/**
+ * A numeric range that reads the same way in both directions.
+ *
+ * U+2013 is direction-neutral, so in an Arabic paragraph it resolves R between two numbers and the
+ * pair renders backwards - "3650–30" for what should read "30–3650". The pair is wrapped in an
+ * isolate (U+2066 LEFT-TO-RIGHT ISOLATE … U+2069 POP DIRECTIONAL ISOLATE) so the numbers keep their
+ * own order no matter what surrounds them. Do not swap the dash for a hyphen and call it fixed: the
+ * hyphen only avoids the reversal by accident, and the isolate is what states the intent.
+ */
+export function formatRange(from: string, to: string, dash = "\u2013"): string {
+  return `\u2066${from}${dash}${to}\u2069`;
+}
+
 export function percent(value: number | null | undefined, digits = 1): string {
   if (value == null || !Number.isFinite(value)) return "—";
   return `${value.toFixed(digits)}%`;

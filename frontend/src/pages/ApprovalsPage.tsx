@@ -172,7 +172,6 @@ export default function ApprovalsPage() {
         body={t("approvals.rejectConfirmBody")}
         confirmLabel={t("approvals.reject")}
         cancelLabel={t("common.cancel")}
-        busy={decide.isPending}
       >
         <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 text-sm leading-relaxed text-ink">
           {rejectTarget ? comments[rejectTarget.id] ?? "" : ""}

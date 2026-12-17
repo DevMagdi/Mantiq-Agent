@@ -63,6 +63,35 @@ function renderPage() {
   );
 }
 
+describe("editing a user", () => {
+  beforeEach(() => {
+    apiMock.get.mockReset();
+    apiMock.patch.mockReset();
+    apiMock.get.mockImplementation((path: string) => {
+      if (String(path).startsWith("/api/v1/users")) return Promise.resolve({ items: [user], total: 1 });
+      if (String(path).startsWith("/api/v1/roles")) {
+        return Promise.resolve({ items: [{ code: "buyer", name: "Buyer", name_ar: "مشتري", permissions: [] }] });
+      }
+      if (String(path).startsWith("/api/v1/admin/email-config")) {
+        return Promise.reject(Object.assign(new Error("Not Found"), { status: 404 }));
+      }
+      return Promise.resolve({ items: [] });
+    });
+    apiMock.patch.mockResolvedValue({ ok: true });
+  });
+
+  it("offers no save until something differs, and offers it once it does", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "الأدوار" }));
+
+    const save = () => screen.getByRole("button", { name: "حفظ" }) as HTMLButtonElement;
+    await waitFor(() => expect(save().disabled).toBe(true));
+
+    fireEvent.change(screen.getByLabelText("المسمى الوظيفي"), { target: { value: "Senior Buyer" } });
+    await waitFor(() => expect(save().disabled).toBe(false));
+  });
+});
+
 describe("deactivating a user", () => {
   beforeEach(() => {
     apiMock.get.mockReset();

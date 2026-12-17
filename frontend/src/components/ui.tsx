@@ -335,7 +335,6 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel,
   tone = "danger",
-  busy = false,
   children,
 }: {
   open: boolean;
@@ -346,7 +345,6 @@ export function ConfirmDialog({
   confirmLabel: string;
   cancelLabel: string;
   tone?: "danger" | "primary";
-  busy?: boolean;
   children?: ReactNode;
 }) {
   return (
@@ -373,13 +371,7 @@ export function ConfirmDialog({
                 {cancelLabel}
               </button>
             </Dialog.Close>
-            <button
-              type="button"
-              className={tone === "danger" ? "btn-danger" : "btn-primary"}
-              onClick={onConfirm}
-              disabled={busy}
-            >
-              {busy ? <Spinner /> : null}
+            <button type="button" className={tone === "danger" ? "btn-danger" : "btn-primary"} onClick={onConfirm}>
               {confirmLabel}
             </button>
           </div>
@@ -389,7 +381,19 @@ export function ConfirmDialog({
   );
 }
 
-export const Tabs = TabsPrimitive.Root;
+/**
+ * Tabs that follow the document's direction.
+ *
+ * Radix defaults a tab root to dir="ltr" when nothing tells it otherwise, and it sets that attribute
+ * on the element that wraps every panel. So on an Arabic screen the whole tab body laid out
+ * left-to-right - tab order, card anchoring, table columns - while the page around it was RTL.
+ * Passing the language's direction through fixes every tabbed screen at once.
+ */
+export function Tabs(props: TabsPrimitive.TabsProps) {
+  const { i18n } = useTranslation();
+  const dir = props.dir ?? (i18n.language === "ar" ? "rtl" : "ltr");
+  return <TabsPrimitive.Root {...props} dir={dir} />;
+}
 export function TabList({ items, className }: { items: { value: string; label: string }[]; className?: string }) {
   return (
     <TabsPrimitive.List className={cn("flex flex-wrap gap-1 border-b border-line pb-1", className)}>

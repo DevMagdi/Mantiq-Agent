@@ -20,7 +20,7 @@ import { RestrictedPanel } from "@/components/Guard";
 import { useAuth } from "@/lib/session";
 import { PERM } from "@/lib/permissions";
 import { api, errorMessage } from "@/lib/api";
-import { compact, date, money, num, percent, relative } from "@/lib/format";
+import { compact, date, formatRange, money, num, percent, relative } from "@/lib/format";
 import type { AppLang } from "@/i18n";
 import type { AgentRun, Approval, Page, RFQSummary } from "@/lib/types";
 
@@ -246,7 +246,7 @@ export default function DashboardPage() {
                   <div key={point.period} className="rounded-md border border-line px-2 py-1.5 text-xs">
                     <p className="text-ink-muted">{`T+${point.period}`}</p>
                     <p className="tabular font-semibold text-ink">{num(point.forecast, lang)}</p>
-                    <p className="text-2xs text-ink-subtle">{`${num(point.lower, lang)} – ${num(point.upper, lang)}`}</p>
+                    <p className="text-2xs text-ink-subtle">{formatRange(num(point.lower, lang), num(point.upper, lang))}</p>
                   </div>
                 ))}
               </div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compact, date, daysUntil, initials, money, num, percent, relative } from "./format";
+import { compact, date, daysUntil, formatRange, initials, money, num, percent, relative } from "./format";
 
 describe("money", () => {
   it("formats EGP for both locales with the currency code attached", () => {
@@ -61,5 +61,19 @@ describe("initials", () => {
     expect(initials("Nour El Din")).toBe("NE");
     expect(initials("Mona")).toBe("M");
     expect(initials("")).toBe("?");
+  });
+});
+
+describe("formatRange", () => {
+  it("isolates the pair so the numbers keep their own order inside RTL text", () => {
+    const out = formatRange("30", "3650");
+    expect(out.startsWith("\u2066")).toBe(true);
+    expect(out.endsWith("\u2069")).toBe(true);
+    expect(out).toBe("\u206630\u20133650\u2069");
+  });
+
+  it("keeps the numbers in the order they were given", () => {
+    const bare = formatRange("1,200", "3,400").replace(/[\u2066\u2069]/g, "");
+    expect(bare.indexOf("1,200")).toBeLessThan(bare.indexOf("3,400"));
   });
 });

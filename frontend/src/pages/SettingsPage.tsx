@@ -9,7 +9,7 @@ import { NoAccess } from "@/components/Guard";
 import { IntegrationsPanel } from "@/components/IntegrationsPanel";
 import { useAuth } from "@/lib/session";
 import { PERM } from "@/lib/permissions";
-import { date, money, num } from "@/lib/format";
+import { date, formatRange, money, num } from "@/lib/format";
 import type { AppLang } from "@/i18n";
 import type { FeatureFlag } from "@/lib/types";
 import type { ApiKey, Page, Usage } from "@/lib/types";
@@ -239,8 +239,17 @@ function ApiKeys({ lang }: { lang: AppLang }) {
         confirmLabel={t("settings.revoke")}
         cancelLabel={t("common.cancel")}
       >
-        <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 font-mono text-xs text-ink" dir="ltr">
-          {revokeTarget ? `${revokeTarget.name} · ${revokeTarget.prefix}…` : ""}
+        {/* The name is whatever the admin typed, so it can be Arabic. Forcing the whole line to LTR
+            put an Arabic name on the left, reading after the identifier; only the prefix, which is
+            machine output, is isolated. */}
+        <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 text-xs text-ink">
+          {revokeTarget ? (
+            <>
+              <span>{revokeTarget.name}</span>
+              <span className="text-ink-subtle"> · </span>
+              <span className="font-mono" dir="ltr">{`${revokeTarget.prefix}…`}</span>
+            </>
+          ) : null}
         </p>
       </ConfirmDialog>
     </div>
@@ -494,7 +503,6 @@ function Billing({ lang }: { lang: AppLang }) {
         confirmLabel={t("settings.invoices")}
         cancelLabel={t("common.cancel")}
         tone="primary"
-        busy={busy}
       >
         <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 text-sm text-ink">
           {`${usage.data?.plan ?? ""} · ${money(usage.data?.plan_price, "EGP", lang)}`}
@@ -589,7 +597,9 @@ export function Retention() {
             const value = edits[entity] ?? configured.get(entity) ?? retention.data?.defaults.procurement_records_days ?? 365;
             return (
               <tr key={entity}>
-                <td className="text-sm">{entity.replaceAll("_", " ")}</td>
+                <td className="text-sm">
+                  {t(`settings.retentionEntities.${entity}`, { defaultValue: entity.replaceAll("_", " ") })}
+                </td>
                 <td className="text-end">
                   <input
                     className="input w-24 py-1 text-end tabular"
@@ -618,7 +628,7 @@ export function Retention() {
         </tbody>
       </table>
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-2xs text-ink-subtle">
-        <span>{`${t("settings.retention")}: 30–3650 ${t("dashboard.days")}`}</span>
+        <span>{`${t("settings.retention")}: ${formatRange("30", "3650")} ${t("dashboard.days")}`}</span>
         <span>{`${t("settings.purgeAfter")}: ${retention.data?.defaults.purge_after_request_days ?? 30} ${t("dashboard.days")}`}</span>
       </div>
     </Card>

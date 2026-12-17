@@ -430,7 +430,6 @@ export default function PurchaseOrderDetailPage() {
         confirmLabel={t("purchaseOrders.actions.ship")}
         cancelLabel={t("common.cancel")}
         tone="primary"
-        busy={ship.isPending}
       >
         <label className="block">
           <span className="label">{t("purchaseOrders.receipts.carrier")}</span>
@@ -449,7 +448,6 @@ export default function PurchaseOrderDetailPage() {
         body={t("purchaseOrders.closeConfirmBody")}
         confirmLabel={t("purchaseOrders.closeConfirmAction")}
         cancelLabel={t("common.cancel")}
-        busy={close.isPending}
       >
         <p className="rounded-md border border-line bg-surface-raised/60 px-3 py-2 text-sm text-ink">
           {po.code} · {po.supplier?.name ?? ""} · {money(po.amount, po.currency, lang)}
@@ -1190,10 +1188,13 @@ function PaymentDrawer({
   // user cannot check.
   const outstandingAmount = Number(invoice?.outstanding ?? 0);
   const typedAmount = Number(effectiveAmount);
+  // The service refuses only above outstanding + 0.01 (invoicing.py), a cent of tolerance for
+  // decimal noise. The form sits on the same line rather than a cent inside it, so it never refuses
+  // something the API would accept.
   const amountProblem =
     !Number.isFinite(typedAmount) || typedAmount <= 0
       ? t("purchaseOrders.payment.amountInvalid")
-      : outstandingAmount > 0 && typedAmount > outstandingAmount
+      : outstandingAmount > 0 && typedAmount > outstandingAmount + 0.01
         ? t("purchaseOrders.payment.amountOverOutstanding")
         : null;
 

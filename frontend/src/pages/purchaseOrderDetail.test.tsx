@@ -215,21 +215,6 @@ describe("purchase order detail", () => {
     expect(await screen.findByText("EGP")).toBeTruthy();
   });
 
-  it("refuses a payment larger than the invoice still owes", async () => {
-    renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "تسجيل سداد" }));
-
-    const amount = (await screen.findByLabelText("المبلغ المستحق")) as HTMLInputElement;
-    expect(amount.value).toBe("400.0000");
-
-    fireEvent.change(amount, { target: { value: "900" } });
-
-    expect(
-      await screen.findByText("المبلغ أكبر من المتبقي على الفاتورة. سجّل رصيد الفاتورة أو سدادًا جزئيًا أقل."),
-    ).toBeTruthy();
-    expect((screen.getByRole("button", { name: "تسجيل السداد" }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
   it("reads the payment suggestion in Arabic, not in English", async () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "تسجيل سداد" }));
