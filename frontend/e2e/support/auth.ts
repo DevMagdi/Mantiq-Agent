@@ -14,13 +14,45 @@ export const DEMO = {
   auditor: "auditor@nile.example.com",
 } as const;
 
-/** Sign in through the real form (no token injection: the login screen is part of what we test). */
+/**
+ * Sign in through the real form (no token injection: the login screen is part of what we test).
+ *
+ * A failed sign-in is reported with what the login request actually returned. Fourteen polls of the
+ * URL with no status is a test that says it failed and nothing else; a 429 (this job runs with the
+ * Redis rate limiter), a 401 and a 200 that did not set the cookie are three different bugs.
+ */
 export async function login(page: Page, email: string, password: string = PASSWORD): Promise<void> {
   await page.goto("/login");
   await page.locator("#email").fill(email);
   await page.locator("#password").fill(password);
+
+  const loginResponse = page
+    .waitForResponse((response) => response.url().includes("/api/v1/auth/login"), { timeout: 20_000 })
+    .catch(() => null);
   await page.locator('form button[type="submit"]').click();
-  await expect(page).not.toHaveURL(/\/login/);
+  const response = await loginResponse;
+
+  const describe = async (): Promise<string> => {
+    if (!response) return "no login request was observed";
+    const status = response.status();
+    let body = "";
+    try {
+      body = (await response.text()).slice(0, 400);
+    } catch {
+      body = "<body unreadable>";
+    }
+    const cookies = (await page.context().cookies()).map((cookie) => cookie.name).join(", ") || "none";
+    return `HTTP ${status} ${body || "<empty body>"} (cookies: ${cookies})`;
+  };
+
+  try {
+    await expect(page).not.toHaveURL(/\/login/, { timeout: 15_000 });
+  } catch {
+    throw new Error(`login as ${email} stayed on ${page.url()}: ${await describe()}`);
+  }
+  if (response && !response.ok()) {
+    throw new Error(`login as ${email} answered ${await describe()} but left the login screen`);
+  }
   await expect(page.locator("html")).toHaveAttribute("lang", /ar|en/);
 }
 

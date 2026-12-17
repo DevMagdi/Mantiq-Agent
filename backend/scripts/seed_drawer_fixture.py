@@ -46,11 +46,16 @@ async def main() -> None:
 
         invites = list((await session.execute(select(RFQSupplier))).scalars().all())
         if not invites:  # the demo tenant exists but has no RFQ yet
+            # Say which path was taken: a green run that only worked because of this fallback will
+            # fail on the next database, and the log is the only place that distinction shows up.
+            print("seed_drawer_fixture: no invites in the demo tenant, running seed_demo (fallback)", flush=True)
             from app.services.seed import seed_demo
 
             await seed_demo(session, tenant, demo_password="Demo!Pilot2026")
             await session.commit()
             invites = list((await session.execute(select(RFQSupplier))).scalars().all())
+        else:
+            print(f"seed_drawer_fixture: using the demo seed's invites (invite path), {len(invites)} found", flush=True)
 
         fixtures = []
         # Two fixtures: one for the Arabic screenshot of the undecided state, one that the English
