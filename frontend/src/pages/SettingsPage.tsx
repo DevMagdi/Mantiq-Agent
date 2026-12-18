@@ -82,7 +82,9 @@ function ApiKeys({ lang }: { lang: AppLang }) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const [name, setName] = useState("");
-  const [scopes, setScopes] = useState("read");
+  // The API's default when scopes are omitted, pre-filled so a human form does not mint a key that
+  // can do nothing by leaving the field blank: `[]` now means exactly that, on purpose.
+  const [scopes, setScopes] = useState("po:read");
   const [created, setCreated] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null);

@@ -5,7 +5,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Body, Depends, File, Query, Response, UploadFile
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -357,18 +357,11 @@ async def list_api_keys(ctx: Context = Depends(require("admin:api_keys"))):
 class ApiKeyIn(BaseModel):
     # `api_key.name` is varchar(120); the same overflow as `tenant.name` above, and the same fix.
     name: str = Field(min_length=1, max_length=120)
+    #: Omitted means the default read scope; an explicit `[]` means a key that may do nothing, and it
+    #: is stored as it was sent. The previous validator turned `[]` into the default, which argued
+    #: that an empty list is not "no scopes wanted" and then granted one - the same silent grant this
+    #: surface exists to remove. `honoured` reports which of the two a key actually is.
     scopes: list[str] = Field(default_factory=lambda: [api_keys.DEFAULT_SCOPE])
-
-    @field_validator("scopes")
-    @classmethod
-    def _never_scopeless(cls, value: list[str]) -> list[str]:
-        """An explicit empty list is not "no scopes wanted", it is a key that can do nothing.
-
-        The form sends [] when the field is left empty, which silently overrode the default. A
-        scopeless key would authenticate and then authorise nothing, so the empty list is normalised
-        here rather than stored.
-        """
-        return value or [api_keys.DEFAULT_SCOPE]
 
 
 @router.get("/api-key-scopes", summary="The scopes an API key may hold")
@@ -398,14 +391,20 @@ async def create_api_key(payload: ApiKeyIn, ctx: Context = Depends(require("admi
                 actor_label=ctx.user.email, entity_type="api_key", entity_id=key.id,
                 after={"name": key.name, "scopes": payload.scopes})
     await ctx.session.commit()
-    return {"id": key.id, "api_key": raw, "honoured": True, "scopes": payload.scopes,
+    honoured = bool(set(payload.scopes) & api_keys.API_KEY_SCOPES)
+    note = ("Send it as the X-API-Key header. It reads only what its scopes allow, and a "
+            "revocation takes effect on the next request. It cannot be shown again. A key "
+            "minted before the scope catalogue existed may hold `read`, which no route "
+            "honours: mint a new key with a scope from /api/v1/api-key-scopes.")
+    if not honoured:
+        note = ("This key holds no scope the API honours, so it can read nothing: every request "
+                "carrying it is refused. Mint another with a scope from /api/v1/api-key-scopes. "
+                "It cannot be shown again.")
+    return {"id": key.id, "api_key": raw, "honoured": honoured, "scopes": payload.scopes,
             "header": "X-API-Key",
             "endpoints": ["/api/v1/machine/whoami", "/api/v1/machine/purchase-orders",
                           "/api/v1/machine/budgets"],
-            "note": ("Send it as the X-API-Key header. It reads only what its scopes allow, and a "
-                     "revocation takes effect on the next request. It cannot be shown again. A key "
-                     "minted before the scope catalogue existed may hold `read`, which no route "
-                     "honours: mint a new key with a scope from /api/v1/api-key-scopes.")}
+            "note": note}
 
 
 @router.delete("/api-keys/{key_id}", summary="Revoke an API key")

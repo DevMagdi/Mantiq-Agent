@@ -133,3 +133,19 @@ async def test_a_key_reaches_the_machine_surface_and_no_other_route(client, admi
 
     # The session-authenticated routes are unaffected: the key changed nothing about them.
     assert (await client.get("/api/v1/api-keys", headers=admin["headers"])).status_code == 200
+
+
+async def test_a_key_minted_with_no_scopes_authenticates_nothing(client, admin):
+    """`scopes: []` is a request for a key that may do nothing, and that is what it gets.
+
+    It is stored empty, reported `honoured: false`, and every request carrying it is refused. The
+    alternative - quietly granting the default read scope - is the silent grant this branch removes
+    everywhere else, and it would leave a client believing it had asked for nothing.
+    """
+    created = await client.post("/api/v1/api-keys", headers=admin["headers"],
+                                json={"name": "no scopes", "scopes": []})
+    assert created.status_code == 201, created.text
+    assert created.json()["honoured"] is False, created.text
+    refused = await client.get("/api/v1/machine/whoami", headers=_auth(created.json()["api_key"]))
+    assert refused.status_code == 403, (
+        "a valid key with no honoured scope is a permissions problem, not a credential one")

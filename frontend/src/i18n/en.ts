@@ -568,7 +568,7 @@ const en: typeof ar = {
     keyName: "Key name",
     keyNameHint: "ERP integration",
     scopes: "Scopes",
-    scopesHint: "read, write",
+    scopesHint: "po:read, budget:read, pr:read - read-only; blank mints a key that can do nothing",
     prefix: "Prefix",
     revoke: "Revoke",
     keyRevoked: "Key revoked.",

@@ -239,8 +239,13 @@ async def test_a_new_api_key_says_how_to_use_it_and_is_honoured(client, admin):
     assert "next request" in body["note"], body
 
 
-async def test_an_empty_scope_list_becomes_the_default_scope_rather_than_a_scopeless_key(client, admin):
-    """The form sends [] when the field is blank; that must not mint a key that can do nothing."""
+async def test_an_empty_scope_list_is_stored_as_empty_and_says_it_is_not_honoured(client, admin):
+    """An explicit [] asks for a key that may do nothing, so it gets exactly that.
+
+    The previous validator turned [] into the default read scope: it argued that an empty list is not
+    "no scopes wanted" and then granted one, which is the silent grant this surface exists to remove.
+    Omitted scopes still take the default; `honoured` tells the two apart.
+    """
     from sqlalchemy import select
     from tenant_db import bound_session
 
@@ -249,11 +254,17 @@ async def test_an_empty_scope_list_becomes_the_default_scope_rather_than_a_scope
     created = await client.post("/api/v1/api-keys", headers=admin["headers"],
                                 json={"name": "Blank scopes", "scopes": []})
     assert created.status_code in {200, 201}
+    assert created.json()["honoured"] is False, created.text
+    assert created.json()["scopes"] == [], created.text
     async with bound_session(slug="nile") as session:
         row = (await session.execute(
             select(ApiKey).where(ApiKey.id == created.json()["id"])
         )).scalar_one()
-        assert row.scopes == ["po:read"]
+        assert row.scopes == []
+
+    omitted = await client.post("/api/v1/api-keys", headers=admin["headers"], json={"name": "Defaulted"})
+    assert omitted.json()["honoured"] is True, omitted.text
+    assert omitted.json()["scopes"] == ["po:read"], omitted.text
 
 
 async def test_llm_config_requires_admin_permission_and_accepts_override(client, admin, manager):

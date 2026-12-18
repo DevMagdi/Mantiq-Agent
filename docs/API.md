@@ -686,7 +686,9 @@ A key minted at `POST /api/v1/api-keys` is presented as the `X-API-Key` header a
 `GET /api/v1/machine/whoami` (no scope; the key's tenant, scopes and budget enforcement state),
 `GET /api/v1/machine/purchase-orders` (scope `po:read`) and `GET /api/v1/machine/budgets`
 (scope `budget:read`). Scopes come from a closed, read-only catalogue published at
-`GET /api/v1/api-key-scopes`; anything else is a 422 `api_key_scope_refused`. A missing, unknown or
+`GET /api/v1/api-key-scopes`; anything else is a 422 `api_key_scope_refused`. Omitting `scopes` takes
+the default read scope; sending `[]` mints a key that may do nothing, is stored empty, and is refused
+on every request - `honoured` in the create response and in the list says which of the two a key is. A missing, unknown or
 revoked key answers 401 with one message; a valid key without the scope answers 403 with
 `required_scope`. Revocation (`DELETE /api/v1/api-keys/{id}`) is checked on every request, so the next
 request carrying that key is refused.

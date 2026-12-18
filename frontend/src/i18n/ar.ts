@@ -565,7 +565,7 @@ const ar = {
     keyName: "اسم المفتاح",
     keyNameHint: "تكامل ERP",
     scopes: "الصلاحيات",
-    scopesHint: "read, write",
+    scopesHint: "po:read، budget:read، pr:read - للقراءة فقط؛ اتركه فارغًا لتحصل على مفتاح لا يقرأ شيئًا",
     prefix: "البادئة",
     revoke: "إلغاء المفتاح",
     keyRevoked: "تم إلغاء المفتاح.",
