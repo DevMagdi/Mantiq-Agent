@@ -306,10 +306,18 @@ jobs:
           echo "--- seed the demo tenant"
           # seed-demo's report carries the demo password (published in README.md, but still a
           # password): project it out instead of printing the CLI's raw output.
-          owner procureai seed-demo > /tmp/seed-nile.json 2>&1
+          #
+          # stderr goes to its own file, never into the JSON. The seed tells the truth on stderr -
+          # "message not delivered (not_configured, ): No email mailbox is configured..." for every
+          # invitation the demo stack cannot send - and merging that into the report made jq fail on
+          # the word "message" while the product was behaving correctly. The err file is printed
+          # below so the honest line stays visible where someone will read it.
+          owner procureai seed-demo > /tmp/seed-nile.json 2>/tmp/seed-nile.err
+          cat /tmp/seed-nile.err
           jq -c 'del(.demo_password)' /tmp/seed-nile.json
           owner procureai create-tenant "E2E Two" e2e-two
-          owner procureai seed-demo --slug e2e-two > /tmp/seed-two.json 2>&1
+          owner procureai seed-demo --slug e2e-two > /tmp/seed-two.json 2>/tmp/seed-two.err
+          cat /tmp/seed-two.err
           jq -c 'del(.demo_password)' /tmp/seed-two.json
 
       # verification-drawer.spec.ts reads `frontend/e2e/.seeded-rfq.json` at module scope and aborts
