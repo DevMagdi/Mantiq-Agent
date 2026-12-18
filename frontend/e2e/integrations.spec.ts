@@ -39,6 +39,8 @@ test.describe("integrations", () => {
     await expect(
       page.getByText(/^(Live|Sandbox|Not configured|Error|Disabled|يعمل فعليًا|بيئة تجريبية|غير مضبوط|خطأ|معطّل)$/).first(),
     ).toBeVisible();
+    // Email is not a card here any more: it is one mailbox, configured once on the admin screen.
+    await expect(page.getByText(/^Email$|^البريد الإلكتروني$/)).toHaveCount(0);
     expect(errors, "console errors on the integrations screen").toEqual([]);
   });
 
@@ -65,40 +67,83 @@ test.describe("integrations", () => {
       headers: { authorization: `Bearer ${token}` },
     });
   });
+});
 
-  test("disabling a provider hands traffic back and the badge changes", async ({ page }) => {
+/**
+ * The mailbox, on the screen that now owns it.
+ *
+ * This case used to live on the Integrations tab and toggle an `email` card there. Email stopped being
+ * an integrations kind on purpose — a second SMTP form beside the tenant's real sender is what let a
+ * tenant believe mail was configured when it was not — so the same behaviour is asserted where the
+ * mailbox actually lives: Admin → Outgoing email. That screen has no Disable/Enable buttons; the
+ * switch is the "Sending enabled" checkbox saved with the form, and the badge is the screen's own
+ * status text, so the spec drives the control the product has.
+ */
+test.describe("outgoing email", () => {
+  test("disabling the sender stops mail and the badge changes", async ({ page }) => {
     await login(page, DEMO.admin);
-    await openIntegrations(page);
     const token = await apiToken(page);
 
-    // Configure a complete-but-unreachable SMTP box straight through the API, so the screen has a
-    // tenant-owned row to toggle.
-    await page.request.put("/api/v1/integrations/email", {
+    // A complete-but-unreachable mailbox straight through the API: the screen needs a saved sender to
+    // toggle, and nothing here asserts reachability.
+    await page.request.put("/api/v1/admin/email-config", {
       headers: { authorization: `Bearer ${token}` },
       data: {
-        provider: "smtp",
-        config: { host: "127.0.0.1", port: "1", from_address: "rfq@nile.example.com" },
-        secrets: {},
+        host: "127.0.0.1",
+        port: 1,
+        from_address: "rfq@nile.example.com",
+        from_name: "شركة النيل",
+        username: "",
+        auth_type: "password",
+        secret: "",
+        use_tls: false,
         enabled: true,
       },
     });
-    await page.reload();
-    await page.getByRole("tab", { name: /Integrations|التكاملات/ }).click();
 
-    const emailCard = page.locator("section.card").filter({ hasText: /^Email|البريد الإلكتروني/ });
-    await emailCard.getByRole("button", { name: /Disable|تعطيل/ }).click();
-    await expect(emailCard.getByText(/Disabled|معطّل/)).toBeVisible();
+    await page.goto("/admin");
+    await page.getByRole("tab", { name: /Outgoing email|البريد الصادر/ }).click();
 
-    await emailCard.getByRole("button", { name: /Enable|تفعيل/ }).click();
-    await expect(emailCard.getByText(/Live|يعمل فعليًا/)).toBeVisible();
+    const panel = page.locator("section.card").filter({ hasText: /Outgoing email|البريد الصادر/ }).first();
+    const sending = panel.getByLabel(/Sending enabled|الإرسال مفعّل/);
+    await expect(panel.getByText(/Sender ready|المرسل جاهز/)).toBeVisible();
+    await expect(sending).toBeChecked();
 
-    // The badge is honest about configuration, not about reachability: only the Test button makes a
-    // real vendor call. This box is deliberately unreachable, so the probe must report Error.
-    await emailCard.getByRole("button", { name: /Test connection|اختبار الاتصال/ }).click();
-    await expect(emailCard.getByText(/Error|خطأ/).first()).toBeVisible({ timeout: 30_000 });
-
-    await page.request.delete("/api/v1/integrations/email", {
+    // Off: the badge says sending is disabled, and the API agrees — traffic has nothing to leave with.
+    await sending.uncheck();
+    await panel.getByRole("button", { name: /^Save$|^حفظ$/ }).click();
+    await expect(
+      panel.getByText(/Sender saved, sending disabled|المرسل محفوظ لكن الإرسال معطّل/),
+    ).toBeVisible();
+    const off = await page.request.get("/api/v1/admin/email-config", {
       headers: { authorization: `Bearer ${token}` },
+    });
+    expect((await off.json()).enabled, "the saved sender must be disabled").toBe(false);
+
+    // On again: the same badge returns to ready, so the switch is real in both directions.
+    await sending.check();
+    await panel.getByRole("button", { name: /^Save$|^حفظ$/ }).click();
+    await expect(panel.getByText(/Sender ready|المرسل جاهز/)).toBeVisible();
+    const on = await page.request.get("/api/v1/admin/email-config", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect((await on.json()).enabled, "the saved sender must be enabled again").toBe(true);
+
+    // Leave the demo tenant with the sender switched off: this suite shares one tenant, and a live
+    // mailbox pointed at a closed port would make every later spec's send attempt wait for it.
+    await page.request.put("/api/v1/admin/email-config", {
+      headers: { authorization: `Bearer ${token}` },
+      data: {
+        host: "127.0.0.1",
+        port: 1,
+        from_address: "rfq@nile.example.com",
+        from_name: "شركة النيل",
+        username: "",
+        auth_type: "password",
+        secret: "",
+        use_tls: false,
+        enabled: false,
+      },
     });
   });
 });

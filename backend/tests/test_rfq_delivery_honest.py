@@ -8,6 +8,7 @@ the message row, not on the invitation, not on the RFQ board, not in the API, no
 from __future__ import annotations
 
 import email
+import os
 import socketserver
 import threading
 import uuid
@@ -17,7 +18,8 @@ from pathlib import Path
 import pytest
 from smtp_sink import SmtpSink
 from sqlalchemy import select
-from tenant_db import bound_session
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from tenant_db import bind, bound_session, tenant_id_for
 
 from app.core.config import settings
 from app.db.models.entities import (
@@ -642,9 +644,8 @@ async def test_a_call_script_is_a_manual_outcome_rather_than_an_unreachable_chan
 
 
 # ------------------------------------------------------------------ the one-time correction
-async def test_the_backfill_clears_a_message_the_fake_adapter_stamped_sent():
-    """Rows written before this fix are corrected by migration 0044, not left with green ticks."""
-
+def _migration_0044():
+    """The migration module itself, so the replay below runs its own statements and not a copy."""
     import importlib.util
 
     path = Path(__file__).resolve().parents[1] / "migrations" / "versions" / (
@@ -652,57 +653,94 @@ async def test_the_backfill_clears_a_message_the_fake_adapter_stamped_sent():
     spec = importlib.util.spec_from_file_location("backfill", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
 
-    async with bound_session(slug="nile") as session:
-        scene = await _scene(session)
-        thread_id = "thread-legacy"
-        session.add(ChannelMessage(
-            tenant_id=scene["tenant"].id, thread_id=thread_id, rfq_id=scene["rfq"].id,
-            supplier_id=scene["supplier"].id, direction="outbound", channel="email",
-            subject="RFQ", body="legacy", status="sent", delivery_status="sent",
-            sent_at=datetime.now(UTC), provider_message_id="email_4ce6c429b7250be6"))
-        scene["invitation"].sent_at = datetime.now(UTC)
-        scene["invitation"].comm_status = "sent"
-        await session.flush()
 
-        from app.services.channels import comm_status_for
+async def test_the_backfill_clears_a_message_the_fake_adapter_stamped_sent():
+    """Rows written before this fix are corrected by migration 0044, not left with green ticks.
 
-        legacy = (await session.execute(
-            select(ChannelMessage).where(ChannelMessage.rfq_id == scene["rfq"].id)
-        )).scalars().one()
-        session.add(ChannelEvent(tenant_id=scene["tenant"].id, rfq_id=scene["rfq"].id,
-                                 supplier_id=scene["supplier"].id, thread_id=thread_id,
-                                 message_id=legacy.id, channel="email", kind="sent"))
-        await session.flush()
-        assert comm_status_for(scene["invitation"], [legacy]) == "sent"
+    The replay runs on the owner connection where the run has one. Migration 0044 is owner-level DML
+    by nature - it is `UPDATE channel_event`, and migrations 0016 and 0019 revoke UPDATE and DELETE on
+    that table from `procureai_app` because the conversation trail is append-only for the application
+    role. Replaying it inside a bound application session therefore asks the product to break a
+    promise it keeps on purpose, and PostgreSQL answers `permission denied for table channel_event`.
+    A migration is not the application role's work, so the statements run on the DSN the migrations
+    run on, in the same transaction as the scene they correct, and roll back with it.
 
-        for statement in module.statements():
-            await session.execute(statement)
-        await session.flush()
-        await session.refresh(legacy)
-        await session.refresh(scene["invitation"])
-        assert legacy.status == "not_sent" and legacy.delivery_status == "not_configured"
-        assert legacy.sent_at is None and legacy.provider_message_id == ""
-        assert scene["invitation"].sent_at is None
-        assert comm_status_for(scene["invitation"], [legacy]) == "not_sent"
-        events = list((await session.execute(
-            select(ChannelEvent).where(ChannelEvent.message_id == legacy.id)
-        )).scalars().all())
-        assert [event.kind for event in events] == ["not_sent"], [e.kind for e in events]
+    On SQLite there is no owner to cross to - one role, no privileges, no policies - so the bound
+    application session replays them, which is safe there and only there.
+    """
 
-        # A message a real transport accepted is untouched.
-        real = ChannelMessage(
-            tenant_id=scene["tenant"].id, thread_id=thread_id, rfq_id=scene["rfq"].id,
-            supplier_id=scene["supplier"].id, direction="outbound", channel="email",
-            subject="RFQ", body="real", status="sent", delivery_status="sent",
-            sent_at=datetime.now(UTC), provider_message_id="<20261218.abc@nile.example.com>")
-        session.add(real)
-        await session.flush()
-        for statement in module.statements():
-            await session.execute(statement)
-        await session.flush()
-        await session.refresh(real)
-        assert real.status == "sent" and real.delivery_status == "sent"
-        # Rolled back on purpose: the migration's statements are global, and a test must not rewrite
-        # anything but the rows it created.
-        await session.rollback()
+    module = _migration_0044()
+    owner_url = os.environ.get("OWNER_DATABASE_URL", "")
+    if not owner_url:
+        async with bound_session(slug="nile") as session:
+            await _assert_the_backfill_corrects_the_legacy_rows(session, module)
+        return
+
+    engine = create_async_engine(owner_url)
+    try:
+        async with AsyncSession(engine) as session:
+            # Bound, not unbound: the owner bypasses the policies, but the harness's write guard still
+            # refuses a tenant-scoped write on a session with no tenant, and these rows do belong to
+            # one. Binding keeps the scene scoped to the tenant it belongs to.
+            await bind(session, await tenant_id_for("nile"))
+            await _assert_the_backfill_corrects_the_legacy_rows(session, module)
+    finally:
+        await engine.dispose()
+
+
+async def _assert_the_backfill_corrects_the_legacy_rows(session, module) -> None:  # noqa: ANN001
+    """The scene, the replay and every assertion, on whichever connection the test opened."""
+    scene = await _scene(session)
+    thread_id = "thread-legacy"
+    session.add(ChannelMessage(
+        tenant_id=scene["tenant"].id, thread_id=thread_id, rfq_id=scene["rfq"].id,
+        supplier_id=scene["supplier"].id, direction="outbound", channel="email",
+        subject="RFQ", body="legacy", status="sent", delivery_status="sent",
+        sent_at=datetime.now(UTC), provider_message_id="email_4ce6c429b7250be6"))
+    scene["invitation"].sent_at = datetime.now(UTC)
+    scene["invitation"].comm_status = "sent"
+    await session.flush()
+
+    from app.services.channels import comm_status_for
+
+    legacy = (await session.execute(
+        select(ChannelMessage).where(ChannelMessage.rfq_id == scene["rfq"].id)
+    )).scalars().one()
+    session.add(ChannelEvent(tenant_id=scene["tenant"].id, rfq_id=scene["rfq"].id,
+                             supplier_id=scene["supplier"].id, thread_id=thread_id,
+                             message_id=legacy.id, channel="email", kind="sent"))
+    await session.flush()
+    assert comm_status_for(scene["invitation"], [legacy]) == "sent"
+
+    for statement in module.statements():
+        await session.execute(statement)
+    await session.flush()
+    await session.refresh(legacy)
+    await session.refresh(scene["invitation"])
+    assert legacy.status == "not_sent" and legacy.delivery_status == "not_configured"
+    assert legacy.sent_at is None and legacy.provider_message_id == ""
+    assert scene["invitation"].sent_at is None
+    assert comm_status_for(scene["invitation"], [legacy]) == "not_sent"
+    events = list((await session.execute(
+        select(ChannelEvent).where(ChannelEvent.message_id == legacy.id)
+    )).scalars().all())
+    assert [event.kind for event in events] == ["not_sent"], [e.kind for e in events]
+
+    # A message a real transport accepted is untouched.
+    real = ChannelMessage(
+        tenant_id=scene["tenant"].id, thread_id=thread_id, rfq_id=scene["rfq"].id,
+        supplier_id=scene["supplier"].id, direction="outbound", channel="email",
+        subject="RFQ", body="real", status="sent", delivery_status="sent",
+        sent_at=datetime.now(UTC), provider_message_id="<20261218.abc@nile.example.com>")
+    session.add(real)
+    await session.flush()
+    for statement in module.statements():
+        await session.execute(statement)
+    await session.flush()
+    await session.refresh(real)
+    assert real.status == "sent" and real.delivery_status == "sent"
+    # Rolled back on purpose: the migration's statements are global, and a test must not rewrite
+    # anything but the rows it created.
+    await session.rollback()
