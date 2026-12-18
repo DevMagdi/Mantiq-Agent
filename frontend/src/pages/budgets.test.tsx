@@ -338,6 +338,8 @@ describe("requisition coding", () => {
     coded: false,
     locked: false,
     budget: null,
+    enforcement: { mode: "off", source: "deployment_default", enforced: false, effect: "records_only" },
+    commitment: { committed: false },
   };
 
   it("shows the envelope the coding resolves to, and warns before the request goes over it", async () => {

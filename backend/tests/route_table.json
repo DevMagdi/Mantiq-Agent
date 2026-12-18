@@ -903,6 +903,20 @@
     "app.api.v1.budget.scope_options"
   ],
   [
+    "/budgets/enforcement",
+    [
+      "GET"
+    ],
+    "app.api.v1.budget.get_enforcement"
+  ],
+  [
+    "/budgets/enforcement",
+    [
+      "PATCH"
+    ],
+    "app.api.v1.budget.set_enforcement"
+  ],
+  [
     "/budgets/{budget_id}",
     [
       "GET"
@@ -1477,6 +1491,13 @@
     "app.api.v1.admin.list_api_keys"
   ],
   [
+    "/api-key-scopes",
+    [
+      "GET"
+    ],
+    "app.api.v1.admin.api_key_scopes"
+  ],
+  [
     "/api-keys",
     [
       "POST"
@@ -1727,5 +1748,26 @@
       "POST"
     ],
     "app.api.v1.admin_email.test_email_config"
+  ],
+  [
+    "/machine/whoami",
+    [
+      "GET"
+    ],
+    "app.api.v1.machine.whoami"
+  ],
+  [
+    "/machine/purchase-orders",
+    [
+      "GET"
+    ],
+    "app.api.v1.machine.purchase_orders"
+  ],
+  [
+    "/machine/budgets",
+    [
+      "GET"
+    ],
+    "app.api.v1.machine.budgets"
   ]
 ]

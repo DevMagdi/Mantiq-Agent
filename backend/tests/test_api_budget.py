@@ -88,7 +88,18 @@ async def test_an_over_budget_requisition_is_refused_when_enforcement_is_on(clie
 
     response = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
     assert response.status_code == 409, response.text
-    assert "exceeds budget" in response.json()["detail"]
+    body = response.json()
+    # The refusal has to be actionable at the moment it happens: the code a screen translates, the
+    # numbers a buyer acts on (requested and remaining), the envelope, and the remedies that fix it.
+    assert body["code"] == "budget_exceeded", body
+    assert body["requested"] == "5000.0000", body
+    assert body["available"] == "1000.0000", body
+    assert body["shortfall"] == "4000.0000", body
+    assert body["budget_code"].startswith("B-"), body
+    assert {remedy["action"] for remedy in body["remedies"]} == {"grant_override", "raise_cap"}
+    assert body["mode"] == "enforce", body
+    assert "5000.0000" in body["detail"] and "1000.0000" in body["detail"], (
+        "the sentence a person reads carries the numbers too")
 
     assert await _ledger(budget_id) == [], "a refused requisition must not move the ledger"
 
@@ -114,14 +125,30 @@ async def test_the_same_requisition_is_recorded_but_not_refused_with_enforcement
     assert entries[0].amount == Decimal("5000.0000")
 
 
-async def test_an_uncoded_requisition_is_untouched(client, requester, monkeypatch):
+async def test_an_uncoded_requisition_is_refused_when_enforced_and_untouched_when_off(
+        client, requester, monkeypatch):
+    """A budget you cannot identify is a budget you cannot check, so an enforced tenant is told so.
+
+    With enforcement off the same requisition is untouched, which is what keeps an install that never
+    turns budgets on behaving exactly as it did.
+    """
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "budget_enforcement_enabled", True, raising=False)
     pr_id = await _requisition(client, requester)
     response = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
-    assert response.status_code == 200, response.text
-    assert response.json()["budget"] is None
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["code"] == "budget_uncoded", body
+    assert body["cost_center_id"] is None and body["category_code"] is None, body
+    assert [remedy["action"] for remedy in body["remedies"]] == ["code_document"], body
+    assert body["remedies"][0]["endpoint"].endswith(f"/requests/{pr_id}/coding"), body
+
+    monkeypatch.setattr(settings, "budget_enforcement_enabled", False, raising=False)
+    again = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
+    assert again.status_code == 200, again.text
+    assert again.json()["budget"]["recorded_only"] is True, again.text
+    assert again.json()["budget"]["not_recorded"] == "uncoded", again.text
 
 
 @pytest.mark.parametrize("enforcement", [True, False])
@@ -630,10 +657,13 @@ async def test_an_order_above_the_grant_ceiling_is_refused_with_the_gap(client, 
                                                                       buyer, monkeypatch):
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="1000",
                                    requisition="1200", unit_price="1500", grant="1200")
-    with pytest.raises(budget_service.BudgetExceeded) as raised:
+    with pytest.raises(budget_service.BudgetRefused) as raised:
         await _award(fixture)
     message = str(raised.value)
+    assert raised.value.code == "budget_exceeded", message
     assert "exceeds the grant" in message and "needs its own grant" in message, message
+    assert raised.value.detail["grant_ceiling"] == "1200.0000", raised.value.detail
+    assert raised.value.detail["shortfall"] == "300.0000", raised.value.detail
     async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id,
                                                   fixture["budget_id"])
@@ -648,10 +678,12 @@ async def test_an_award_with_no_grant_and_no_room_fails_loudly(client, requester
     """The silent swallow: the order used to be issued with no commitment at all."""
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="1000",
                                    requisition="900", unit_price="1000", grant=None)
-    with pytest.raises(budget_service.BudgetExceeded) as raised:
+    with pytest.raises(budget_service.BudgetRefused) as raised:
         await _award(fixture)
     message = str(raised.value)
-    assert "cannot be committed" in message and "short" in message, message
+    assert raised.value.code == "budget_exceeded", message
+    assert "short" in message, message
+    assert raised.value.detail["remedies"], raised.value.detail
     entries = await _ledger(fixture["budget_id"])
     assert not [entry for entry in entries if entry.ref_type == "purchase_order"], \
         [entry.kind for entry in entries]

@@ -104,6 +104,14 @@ export type ScopeOptions = {
   categories: { code: string; name: string; name_ar: string }[];
 };
 
+/** Whether this tenant refuses an over-budget commitment, and which layer decided. */
+export type EnforcementState = {
+  mode: "off" | "enforce";
+  source: "tenant" | "deployment_default";
+  enforced: boolean;
+  effect: "records_only" | "refuses_over_cap";
+};
+
 export type RequisitionCoding = BudgetScope & {
   pr_id: string;
   code: string;
@@ -113,4 +121,7 @@ export type RequisitionCoding = BudgetScope & {
   coded: boolean;
   locked: boolean;
   budget: Budget | null;
+  /** The state the numbers are read under: without it "exceeds by X" reads as a block that is not there. */
+  enforcement: EnforcementState;
+  commitment: { committed: boolean };
 };

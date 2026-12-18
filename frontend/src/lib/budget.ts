@@ -21,6 +21,11 @@ const KNOWN_ERRORS = new Set([
   "budget_unknown_category",
   "requisition_already_committed",
   "budget_rule",
+  "budget_exceeded",
+  "budget_uncoded",
+  "budget_no_envelope",
+  "budget_amount_missing",
+  "budget_unknown_mode",
 ]);
 
 /** A translated sentence for a budget refusal, never the server's raw detail. */

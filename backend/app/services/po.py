@@ -82,9 +82,11 @@ async def _harden_budget(session: AsyncSession, tenant: Tenant, rfq: RFQ, po: Pu
                          created_by: str | None) -> None:
     """A PO hardens the commitment: the requisition's reservation becomes a PO commitment.
 
-    Silent when the requisition is not coded to a budget, and silent when the cap is breached with
-    the feature off (the movement is recorded; nothing is refused), so the award path is unchanged
-    for an install that does not run budgets.
+    Through the same gate as the requisition itself (`budget.commit_document`), so an order is never
+    issued with its money held by nothing. With enforcement off for the tenant nothing is refused and
+    the movement is recorded; with it on, the refusal is the structured one - the envelope, the
+    numbers and the remedies - and the one way past it is the grant the need itself was approved on,
+    up to the ceiling that grant named.
     """
     from app.services import budget as budget_service
 
@@ -92,62 +94,77 @@ async def _harden_budget(session: AsyncSession, tenant: Tenant, rfq: RFQ, po: Pu
         select(PurchaseRequisition).where(PurchaseRequisition.id == rfq.pr_id)
     )).scalar_one_or_none() if rfq.pr_id else None
     if not pr:
+        # An order with no requisition behind it has no scope to charge, so nothing can check it. It
+        # used to return here, which made "no requisition" a way to issue an order no budget ever saw.
+        state = budget_service.enforcement_state(tenant)
+        if state["enforced"]:
+            raise budget_service.BudgetRefused(
+                f"Order {po.code} has no requisition behind it, so it is charged to no budget. "
+                f"Budget enforcement is on for tenant {tenant.slug}.",
+                code="budget_uncoded",
+                detail={"mode": state["mode"], "source": state["source"],
+                        "document": f"order {po.code}", "remedies": [
+                            {"action": "issue_from_requisition", "permission": "rfq:create",
+                             "note": "an order is charged through the requisition it comes from"}]},
+            )
         return
     budget = await budget_service.resolve_for(session, tenant, cost_center_id=pr.cost_center_id,
                                               category_code=pr.category_code)
-    if not budget:
-        return
-    decision = await budget_service.check_and_commit(
-        session, tenant, budget, amount=po.amount, currency=po.currency,
-        ref_type="purchase_order", ref_id=po.id, actor_type="user", actor_id=created_by,
-        reason=f"PO {po.code}",
-    )
-    if not decision["allowed"]:
-        # A refused commitment is never swallowed: issuing an order whose money is held by nothing is
-        # the worst of the possible outcomes, because the ledger then says the spend is uncommitted.
-        # The one way past the refusal is the grant the need itself was approved on, and only up to
-        # the ceiling that grant named.
+    try:
+        decision = await budget_service.commit_document(
+            session, tenant, ref_type="purchase_order", ref_id=po.id, amount=po.amount,
+            currency=po.currency, cost_center_id=pr.cost_center_id,
+            category_code=pr.category_code, actor_type="user", actor_id=created_by,
+            reason=f"PO {po.code}", label=f"order {po.code}",
+        )
+    except budget_service.BudgetRefused as refused:
+        # The one way past an over-cap refusal is the grant the requisition was approved on, and only
+        # up to the ceiling that grant named. Any other refusal stands as it was raised.
+        if refused.code != "budget_exceeded" or budget is None:
+            raise
         inherited = await budget_service.find_override(session, tenant, budget,
                                                        ref_type="requisition", ref_id=pr.id)
-        if inherited:
-            granted = numbers.parse_decimal(inherited["amount"]) or Decimal("0")
-            granted_rate = await budget_service.get_fx_rate(
-                session, inherited["currency"], budget.currency, tenant_id=tenant.id)
-            ceiling = numbers.money(granted * granted_rate)
-            if ceiling >= numbers.money(po.amount * await budget_service.get_fx_rate(
-                    session, po.currency, budget.currency, tenant_id=tenant.id)):
-                decision = await budget_service.override_commit(
-                    session, tenant, budget, amount=po.amount, ref_type="purchase_order",
-                    ref_id=po.id, currency=po.currency, actor_id=inherited["granted_by"],
-                    reason=f"within the requisition grant ({granted} {inherited['currency']}): "
-                           f"{inherited['reason']}",
-                )
-            else:
-                raise budget_service.BudgetExceeded(
-                    f"Order {po.code} for {po.amount} {po.currency} exceeds the grant on "
-                    f"requisition {pr.code} ({ceiling} {budget.currency}) by "
-                    f"{numbers.money(numbers.money(po.amount) - ceiling)}: it needs its own grant.",
-                    code="budget_rule",
-                )
-        else:
-            raise budget_service.BudgetExceeded(
-                f"Order {po.code} for {po.amount} {po.currency} cannot be committed: budget "
-                f"{budget.code} has {decision['state']['available']} {budget.currency} available and "
-                f"is short {decision['shortfall']}. A budget override with a reason is required.",
-                code="budget_rule",
-            )
-    # The reservation on the requisition is now carried by the order, not both.
-    if pr.total_estimate and pr.total_estimate > 0:
-        try:
-            await budget_service.release(session, tenant, budget, amount=pr.total_estimate,
-                                         currency=pr.currency, ref_type="requisition", ref_id=pr.id,
-                                         actor_type="system", reason=f"hardened into {po.code}")
-        except budget_service.BudgetError:
-            log.warning("could not release requisition %s reservation on budget %s", pr.id, budget.id)
+        if not inherited:
+            raise
+        granted = numbers.parse_decimal(inherited["amount"]) or Decimal("0")
+        granted_rate = await budget_service.get_fx_rate(
+            session, inherited["currency"], budget.currency, tenant_id=tenant.id)
+        ceiling = numbers.money(granted * granted_rate)
+        rate = await budget_service.get_fx_rate(session, po.currency, budget.currency,
+                                               tenant_id=tenant.id)
+        if ceiling < numbers.money(po.amount * rate):
+            needed = numbers.money(po.amount * rate)
+            raise budget_service.BudgetRefused(
+                f"Order {po.code} for {po.amount} {po.currency} exceeds the grant on requisition "
+                f"{pr.code} ({ceiling} {budget.currency}) by {numbers.money(needed - ceiling)}: it "
+                "needs its own grant.",
+                code="budget_exceeded",
+                detail={**refused.detail, "document": f"order {po.code}",
+                        "grant_ceiling": str(ceiling), "grant_source": f"requisition {pr.code}",
+                        "shortfall": str(numbers.money(needed - ceiling))},
+            ) from refused
+        decision = await budget_service.override_commit(
+            session, tenant, budget, amount=po.amount, ref_type="purchase_order",
+            ref_id=po.id, currency=po.currency, actor_id=inherited["granted_by"],
+            reason=f"within the requisition grant ({granted} {inherited['currency']}): "
+                   f"{inherited['reason']}",
+        )
+    # The reservation on the requisition is now carried by the order, not both. What is released is
+    # what the ledger says the requisition still holds, not the estimate as it reads now: the estimate
+    # can have been edited since the commitment was made, and releasing the wrong number leaves either
+    # a reservation nobody will ever use or a hole in the envelope.
+    try:
+        await budget_service.release_document(session, tenant, cost_center_id=pr.cost_center_id,
+                                              category_code=pr.category_code,
+                                              ref_type="requisition", ref_id=pr.id,
+                                              reason=f"hardened into {po.code}")
+    except budget_service.BudgetError:
+        log.warning("could not release requisition %s reservation on budget %s", pr.id,
+                    budget.id if budget else pr.id)
     await audit(session, tenant_id=tenant.id, action="budget.po_committed", actor_id=created_by,
-                entity_type="budget", entity_id=budget.id,
+                entity_type="budget", entity_id=budget.id if budget else po.id,
                 after={"po_id": po.id, "decision": budget_service.jsonable(decision),
-                       "enforced": decision.get("enforced", True),
+                       "mode": decision.get("mode"),
                        "inherited_grant": decision.get("overridden", False)})
 
 

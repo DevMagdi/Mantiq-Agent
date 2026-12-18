@@ -59,6 +59,20 @@ class BudgetExceeded(BudgetError):
     """The movement would take the budget past its cap."""
 
 
+class BudgetRefused(BudgetError):
+    """A refusal an operator can act on: the numbers, the envelope and the way out.
+
+    A bare "409, over budget" tells nobody what to do next, and it is indistinguishable from a bug.
+    ``detail`` carries the document, its scope, the envelope it charged, the amounts involved and the
+    remedies available to the caller, so the screen can say "short by 3,200 EGP on BUD-014: grant an
+    override with a reason, or raise the cap" instead of "Something went wrong".
+    """
+
+    def __init__(self, message: str, *, code: str, detail: dict) -> None:
+        super().__init__(message, code=code)
+        self.detail = detail
+
+
 async def create_budget(session: AsyncSession, tenant: Tenant, *, code: str, name: str, name_ar: str,
                         period_start: datetime, period_end: datetime, cost_center_id: str | None,
                         category_code: str | None, amount: Decimal, currency: str,
@@ -89,6 +103,57 @@ async def create_budget(session: AsyncSession, tenant: Tenant, *, code: str, nam
     session.add(budget)
     await session.flush()
     return budget
+
+
+# ------------------------------------------------------------------ enforcement mode
+
+MODE_OFF = "off"
+MODE_ENFORCE = "enforce"
+MODES = (MODE_OFF, MODE_ENFORCE)
+
+
+def enforcement_state(tenant: Tenant) -> dict:
+    """The mode in force for this tenant, and which layer decided it.
+
+    One authority at a time. A tenant that has chosen (`off` or `enforce`) is the authority; a tenant
+    that has not chosen inherits the deployment default (`BUDGET_ENFORCEMENT_ENABLED`, off unless an
+    operator changed it), which is what keeps an install that predates the column behaving as it did.
+    The answer always names the mode *and* its source, because "is this tenant refusing anything?"
+    is a question an operator asks and a screen has to answer without guessing.
+    """
+    chosen = (getattr(tenant, "budget_enforcement", "") or "").strip().lower()
+    if chosen in MODES:
+        mode, source = chosen, "tenant"
+    else:
+        mode = MODE_ENFORCE if settings.budget_enforcement_enabled else MODE_OFF
+        source = "deployment_default"
+    return {
+        "mode": mode,
+        "source": source,
+        "enforced": mode == MODE_ENFORCE,
+        # What this mode does to a commitment that would breach the cap. The words are the contract
+        # the screens render, so a screen never infers "off" from the absence of a refusal.
+        "effect": "refuses_over_cap" if mode == MODE_ENFORCE else "records_only",
+    }
+
+
+async def set_enforcement(session: AsyncSession, tenant: Tenant, *, mode: str,
+                          actor_id: str | None, reason: str = "") -> dict:
+    """Record the tenant's own decision. Refuses a mode nothing would honour."""
+    wanted = (mode or "").strip().lower()
+    if wanted not in MODES:
+        raise BudgetError(
+            f"unknown budget enforcement mode {wanted!r}: use one of {', '.join(MODES)}",
+            code="budget_unknown_mode",
+        )
+    before = enforcement_state(tenant)
+    tenant.budget_enforcement = wanted
+    await session.flush()
+    after = enforcement_state(tenant)
+    log.warning("budget enforcement for tenant %s: %s -> %s by %s", tenant.slug, before["mode"],
+                after["mode"], actor_id)
+    return {"before": before, "after": after, "reason": (reason or "").strip()[:400],
+            "actor_id": actor_id}
 
 
 def jsonable(value):
@@ -210,24 +275,38 @@ async def _existing(session: AsyncSession, budget_id: str, *, kind: str, ref_typ
 
 async def commit(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
                  ref_type: str, ref_id: str, currency: str | None = None, actor_type: str = "system",
-                 actor_id: str | None = None, reason: str = "",
-                 enforce: bool = True) -> BudgetLedgerEntry:
-    """Commit an amount. Idempotent per (kind, ref_type, ref_id); refused above the cap."""
+                 actor_id: str | None = None, reason: str = "") -> BudgetLedgerEntry:
+    """Commit an amount. Idempotent per (kind, ref_type, ref_id); refused above the cap.
+
+    This always checks. It used to take ``enforce=False``, which made "record a commitment nobody
+    approved" a public entry point: any caller could hold money the cap never allowed and the ledger
+    would look exactly like one that had been checked. The one path that records without checking is
+    the gate below, and only while the tenant's mode is ``off`` - where "off" is the tenant's own
+    visible decision rather than a default nobody looked at.
+    """
     await _lock(session, tenant.id, budget.id)
     existing = await _existing(session, budget.id, kind=COMMIT, ref_type=ref_type, ref_id=ref_id)
     if existing:
         return existing
-    # Checked before anything is written, so a refusal leaves no partial state to roll back.
-    if enforce:
-        state = await budget_state(session, tenant.id, budget.id)
-        rate = await get_fx_rate(session, (currency or budget.currency).upper()[:3], budget.currency,
-                                 tenant_id=tenant.id)
-        if numbers.money(amount * rate) > state["available"]:
-            raise BudgetExceeded(
-                f"{ref_type} {ref_id} needs {numbers.money(amount * rate)} {budget.currency} but "
-                f"budget {budget.code} has {state['available']} available",
-                code="budget_rule",
-            )
+    state = await budget_state(session, tenant.id, budget.id)
+    rate = await get_fx_rate(session, (currency or budget.currency).upper()[:3], budget.currency,
+                             tenant_id=tenant.id)
+    if numbers.money(amount * rate) > state["available"]:
+        raise BudgetExceeded(
+            f"{ref_type} {ref_id} needs {numbers.money(amount * rate)} {budget.currency} but "
+            f"budget {budget.code} has {state['available']} available",
+            code="budget_rule",
+        )
+    return await _record(session, tenant, budget, amount=amount, currency=currency,
+                        ref_type=ref_type, ref_id=ref_id, actor_type=actor_type, actor_id=actor_id,
+                        reason=reason)
+
+
+async def _record(session: AsyncSession, tenant: Tenant, budget: Budget, *, amount: Decimal,
+                  ref_type: str, ref_id: str, currency: str | None = None,
+                  actor_type: str = "system", actor_id: str | None = None,
+                  reason: str = "") -> BudgetLedgerEntry:
+    """Write the commitment. No cap check: the caller has already decided (see `commit_document`)."""
     return await _entry(session, tenant, budget, kind=COMMIT, amount=amount,
                         currency=currency or budget.currency, ref_type=ref_type, ref_id=ref_id,
                         actor_type=actor_type, actor_id=actor_id, reason=reason)
@@ -734,7 +813,8 @@ async def check_and_commit(session: AsyncSession, tenant: Tenant, budget: Budget
     With `BUDGET_ENFORCEMENT_ENABLED=false` (the default) nothing is ever refused: the commitment is
     recorded and the caller keeps working exactly as it did before the feature existed.
     """
-    enforced = bool(settings.budget_enforcement_enabled)
+    mode = enforcement_state(tenant)
+    enforced = mode["enforced"]
     await _lock(session, tenant.id, budget.id)
 
     # 1) The same document submitting again is not a second commitment: return what it already holds.
@@ -742,7 +822,8 @@ async def check_and_commit(session: AsyncSession, tenant: Tenant, budget: Budget
     #    refused for an amount it has already committed.
     already = await _existing(session, budget.id, kind=COMMIT, ref_type=ref_type, ref_id=ref_id)
     if already:
-        return {"enforced": enforced, "allowed": True, "budget": budget.id, "already_committed": True,
+        return {"enforced": enforced, "mode": mode["mode"], "source": mode["source"], "allowed": True,
+                "budget": budget.id, "already_committed": True,
                 "entry_id": already.id, "state": jsonable(await budget_state(session, tenant.id, budget.id))}
 
     rate = await get_fx_rate(session, (currency or budget.currency).upper()[:3], budget.currency,
@@ -751,10 +832,10 @@ async def check_and_commit(session: AsyncSession, tenant: Tenant, budget: Budget
     state = await budget_state(session, tenant.id, budget.id)
 
     if not enforced or requested <= state["available"]:
-        await commit(session, tenant, budget, amount=amount, ref_type=ref_type, ref_id=ref_id,
-                     currency=currency, actor_type=actor_type, actor_id=actor_id, reason=reason,
-                     enforce=False)
-        return {"enforced": enforced, "allowed": True, "budget": budget.id,
+        await _record(session, tenant, budget, amount=amount, ref_type=ref_type, ref_id=ref_id,
+                      currency=currency, actor_type=actor_type, actor_id=actor_id, reason=reason)
+        return {"enforced": enforced, "mode": mode["mode"], "source": mode["source"], "allowed": True,
+                "budget": budget.id, "recorded_only": not enforced,
                 "state": jsonable(await budget_state(session, tenant.id, budget.id))}
 
     # 2) The grant lookup happens *before* the refusal. A live grant that covers the request turns a
@@ -769,10 +850,208 @@ async def check_and_commit(session: AsyncSession, tenant: Tenant, budget: Budget
                 session, tenant, budget, amount=amount, ref_type=ref_type, ref_id=ref_id,
                 reason=grant["reason"], actor_id=grant["granted_by"], currency=currency,
             )
-            return {"enforced": True, "allowed": True, "budget": budget.id, "overridden": True,
+            return {"enforced": True, "mode": mode["mode"], "source": mode["source"], "allowed": True,
+                    "budget": budget.id, "overridden": True,
                     "override_id": grant["override_id"], "granted_by": grant["granted_by"],
                     "reason": grant["reason"], "state": decision["after"]}
 
-    return {"enforced": True, "allowed": False, "budget": budget.id, "state": jsonable(state),
+    return {"enforced": True, "mode": mode["mode"], "source": mode["source"], "allowed": False,
+            "budget": budget.id, "state": jsonable(state),
             "requested": str(requested),
             "shortfall": str(numbers.money(requested - state["available"]))}
+
+
+# ------------------------------------------------------------------ the document gate
+
+def _document_label(ref_type: str, ref_id: str, label: str) -> str:
+    return label or f"{ref_type} {ref_id}"
+
+
+def _coding_remedy(ref_type: str, ref_id: str, action: str, note: str) -> list[dict]:
+    if ref_type == "requisition":
+        return [{"action": action, "permission": "pr:update", "method": "PATCH",
+                 "endpoint": f"/api/v1/requests/{ref_id}/coding", "note": note}]
+    return [{"action": "charge_through_requisition", "permission": "rfq:create",
+             "note": f"{ref_type} {ref_id} takes its coding from the requisition it comes from"}]
+
+
+def _remedies(code: str, *, ref_type: str, ref_id: str, budget: Budget | None) -> list[dict]:
+    """What an operator can actually do about this refusal, with the permission each one needs.
+
+    The list is part of the refusal, not advice in a docstring: a screen renders it as buttons and an
+    integration reads it as the next call. Every remedy names the permission that grants it, so a
+    caller that cannot act on any of them is told that instead of being offered a dead end.
+    """
+    if code == "budget_exceeded" and budget is not None:
+        return [
+            {"action": "grant_override", "permission": "budget:override",
+             "method": "POST", "endpoint": f"/api/v1/budgets/{budget.id}/overrides",
+             "note": "lets this one document exceed the cap, on a named person's authority and reason"},
+            {"action": "raise_cap", "permission": "budget:write",
+             "method": "PATCH", "endpoint": f"/api/v1/budgets/{budget.id}",
+             "note": "change the envelope's amount so the commitment fits"},
+        ]
+    # A coding link is only a remedy for a requisition: the coding route takes a requisition id, so
+    # offering it for an order would send the caller to a request that does not exist. An order is
+    # charged through the requisition it comes from, and the remedy says that instead.
+    if code == "budget_no_envelope":
+        return [
+            {"action": "create_envelope", "permission": "budget:write",
+             "method": "POST", "endpoint": "/api/v1/budgets",
+             "note": "no active envelope covers this scope and period"},
+            *_coding_remedy(ref_type, ref_id, "recode_document",
+                            "charge the document to a scope that has an envelope"),
+        ]
+    if code == "budget_uncoded":
+        return _coding_remedy(ref_type, ref_id, "code_document",
+                              "set the cost centre and the category the document is charged to")
+    if code == "budget_amount_missing":
+        if ref_type != "requisition":
+            return [{"action": "set_amount", "permission": "rfq:create",
+                     "note": "a commitment of zero cannot be measured against a cap"}]
+        return [
+            {"action": "set_estimate", "permission": "pr:update",
+             "method": "PATCH", "endpoint": f"/api/v1/requests/{ref_id}",
+             "note": "a commitment of zero cannot be measured against a cap"},
+        ]
+    return []
+
+
+async def commit_document(session: AsyncSession, tenant: Tenant, *, ref_type: str, ref_id: str,
+                          amount: Decimal | None, currency: str | None = None,
+                          cost_center_id: str | None = None, category_code: str | None = None,
+                          actor_type: str = "system", actor_id: str | None = None,
+                          reason: str = "", label: str = "") -> dict:
+    """The one gate every document that creates a commitment goes through.
+
+    Returns a decision. Raises `BudgetRefused` when the tenant enforces and the document cannot be
+    committed; with the mode off it refuses nothing and says so (`recorded_only`, and why nothing was
+    recorded when nothing was), because a decision that is silently absent is how a control looks
+    present and does nothing.
+
+    Why one function: the same rules were reached from four places - the submit route, the intake
+    transitions that mark a requisition ready, RFQ creation and the order that hardens the award - and
+    each one had its own idea of when to check. A requisition could reach an award with no commitment
+    at all because the only check was on submit, and an uncoded document was checked by nothing.
+    """
+    state = enforcement_state(tenant)
+    document = _document_label(ref_type, ref_id, label)
+    budget = await resolve_for(session, tenant, cost_center_id=cost_center_id,
+                               category_code=category_code)
+    amount_value = numbers.money(amount) if amount is not None else Decimal("0")
+
+    if not state["enforced"]:
+        decision = {"mode": state["mode"], "source": state["source"], "enforced": False,
+                    "allowed": True, "recorded_only": True, "document": document,
+                    "budget": budget.id if budget else None,
+                    "budget_code": budget.code if budget else None}
+        if budget is not None and amount_value > 0:
+            # The same guard `check_and_commit` applies, and it has to be here too. With enforcement
+            # off this arm wrote straight to the ledger, so submitting a request twice - or submitting
+            # it and then creating its RFQ, which both call this gate for the same reference - left a
+            # second COMMIT row for the same document. `available` is derived from the ledger, so that
+            # permanently understates the envelope, and when the tenant later turns enforcement on,
+            # valid documents are refused against commitments nobody made. The ledger is append-only
+            # and has no per-duplicate reversal, so the repair would be manual entries.
+            await _lock(session, tenant.id, budget.id)
+            already = await _existing(session, budget.id, kind=COMMIT, ref_type=ref_type,
+                                      ref_id=ref_id)
+            if already:
+                decision.update({"already_committed": True, "entry_id": already.id,
+                                 "state": jsonable(await budget_state(session, tenant.id, budget.id))})
+                decision["notice"] = (
+                    f"{document} already holds a commitment on budget {budget.code}; this call "
+                    "returned it and wrote nothing")
+                return decision
+            entry = await _record(session, tenant, budget, amount=amount_value, currency=currency,
+                                  ref_type=ref_type, ref_id=ref_id, actor_type=actor_type,
+                                  actor_id=actor_id, reason=reason)
+            decision["entry_id"] = entry.id
+            decision["state"] = jsonable(await budget_state(session, tenant.id, budget.id))
+            decision["notice"] = (
+                f"budget {budget.code} recorded this commitment; enforcement is off for this tenant, "
+                "so nothing was refused")
+        else:
+            # Coded first, then priced, then covered: the order an operator would fix them in.
+            decision["not_recorded"] = (
+                "uncoded" if not (cost_center_id and category_code)
+                else "no_amount" if amount_value <= 0 else "no_envelope")
+            decision["notice"] = (
+                f"nothing was recorded for {document} ({decision['not_recorded']}); enforcement is off "
+                "for this tenant, so it was not refused either")
+        return decision
+
+    # --- enforced ---------------------------------------------------------------
+    if not (cost_center_id and category_code):
+        raise BudgetRefused(
+            f"{document} is not coded to a budget: set a cost centre and a category before it can "
+            f"commit spending. Budget enforcement is on for tenant {tenant.slug}.",
+            code="budget_uncoded",
+            detail={"mode": state["mode"], "source": state["source"], "document": document,
+                    "cost_center_id": cost_center_id, "category_code": category_code,
+                    "remedies": _remedies("budget_uncoded", ref_type=ref_type, ref_id=ref_id,
+                                          budget=None)},
+        )
+    if amount_value <= 0:
+        raise BudgetRefused(
+            f"{document} has no amount to commit, so no envelope can hold it. Budget enforcement is "
+            f"on for tenant {tenant.slug}.",
+            code="budget_amount_missing",
+            detail={"mode": state["mode"], "source": state["source"], "document": document,
+                    "remedies": _remedies("budget_amount_missing", ref_type=ref_type, ref_id=ref_id,
+                                          budget=None)},
+        )
+    if budget is None:
+        raise BudgetRefused(
+            f"{document} is charged to cost centre {cost_center_id} / category {category_code}, and no "
+            f"active envelope covers that scope today. Budget enforcement is on for tenant "
+            f"{tenant.slug}.",
+            code="budget_no_envelope",
+            detail={"mode": state["mode"], "source": state["source"], "document": document,
+                    "cost_center_id": cost_center_id, "category_code": category_code,
+                    "remedies": _remedies("budget_no_envelope", ref_type=ref_type, ref_id=ref_id,
+                                          budget=None)},
+        )
+
+    decision = await check_and_commit(session, tenant, budget, amount=amount_value,
+                                      ref_type=ref_type, ref_id=ref_id, currency=currency,
+                                      actor_type=actor_type, actor_id=actor_id, reason=reason)
+    if decision["allowed"]:
+        return decision
+
+    state_now = decision["state"]
+    detail = {
+        "mode": state["mode"], "source": state["source"], "document": document,
+        "budget_id": budget.id, "budget_code": budget.code, "currency": state_now["currency"],
+        "cap": state_now["amount"], "committed": state_now["committed"],
+        "consumed": state_now["consumed"], "available": state_now["available"],
+        "requested": decision["requested"], "shortfall": decision["shortfall"],
+        "remedies": _remedies("budget_exceeded", ref_type=ref_type, ref_id=ref_id, budget=budget),
+    }
+    raise BudgetRefused(
+        f"{document} needs {decision['requested']} {state_now['currency']} but budget {budget.code} "
+        f"has {state_now['available']} available (short {decision['shortfall']}). Grant an override "
+        "with a reason, or raise the cap.",
+        code="budget_exceeded",
+        detail=detail,
+    )
+
+
+async def require_committed(session: AsyncSession, tenant: Tenant, *, ref_type: str,
+                            ref_id: str) -> dict:
+    """Whether this document already holds a commitment, and the state behind it.
+
+    Used by the routes that advance a document (RFQ creation above all): they ask whether the money
+    was decided, not whether the document merely looks ready. `clarification_resolved` is a statement
+    about questions, never about budget.
+    """
+    entry = (await session.execute(
+        select(BudgetLedgerEntry).where(BudgetLedgerEntry.tenant_id == tenant.id,
+                                        BudgetLedgerEntry.kind == COMMIT,
+                                        BudgetLedgerEntry.ref_type == ref_type,
+                                        BudgetLedgerEntry.ref_id == ref_id)
+    )).scalars().first()
+    if entry is None:
+        return {"committed": False}
+    return {"committed": True, "entry_id": entry.id, "budget_id": entry.budget_id,
+            "amount": str(entry.amount_base), "currency": entry.currency}

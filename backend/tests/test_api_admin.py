@@ -212,7 +212,7 @@ async def test_integrations_crud_and_probe(client, admin):
 
 
 async def test_api_keys_are_shown_once_and_revocable(client, admin):
-    created = await client.post("/api/v1/api-keys", headers=admin["headers"], json={"name": "ERP", "scopes": ["read"]})
+    created = await client.post("/api/v1/api-keys", headers=admin["headers"], json={"name": "ERP", "scopes": ["po:read"]})
     assert created.status_code in {200, 201}
     raw = created.json()["api_key"]
     assert raw.startswith("pk_")
@@ -223,21 +223,23 @@ async def test_api_keys_are_shown_once_and_revocable(client, admin):
     assert revoked.status_code == 200
 
 
-async def test_a_new_api_key_says_it_is_not_honoured_yet(client, admin):
-    """No request path accepts a key, so the response must not imply one does.
+async def test_a_new_api_key_says_how_to_use_it_and_is_honoured(client, admin):
+    """A key that no path accepts is not a control, so the answer has to say it works and how.
 
-    The screen used to say "Store this key now; it cannot be shown again", which reads as a working
-    credential. Nothing reads `api_key.hashed_key`, so a user who built an integration on it would
-    get 401s with no explanation.
+    It used to answer `honoured: false` with a note that nothing read the hash. The machine surface
+    now accepts one (`tests/test_api_api_keys.py`), so the response names the header, the scopes and
+    the fact that revocation bites on the next request.
     """
     created = await client.post("/api/v1/api-keys", headers=admin["headers"], json={"name": "Reserved"})
     body = created.json()
-    assert body["honoured"] is False
-    assert "not enabled yet" in body["note"]
-    assert "Store this key now" not in body["note"]
+    assert body["honoured"] is True, body
+    assert body["header"] == "X-API-Key", body
+    assert body["scopes"] == ["po:read"], body
+    assert "not enabled yet" not in body["note"]
+    assert "next request" in body["note"], body
 
 
-async def test_an_empty_scope_list_becomes_read_rather_than_a_scopeless_key(client, admin):
+async def test_an_empty_scope_list_becomes_the_default_scope_rather_than_a_scopeless_key(client, admin):
     """The form sends [] when the field is blank; that must not mint a key that can do nothing."""
     from sqlalchemy import select
     from tenant_db import bound_session
@@ -251,7 +253,7 @@ async def test_an_empty_scope_list_becomes_read_rather_than_a_scopeless_key(clie
         row = (await session.execute(
             select(ApiKey).where(ApiKey.id == created.json()["id"])
         )).scalar_one()
-        assert row.scopes == ["read"]
+        assert row.scopes == ["po:read"]
 
 
 async def test_llm_config_requires_admin_permission_and_accepts_override(client, admin, manager):

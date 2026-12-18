@@ -106,6 +106,31 @@ async def create_rfq(payload: CreateRfqIn, ctx: Context = Depends(require("rfq:c
         raise NotFound("Requisition not found.")
     if not pr.clarification_resolved:
         raise ValidationFailed("Resolve outstanding clarification questions first.")
+    # `clarification_resolved` is a statement about questions, never about money. Two intake
+    # transitions set it - an intake with nothing missing, and answering the last question - and
+    # neither touches the budget, so a requisition could reach an RFQ, an award and an order with no
+    # commitment behind it while the only check lived on the submit route. The commitment is decided
+    # here as well: idempotent for a requisition that already holds one, and a refusal with the
+    # numbers and the remedies for one that cannot be committed.
+    from app.api.v1.budget import refusal as budget_refusal
+    from app.services import budget as budget_service
+
+    try:
+        budget_decision = await budget_service.commit_document(
+            ctx.session, ctx.tenant, ref_type="requisition", ref_id=pr.id,
+            amount=pr.total_estimate, currency=pr.currency,
+            cost_center_id=pr.cost_center_id, category_code=pr.category_code,
+            actor_type="user", actor_id=ctx.user_id, reason=f"requisition {pr.code} to RFQ",
+            label=f"requisition {pr.code}",
+        )
+    except budget_service.BudgetRefused as refused:
+        await audit(ctx.session, tenant_id=ctx.tenant_id, action="budget.rfq_refused",
+                    actor_id=ctx.user_id, actor_label=ctx.user.email,
+                    entity_type="purchase_requisition", entity_id=pr.id,
+                    after={"pr_id": pr.id, "code": refused.code,
+                           "detail": budget_service.jsonable(refused.detail)})
+        await ctx.session.commit()
+        raise budget_refusal(refused) from refused
     supplier_rows = list((await ctx.session.execute(
         select(Supplier).where(Supplier.id.in_(payload.supplier_ids), Supplier.tenant_id == ctx.tenant_id)
     )).scalars().all())
@@ -124,7 +149,8 @@ async def create_rfq(payload: CreateRfqIn, ctx: Context = Depends(require("rfq:c
                 after={"code": rfq.code, "suppliers": len(supplier_rows), "supersedes": rfq.supersedes_id}, ip=ctx.ip,
                 request_id=ctx.request_id)
     await ctx.session.commit()
-    return {"id": rfq.id, "code": rfq.code, "status": rfq.status}
+    return {"id": rfq.id, "code": rfq.code, "status": rfq.status,
+            "budget": budget_service.jsonable(budget_decision)}
 
 
 class RfqPatch(BaseModel):

@@ -680,6 +680,27 @@ company NAT, or fifty load-test users on one IP, are not throttled as a single c
 compromised account still hits its own ceiling. Login is limited on both axes so an address cannot
 be used to spray credentials across many accounts.
 
+## Machine surface (API keys)
+
+A key minted at `POST /api/v1/api-keys` is presented as the `X-API-Key` header and reaches
+`GET /api/v1/machine/whoami` (no scope; the key's tenant, scopes and budget enforcement state),
+`GET /api/v1/machine/purchase-orders` (scope `po:read`) and `GET /api/v1/machine/budgets`
+(scope `budget:read`). Scopes come from a closed, read-only catalogue published at
+`GET /api/v1/api-key-scopes`; anything else is a 422 `api_key_scope_refused`. A missing, unknown or
+revoked key answers 401 with one message; a valid key without the scope answers 403 with
+`required_scope`. Revocation (`DELETE /api/v1/api-keys/{id}`) is checked on every request, so the next
+request carrying that key is refused.
+
+## Budget enforcement state
+
+Every budget view carries `enforcement: {mode, source, enforced, effect}`: `mode` is `off` or
+`enforce`, `source` is `tenant` or `deployment_default`, and `effect` is `records_only` or
+`refuses_over_cap`. `GET /api/v1/budgets/enforcement` reports it for the tenant and
+`PATCH /api/v1/budgets/enforcement` (permission `budget:write`, audited with a reason) sets it. A
+refusal answers 409 with `code` (`budget_exceeded`, `budget_uncoded`, `budget_no_envelope`,
+`budget_amount_missing`), the envelope and its amounts, `requested`, `available`, `shortfall`, and
+`remedies` - each remedy naming its action, the permission it needs and the endpoint that performs it.
+
 ## Versioning
 
 The path prefix is the version (`/api/v1`). Breaking changes ship as `/api/v2`; additive fields

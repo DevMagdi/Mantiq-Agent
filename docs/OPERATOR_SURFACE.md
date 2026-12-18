@@ -15,3 +15,17 @@ Arabic is the default, with an English toggle and logical direction. The agent d
 ## Load check
 
 A burst of 320 document requests across the eight routes returned no failures. The production bundle rendered the same document text as the dev session, with no console errors and no horizontal overflow at 1280 and 390.
+
+## Budget enforcement, as an operator sees it
+
+The requisition coding card shows the mode next to the numbers: with enforcement off it says so on the
+card and on the "exceeds by" warning ("Recorded only - nothing will be refused"), so a red warning can
+never read as a block that is not there. `PATCH /api/v1/budgets/enforcement` turns it on or off for
+the tenant, is audited with the reason, and reports which layer decided (`tenant` or
+`deployment_default`). A refusal names the envelope, the amount requested, what is available, the
+shortfall and the remedies (grant an override with a reason, raise the cap, code the document, create
+an envelope), so the next step is on the screen rather than in a support call.
+
+API keys are minted and revoked on the same screen. The response says `honoured: true`, the header to
+send and the scopes; revocation takes effect on the next request.
+

@@ -58,6 +58,9 @@ export function BudgetCoding({ prId, onChanged }: { prId: string; onChanged: () 
 
   const budget = data?.budget ?? null;
   const estimate = Number(data?.total_estimate ?? 0);
+  // The mode decides whether any of the warnings below will actually stop anything. Rendering the
+  // numbers without it is what made an enforcing tenant and a recording one look identical.
+  const enforcementOff = data?.enforcement ? data.enforcement.enforced === false : false;
   const available = budget ? Number(budget.state.available) : 0;
   const shortfall = budget && estimate > available ? estimate - available : 0;
 
@@ -134,6 +137,7 @@ export function BudgetCoding({ prId, onChanged }: { prId: string; onChanged: () 
                 <p className="mt-1 flex items-center gap-1.5 text-2xs text-[color:var(--warn-ink)]">
                   <AlertTriangle className="size-3.5" aria-hidden />
                   {t("budgets.coding.exceeds", { amount: money(shortfall, budget.state.currency, lang) })}
+                  {enforcementOff ? <span className="text-ink-muted">{t("budgets.coding.exceedsNotRefused")}</span> : null}
                 </p>
               ) : null}
             </div>
@@ -142,6 +146,10 @@ export function BudgetCoding({ prId, onChanged }: { prId: string; onChanged: () 
           ) : (
             <p className="text-2xs text-ink-muted">{t("budgets.coding.submitHint")}</p>
           )}
+
+          {enforcementOff ? (
+            <p className="text-2xs text-ink-muted">{t("budgets.coding.enforcementOff")}</p>
+          ) : null}
 
           {!locked ? (
             <div className="flex flex-wrap items-center gap-2">

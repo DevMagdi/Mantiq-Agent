@@ -1,9 +1,7 @@
 """Analytics, admin, audit, notifications, billing, platform and public (no-login) endpoints."""
 from __future__ import annotations
 
-import hashlib
 import logging
-import secrets
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Body, Depends, File, Query, Response, UploadFile
@@ -21,6 +19,7 @@ from app.api.deps import (
 from app.api.v1.pagination import Page, paged
 from app.core.config import settings
 from app.core.errors import NotFound, ValidationFailed
+from app.core.rbac import ALL_PERMISSIONS
 from app.db.models.entities import (
     AgentRun,
     AgentStep,
@@ -40,7 +39,7 @@ from app.db.models.entities import (
     UsageEvent,
     User,
 )
-from app.services import analytics, features
+from app.services import analytics, api_keys, features
 from app.services.audit import audit, list_audit, verify_chain
 from app.services.billing_helpers import generate_invoice
 from app.services.common import usage_summary
@@ -347,6 +346,10 @@ async def list_api_keys(ctx: Context = Depends(require("admin:api_keys"))):
         select(ApiKey).where(ApiKey.tenant_id == ctx.tenant_id)
     )).scalars().all())
     return {"items": [{"id": k.id, "name": k.name, "prefix": k.prefix, "scopes": k.scopes,
+                       # A key minted before scopes were a catalogue can hold `read`, which nothing
+                       # honours: it authenticates and is then refused. Saying so per key is what
+                       # stops an integrator debugging a credential that is simply out of date.
+                       "honoured": bool(set(k.scopes or []) & api_keys.API_KEY_SCOPES),
                        "last_used_at": k.last_used_at, "revoked_at": k.revoked_at,
                        "created_at": k.created_at} for k in rows]}
 
@@ -354,46 +357,68 @@ async def list_api_keys(ctx: Context = Depends(require("admin:api_keys"))):
 class ApiKeyIn(BaseModel):
     # `api_key.name` is varchar(120); the same overflow as `tenant.name` above, and the same fix.
     name: str = Field(min_length=1, max_length=120)
-    scopes: list[str] = Field(default_factory=lambda: ["read"])
+    scopes: list[str] = Field(default_factory=lambda: [api_keys.DEFAULT_SCOPE])
 
     @field_validator("scopes")
     @classmethod
     def _never_scopeless(cls, value: list[str]) -> list[str]:
         """An explicit empty list is not "no scopes wanted", it is a key that can do nothing.
 
-        The form sends [] when the field is left empty, which silently overrode the ["read"]
-        default. When key authentication is wired, a scopeless key would authenticate and then
-        authorise nothing, so the empty list is normalised here rather than stored.
+        The form sends [] when the field is left empty, which silently overrode the default. A
+        scopeless key would authenticate and then authorise nothing, so the empty list is normalised
+        here rather than stored.
         """
-        return value or ["read"]
+        return value or [api_keys.DEFAULT_SCOPE]
+
+
+@router.get("/api-key-scopes", summary="The scopes an API key may hold")
+async def api_key_scopes(ctx: Context = Depends(require("admin:api_keys"))):
+    """The closed catalogue, so the form offers what the API honours instead of a free-text field."""
+    return {"scopes": [{"scope": scope, "description": ALL_PERMISSIONS.get(scope, "")}
+                       for scope in sorted(api_keys.API_KEY_SCOPES)],
+            "default": api_keys.DEFAULT_SCOPE,
+            "header": "X-API-Key",
+            "note": "A key reads; it never writes, decides or administers."}
 
 
 @router.post("/api-keys", status_code=201, summary="Create an API key (shown once)")
 async def create_api_key(payload: ApiKeyIn, ctx: Context = Depends(require("admin:api_keys"))):
-    raw = f"pk_{secrets.token_urlsafe(32)}"
-    key = ApiKey(tenant_id=ctx.tenant_id, name=payload.name, prefix=raw[:10],
-                 hashed_key=hashlib.sha256(raw.encode()).hexdigest(), scopes=payload.scopes,
-                 created_by=ctx.user_id)
-    ctx.session.add(key)
-    await ctx.session.flush()
+    unknown = api_keys.unknown_scopes(payload.scopes)
+    writes = api_keys.write_scopes(payload.scopes)
+    if unknown or writes:
+        raise ValidationFailed(
+            "An API key may only hold a read scope from the published catalogue.",
+            code="api_key_scope_refused",
+            extra={"unknown_scopes": unknown, "not_grantable": writes,
+                   "allowed": sorted(api_keys.API_KEY_SCOPES)},
+        )
+    key, raw = await api_keys.create_key(ctx.session, ctx.tenant, name=payload.name,
+                                         scopes=payload.scopes, created_by=ctx.user_id)
     await audit(ctx.session, tenant_id=ctx.tenant_id, action="api_key.created", actor_id=ctx.user_id,
-                actor_label=ctx.user.email, entity_type="api_key", entity_id=key.id, after={"name": key.name})
+                actor_label=ctx.user.email, entity_type="api_key", entity_id=key.id,
+                after={"name": key.name, "scopes": payload.scopes})
     await ctx.session.commit()
-    return {"id": key.id, "api_key": raw, "honoured": False,
-            "note": ("API key authentication is not enabled yet: this key is reserved for a future "
-                     "release and no request can use it. It cannot be shown again.")}
+    return {"id": key.id, "api_key": raw, "honoured": True, "scopes": payload.scopes,
+            "header": "X-API-Key",
+            "endpoints": ["/api/v1/machine/whoami", "/api/v1/machine/purchase-orders",
+                          "/api/v1/machine/budgets"],
+            "note": ("Send it as the X-API-Key header. It reads only what its scopes allow, and a "
+                     "revocation takes effect on the next request. It cannot be shown again. A key "
+                     "minted before the scope catalogue existed may hold `read`, which no route "
+                     "honours: mint a new key with a scope from /api/v1/api-key-scopes.")}
 
 
 @router.delete("/api-keys/{key_id}", summary="Revoke an API key")
 async def revoke_api_key(key_id: str, ctx: Context = Depends(require("admin:api_keys"))):
-    key = (await ctx.session.execute(
-        select(ApiKey).where(ApiKey.id == key_id, ApiKey.tenant_id == ctx.tenant_id)
-    )).scalar_one_or_none()
+    key = await api_keys.revoke(ctx.session, ctx.tenant, key_id)
     if not key:
         raise NotFound("API key not found.")
-    key.revoked_at = datetime.now(UTC)
+    await audit(ctx.session, tenant_id=ctx.tenant_id, action="api_key.revoked", actor_id=ctx.user_id,
+                actor_label=ctx.user.email, entity_type="api_key", entity_id=key.id,
+                after={"name": key.name, "prefix": key.prefix})
     await ctx.session.commit()
-    return {"ok": True}
+    return {"ok": True, "revoked_at": key.revoked_at,
+            "note": "The next request carrying this key is refused; nothing is cached."}
 
 
 @router.get("/integrations", summary="Integration status, catalogue and masked secrets")

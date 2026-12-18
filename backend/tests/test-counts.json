@@ -152,7 +152,9 @@
     "test_worker_event_loop": 2,
     "test_workers": 7,
     "test_ws_fanout": 6,
-    "test_ws_hub": 3
+    "test_ws_hub": 3,
+    "test_api_api_keys": 6,
+    "test_budget_gate_idempotency": 4
   },
   "total": 1622
 }

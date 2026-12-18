@@ -31,7 +31,7 @@ const EXPECTED_NAMES = [
   "AssistantSessionRow", "AssistantTurnView", "AuditPackageComponent", "AuditPackageEnvelope",
   "AuditPackageView", "Board", "Budget", "BudgetLedgerEntry",
   "BudgetLedgerKind", "BudgetLedgerPage", "BudgetOverride", "BudgetScope",
-  "BudgetState", "BudgetStatus", "ChannelEventView", "ChannelLabel",
+  "BudgetState", "BudgetStatus", "ChannelEventView", "ChannelLabel", "EnforcementState",
   "ChannelState", "Clarification", "Comparison", "ComparisonCell",
   "ComparisonColumn", "ComparisonRanking", "ComparisonRow", "CostCenter",
   "CostReport", "DashboardPayload", "DiscoveryCandidate", "DiscoveryJob",

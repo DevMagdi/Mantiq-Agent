@@ -131,6 +131,16 @@ def create_app(*, accounting_enabled: bool | None = None) -> FastAPI:
     )
     application.middleware("http")(request_context)
     install_error_handlers(application)
+
+    # A budget refusal is answered with its code, its numbers and its remedies wherever it is raised -
+    # submit, RFQ creation, the award that issues the order. Registered here rather than in
+    # `app.core.errors` because the type lives in the service layer, which `app.core` may not import.
+    from app.core.errors import problem
+    from app.services.budget import BudgetRefused
+
+    @application.exception_handler(BudgetRefused)
+    async def _budget_refused(request, exc: BudgetRefused):
+        return problem(request, 409, exc.code, str(exc), exc.detail)
     application.include_router(build_api_router(accounting_enabled=accounting_enabled),
                                prefix=settings.api_prefix)
     application.include_router(ws_router)

@@ -53,6 +53,11 @@ class Tenant(Base, UUIDMixin, TimestampMixin):
     timezone: Mapped[str] = mapped_column(String(64), default="Africa/Cairo")
     currency: Mapped[str] = mapped_column(String(3), default="EGP")
     data_region: Mapped[str] = mapped_column(String(32), default="me-central")
+    #: Whether this tenant refuses a commitment that would take a budget past its cap. `""` means the
+    #: tenant has not decided and inherits the deployment default (`BUDGET_ENFORCEMENT_ENABLED`); `"off"`
+    #: records commitments and refuses nothing; `"enforce"` refuses with a reason. Resolved in one place
+    #: (`services/budget.enforcement_state`), which also reports which layer decided.
+    budget_enforcement: Mapped[str] = mapped_column(String(16), default="")
     settings: Mapped[dict] = mapped_column(JSONVariant, default=dict)
 
 

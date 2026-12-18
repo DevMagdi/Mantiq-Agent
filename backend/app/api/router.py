@@ -18,6 +18,7 @@ from app.api.v1 import (
     eta,
     identity,
     intake,
+    machine,
     orders,
     rfq,
     rfq_comparison,
@@ -47,6 +48,7 @@ def build_api_router(*, accounting_enabled: bool | None = None) -> APIRouter:
     router.include_router(channels.router)
     router.include_router(admin.router)
     router.include_router(admin_email.router)
+    router.include_router(machine.router)
     return router
 
 

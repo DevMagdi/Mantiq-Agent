@@ -151,6 +151,28 @@ def require_any(*permissions: str):
     return _dep
 
 
+async def key_context(request: Request,
+                      session: AsyncSession = Depends(get_session_dep)):
+    """Authenticate an API key on every request. No cache, so a revocation bites immediately."""
+    from app.services.api_keys import authenticate
+
+    ctx = await authenticate(session, request.headers.get("x-api-key", ""))
+    ctx.request = request
+    request.state.tenant_id = ctx.tenant_id
+    request.state.api_key_id = ctx.key_id
+    return ctx
+
+
+def require_key(scope: str):
+    """Dependency factory requiring one scope on the presented key."""
+
+    async def _dep(ctx=Depends(key_context)):
+        ctx.require(scope)
+        return ctx
+
+    return _dep
+
+
 async def platform_context(ctx: Context = Depends(current_context)) -> Context:
     """Only the vendor SuperAdmin may operate across tenants."""
     if not ctx.user.is_superadmin:

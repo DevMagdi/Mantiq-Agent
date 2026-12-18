@@ -948,3 +948,32 @@ mode rather than a preference.
 162. **Supplier discovery fails closed when provider configuration or service availability is missing.** A selected live search provider must have its credential, outages remain errors rather than empty success, and synthetic suppliers require a distinct local-only opt-in. Search failures are surfaced to the UI with an actionable message.
 163. **A selected real payment provider never degrades into a successful fake transaction.** Stripe without its secret is rejected, including when the broad fake-provider override is set; a fake gateway must be selected explicitly.
 164. **Provider safety extends to OCR, speech, and incomplete payment gateways.** Synthetic OCR and speech fixtures use separate local-only opt-ins and are refused in strict environments; Whisper without required credentials refuses. Paymob is rejected until its adapter has real credential settings and a live provider path.
+
+165. **Budget enforcement is the tenant's decision, and one gate decides every commitment.**
+    `BUDGET_ENFORCEMENT_ENABLED` alone meant every tenant shared one answer, an operator could not see
+    which tenant refused anything, and an enforcing tenant looked exactly like a recording one until
+    someone read the environment. `tenant.budget_enforcement` now holds `''` (not decided - inherits
+    the deployment default, which is off, so an existing install is unchanged), `off` or `enforce`,
+    and `services/budget.enforcement_state()` is the single resolver that reports the mode, the layer
+    that decided it and its effect. Every route that creates a commitment goes through
+    `budget.commit_document()`: submit, RFQ creation (the requisition's `clarification_resolved` never
+    meant money, so a requisition could reach an award with no commitment behind it), and the order
+    that hardens the award (which used to return silently with no requisition and with no envelope).
+    With the mode on, an uncoded document, one with no amount and one whose scope has no active
+    envelope are refused rather than passed; a refusal carries the envelope, the amounts, the
+    shortfall and the remedies, each with the permission that grants it. With the mode off nothing is
+    refused and the decision says so (`recorded_only`, plus why nothing was recorded), so "off" is a
+    visible state rather than a silence. The public `commit(enforce=False)` escape hatch is gone:
+    `commit` always checks, and the only unchecked write is private and reachable only through the gate.
+166. **An API key names its tenant before a tenant is bound, and a revocation bites on the next
+    request.** `api_key` is tenant-scoped with FORCE row-level security, so a key - which arrives
+    before any tenant is known - cannot be resolved by an ordinary SELECT. Migration 0045 adds
+    `api_key_tenant_for_hash()`, a SECURITY DEFINER function that answers with a tenant id and nothing
+    else for a live key, following the shape 0036 used for public portal tokens. The row is then read
+    on the request session with the tenant bound, and the revocation check is repeated there, so the
+    row wins if the two ever disagree. Nothing is cached: the lookup runs on every request, because
+    the only revocation an operator can perform is the one that takes effect immediately. Scopes are a
+    closed catalogue of read-only RBAC permissions (`services/api_keys.API_KEY_SCOPES`); a key can
+    never be granted a write, a decision or an admin scope, and the machine surface is read-only by
+    construction.
+

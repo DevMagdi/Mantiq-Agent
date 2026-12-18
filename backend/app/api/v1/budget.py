@@ -30,7 +30,7 @@ from sqlalchemy import func, or_, select
 
 from app.api.deps import Context, require, tenant_row
 from app.core.config import settings
-from app.core.errors import NotFound, ValidationFailed
+from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.entities import (
     Budget,
     BudgetLedgerEntry,
@@ -59,6 +59,17 @@ def _refuse(message: str, *, code: str, status: int = 422, **extra) -> Validatio
     return error
 
 
+def refusal(exc: budget_service.BudgetRefused) -> Conflict:
+    """A budget refusal as an HTTP answer, not a sentence.
+
+    The code, the envelope, the amounts and the remedies travel in the body, so a screen can render
+    "short by 3,200 EGP on BUD-014 - grant an override, or raise the cap" and an integration can read
+    the next call instead of parsing prose. 409, because the document conflicts with a state of the
+    ledger rather than being malformed.
+    """
+    return Conflict(str(exc), extra={"code": exc.code, **exc.detail})
+
+
 def _service_error(exc: budget_service.BudgetError) -> ValidationFailed:
     """Map a service rule violation onto the code the rule carries.
 
@@ -75,8 +86,23 @@ def _pct(part: Decimal, whole: Decimal) -> float:
     return float((Decimal(part) / Decimal(whole) * 100).quantize(Decimal("0.01")))
 
 
-def _state_view(budget: Budget, committed: Decimal, consumed: Decimal) -> dict:
-    """The three numbers and the ratios derived from them. One place, so list and detail agree."""
+def _state_view(budget: Budget, committed: Decimal, consumed: Decimal,
+                tenant=None) -> dict:
+    """The three numbers and the ratios derived from them. One place, so list and detail agree.
+
+    The enforcement block travels with the numbers on purpose: a cap, a percentage and an "over cap"
+    flag look identical whether or not anything refuses, and the only thing that tells them apart is
+    this state. A screen that shows the numbers without it is showing a control that may not exist.
+    """
+    if tenant is not None:
+        enforcement = budget_service.enforcement_state(tenant)
+    else:
+        # No tenant in hand (a pure arithmetic call): report the deployment default rather than
+        # inventing a tenant's decision.
+        enabled = bool(settings.budget_enforcement_enabled)
+        enforcement = {"mode": "enforce" if enabled else "off", "source": "deployment_default",
+                       "enforced": enabled,
+                       "effect": "refuses_over_cap" if enabled else "records_only"}
     cap = numbers.money(budget.amount)
     committed = numbers.money(committed)
     consumed = numbers.money(consumed)
@@ -94,7 +120,10 @@ def _state_view(budget: Budget, committed: Decimal, consumed: Decimal) -> dict:
         "pct_available": _pct(max(available, Decimal("0")), cap),
         "pct_used": _pct(committed + consumed, cap),
         "over_cap": available < 0,
-        "enforcement_enabled": bool(settings.budget_enforcement_enabled),
+        # Kept for the screens that already read it; `enforcement` is the answer that also says which
+        # layer decided and what the mode does.
+        "enforcement_enabled": enforcement["enforced"],
+        "enforcement": enforcement,
     }
 
 
@@ -155,7 +184,8 @@ async def _scope(session, tenant_id: str, cost_center_id: str | None,
     }
 
 
-async def _budget_view(session, budget: Budget, sums: dict[str, Decimal]) -> dict:
+async def _budget_view(session, budget: Budget, sums: dict[str, Decimal],
+                       tenant=None) -> dict:
     committed, consumed = _derived(budget, sums)
     scope = await _scope(session, budget.tenant_id, budget.cost_center_id, budget.category_code)
     return {
@@ -171,7 +201,7 @@ async def _budget_view(session, budget: Budget, sums: dict[str, Decimal]) -> dic
         "notes": budget.notes,
         "created_at": budget.created_at,
         **scope,
-        "state": _state_view(budget, committed, consumed),
+        "state": _state_view(budget, committed, consumed, tenant),
         # The override action is offered only when the service can honour it: a button that posts to
         # a route nothing serves is worse than no button.
         "overrides_available": _overrides_available(),
@@ -237,7 +267,7 @@ async def list_budgets(ctx: Context = Depends(require("budget:read")),
         .limit(page_size).offset((page - 1) * page_size)
     )).scalars().all())
     sums = await _sums(ctx.session, ctx.tenant_id, [row.id for row in rows])
-    items = [await _budget_view(ctx.session, row, sums[row.id]) for row in rows]
+    items = [await _budget_view(ctx.session, row, sums[row.id], ctx.tenant) for row in rows]
     return {"items": items, "total": int(total), "page": page, "page_size": page_size}
 
 
@@ -258,11 +288,42 @@ async def scope_options(ctx: Context = Depends(require("pr:read"))):
     }
 
 
+class EnforcementIn(BaseModel):
+    """The tenant's own decision. `""` hands the question back to the deployment default."""
+
+    mode: str = Field(pattern="^(|off|enforce)$")
+    reason: str = Field(default="", max_length=400)
+
+
+@router.get("/budgets/enforcement", summary="Whether this tenant refuses an over-budget commitment")
+async def get_enforcement(ctx: Context = Depends(require("budget:read"))):
+    return {"tenant": ctx.tenant.slug, **budget_service.enforcement_state(ctx.tenant),
+            "available_modes": list(budget_service.MODES),
+            "deployment_default": bool(settings.budget_enforcement_enabled)}
+
+
+@router.patch("/budgets/enforcement", summary="Turn budget enforcement on or off for this tenant")
+async def set_enforcement(payload: EnforcementIn, ctx: Context = Depends(require("budget:write"))):
+    """Record the tenant's decision. It takes effect on the next commitment, not retroactively.
+
+    Audited with the reason: "we turned enforcement off" is the single most useful line in a review
+    of why an over-budget order was issued.
+    """
+    decision = await budget_service.set_enforcement(ctx.session, ctx.tenant, mode=payload.mode,
+                                                    actor_id=ctx.user_id, reason=payload.reason)
+    await audit(ctx.session, tenant_id=ctx.tenant_id, action="budget.enforcement_changed",
+                actor_id=ctx.user_id, actor_label=ctx.user.email, entity_type="tenant",
+                entity_id=ctx.tenant_id, before=decision["before"], after={**decision["after"],
+                "reason": decision["reason"]}, ip=ctx.ip, request_id=ctx.request_id)
+    await ctx.session.commit()
+    return {"tenant": ctx.tenant.slug, **decision["after"], "changed_from": decision["before"]}
+
+
 @router.get("/budgets/{budget_id}", summary="Budget detail with its scope labels and state")
 async def get_budget(budget_id: str, ctx: Context = Depends(require("budget:read"))):
     budget = await _tenant_budget(ctx, budget_id)
     sums = await _sums(ctx.session, ctx.tenant_id, [budget.id])
-    view = await _budget_view(ctx.session, budget, sums[budget.id])
+    view = await _budget_view(ctx.session, budget, sums[budget.id], ctx.tenant)
     entries = (await ctx.session.execute(
         select(func.count()).select_from(BudgetLedgerEntry)
         .where(BudgetLedgerEntry.budget_id == budget.id,
@@ -286,7 +347,8 @@ async def get_budget(budget_id: str, ctx: Context = Depends(require("budget:read
 async def budget_state(budget_id: str, ctx: Context = Depends(require("budget:read"))):
     budget = await _tenant_budget(ctx, budget_id)
     state = await budget_service.budget_state(ctx.session, ctx.tenant_id, budget.id)
-    view = _state_view(budget, Decimal(state["committed"]), Decimal(state["consumed"]))
+    view = _state_view(budget, Decimal(state["committed"]), Decimal(state["consumed"]),
+                       ctx.tenant)
     # The service is the source of truth for the numbers; the view adds the ratios and the flag.
     view["cap"] = str(numbers.money(Decimal(state["amount"])))
     view["available"] = str(numbers.money(Decimal(state["available"])))
@@ -434,7 +496,7 @@ async def create_budget(payload: BudgetIn, ctx: Context = Depends(require("budge
                 ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
     sums = await _sums(ctx.session, ctx.tenant_id, [budget.id])
-    return await _budget_view(ctx.session, budget, sums[budget.id])
+    return await _budget_view(ctx.session, budget, sums[budget.id], ctx.tenant)
 
 
 @router.patch("/budgets/{budget_id}", summary="Rename, re-cap, close or annotate a budget")
@@ -471,7 +533,7 @@ async def update_budget(budget_id: str, payload: BudgetPatch,
                 ip=ctx.ip, request_id=ctx.request_id)
     await ctx.session.commit()
     sums = await _sums(ctx.session, ctx.tenant_id, [budget.id])
-    return await _budget_view(ctx.session, budget, sums[budget.id])
+    return await _budget_view(ctx.session, budget, sums[budget.id], ctx.tenant)
 
 
 # ------------------------------------------------------------------ overrides
@@ -600,13 +662,18 @@ async def _coding_view(ctx: Context, pr: PurchaseRequisition) -> dict:
     budget_view = None
     if resolved:
         sums = await _sums(ctx.session, ctx.tenant_id, [resolved.id])
-        budget_view = await _budget_view(ctx.session, resolved, sums[resolved.id])
+        budget_view = await _budget_view(ctx.session, resolved, sums[resolved.id], ctx.tenant)
     return {
         "pr_id": pr.id, "code": pr.code, "status": pr.status,
         "total_estimate": str(numbers.money(pr.total_estimate or 0)), "currency": pr.currency,
         **scope,
         "coded": bool(pr.cost_center_id or pr.category_code),
         "locked": bool(await _committed_entry(ctx, pr.id)),
+        # The card paints "exceeds by X" from these numbers, so it has to carry the mode that decides
+        # whether anything will refuse. Without it a red warning reads as a block that is not there.
+        "enforcement": budget_service.enforcement_state(ctx.tenant),
+        "commitment": await budget_service.require_committed(ctx.session, ctx.tenant,
+                                                             ref_type="requisition", ref_id=pr.id),
         "budget": budget_view,
     }
 

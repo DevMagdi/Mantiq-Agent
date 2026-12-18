@@ -84,6 +84,17 @@ def _problem(request: Request, status_code: int, code: str, detail: str, extra: 
     return JSONResponse(body, status_code=status_code, media_type="application/problem+json")
 
 
+def problem(request: Request, status_code: int, code: str, detail: str,
+            extra: dict | None = None) -> JSONResponse:
+    """A problem+json answer, for a handler that is registered outside this module.
+
+    `app.core` may not import the service layer (tests/test_structure_layering.py), so a refusal type
+    that lives in `app.services` cannot be handled here. The handler is registered in `app/main.py`
+    and builds its body with this.
+    """
+    return _problem(request, status_code, code, detail, extra)
+
+
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(request: Request, exc: AppError):  # noqa: ANN202

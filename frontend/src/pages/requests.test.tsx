@@ -83,6 +83,8 @@ describe("clarification flow", () => {
           currency: "EGP", cost_center_id: null, cost_center_code: null, cost_center_name: "",
           cost_center_name_ar: "", category_code: null, category_name: "", category_name_ar: "",
           coded: false, locked: false, budget: null,
+          enforcement: { mode: "enforce", source: "tenant", enforced: true, effect: "refuses_over_cap" },
+          commitment: { committed: false },
         };
       }
       return { cost_centers: [], categories: [] };
