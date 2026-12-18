@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, Landmark, Receipt, Wallet } from "lucide-react";
+import { AlertTriangle, BookOpen, Landmark, Receipt, Wallet } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   Badge,
@@ -92,6 +92,14 @@ export function SupplierAccountDrawer({
               value={money(data.balance.paid_total, currency, lang)}
               hint={t("accounting.supplier.paidHint")}
             />
+            {data.fx_difference && Number(data.fx_difference) !== 0 ? (
+              <Kpi
+                label={t("accounting.supplier.fxDifference")}
+                icon={<AlertTriangle className="size-3.5" />}
+                value={money(data.fx_difference, currency, lang)}
+                hint={t("accounting.supplier.fxDifferenceHint")}
+              />
+            ) : null}
           </div>
 
           <section className="rounded border border-line bg-surface">

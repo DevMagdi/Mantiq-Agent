@@ -282,3 +282,13 @@ async def test_the_supplier_sub_ledger_is_closed_to_stores(client, controller, w
     denied = await client.get(f"/api/v1/accounting/supplier-account/{supplier_id}",
                               headers=warehouse["headers"])
     assert denied.status_code == 403
+
+
+async def test_the_trial_balance_is_stated_in_the_tenant_base_currency(client, controller):
+    response = await client.get("/api/v1/accounting/trial-balance", headers=controller["headers"])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["currency"] == body["base_currency"] == "EGP"
+    # What arrived in each currency before conversion stays visible, so a controller can see why the
+    # base total is what it is.
+    assert isinstance(body["source_totals"], list)

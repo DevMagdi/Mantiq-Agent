@@ -235,6 +235,13 @@ GET  /api/v1/purchase-orders/{po_id}/accounting            # every entry + cost 
 GET  /api/v1/accounting/supplier-account/{supplier_id}     # movements, ledger entries, outstanding
 ```
 
+**Currency.** Every journal line carries its own `currency`; at posting it is converted to the
+tenant's base currency and the line stores `base_currency`, `fx_rate`, `debit_base` and
+`credit_base`. The rate is frozen on the row, so a later FX change never rewrites a posted entry, and
+a reversal copies the original rate so the mirror cancels it exactly. `GET /accounting/trial-balance`
+returns the base-currency totals (`currency`/`base_currency`) plus `source_totals`, what arrived in
+each currency before conversion; the cost report and the supplier sub-ledger report base amounts too.
+
 **Posting rules.** A receipt accrual debits inventory (`110100`) against GR/IR (`110200`) per line.
 An invoice posting clears GR/IR at *PO* cost and books the difference to price variance (`530100`)
 when an accrual exists, or debits inventory directly when it does not; VAT input (`120100`) is booked

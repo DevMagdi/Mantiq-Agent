@@ -110,6 +110,18 @@ export type SupplierAccountView = {
   payable: string;
   debit_total: string;
   credit_total: string;
+  fx_difference?: string;
+  fx_differences?: {
+    invoice_id: string;
+    number: string;
+    supplier_id: string;
+    currency: string;
+    posting_rate: string;
+    remaining: string;
+    expected_base: string;
+    held_base: string;
+    difference: string;
+  }[];
   movements: {
     entry_id: string;
     number: string;

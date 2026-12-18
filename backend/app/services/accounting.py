@@ -42,7 +42,7 @@ from app.db.models.entities import (
     Tenant,
 )
 from app.services import numbers
-from app.services.common import lock_for_update, next_code, notify
+from app.services.common import get_fx_rate, lock_for_update, next_code, notify
 from app.services.receiving import po_lines, received_totals
 
 log = logging.getLogger("procureai.accounting")
@@ -83,6 +83,9 @@ ACCOUNTS: tuple[tuple[str, str, str, str, str, bool], ...] = (
 )
 
 EPSILON = Decimal("0.01")
+#: An FX rate is stored to ten places (the column's precision), so it is rounded once, here, rather
+#: than left to whatever the provider happened to return.
+RATE_PRECISION = Decimal("0.0000000001")
 
 ENTRY_KINDS = {
     "receipt_accrual": ("Goods received — GR/IR accrual", "استلام بضاعة - استحقاق الاستلام غير المفوتر"),
@@ -309,9 +312,16 @@ async def create_entry(session: AsyncSession, tenant: Tenant, *, entry_date: dat
                        lines: list[dict], source_type: str = "manual", source_id: str | None = None,
                        po_id: str | None = None, invoice_id: str | None = None,
                        receipt_id: str | None = None, supplier_id: str | None = None,
-                       match_snapshot: dict | None = None, created_by: str | None = None,
-                       allocations: list[dict] | None = None) -> JournalEntry:
-    """Validate and persist a *draft*. Nothing reaches the ledger until ``post_entry`` runs."""
+                       match_snapshot: dict | None = None, created_by: str | None = None) -> JournalEntry:
+    """Validate and persist a *draft*. Nothing reaches the ledger until ``post_entry`` runs.
+
+    Every line is stamped with its own currency here, defaulting to the header's. The base amount
+    and the rate are not decided yet: they are fixed at posting, so a draft that waits a week is
+    converted at the rate that applies when it enters the books.
+    """
+    entry_currency = (currency or tenant.currency).upper()[:3]
+    lines = [{**line, "currency": (line.get("currency") or entry_currency).upper()[:3]}
+             for line in lines]
     accounts = await account_map(session, tenant.id)
     debit, credit = validate_lines(lines, accounts)
     centers = {row.code for row in await list_cost_centers(session, tenant.id)}
@@ -330,7 +340,7 @@ async def create_entry(session: AsyncSession, tenant: Tenant, *, entry_date: dat
             )
     entry = JournalEntry(
         tenant_id=tenant.id, number=await next_code(session, JournalEntry, tenant.id, "JE"),
-        entry_date=entry_date or datetime.now(UTC), currency=(currency or tenant.currency).upper()[:3],
+        entry_date=entry_date or datetime.now(UTC), currency=entry_currency,
         memo=memo[:400], memo_ar=memo_ar[:400], status="draft", source_type=source_type,
         source_id=source_id, po_id=po_id, invoice_id=invoice_id, receipt_id=receipt_id,
         supplier_id=supplier_id, match_snapshot=match_snapshot or {}, total_debit=debit,
@@ -338,25 +348,103 @@ async def create_entry(session: AsyncSession, tenant: Tenant, *, entry_date: dat
     )
     session.add(entry)
     await session.flush()
-    for item in allocations or []:
-        session.add(CostAllocation(
-            tenant_id=tenant.id, journal_entry_id=entry.id, po_id=po_id, invoice_id=invoice_id,
-            receipt_id=receipt_id, line_no=int(item.get("line_no") or 1),
-            description=str(item.get("description") or "")[:400],
-            cost_center_code=str(item.get("cost_center_code") or UNALLOCATED_CENTER)[:20],
-            unit_number=(item.get("unit_number") or None) and str(item.get("unit_number"))[:40],
-            item_id=item.get("item_id"), amount=numbers.money(numbers.parse_decimal(item.get("amount")) or Decimal("0")),
-            quantity=numbers.parse_decimal(item.get("quantity")) or Decimal("0"),
-            currency=entry.currency, entry_date=entry.entry_date,
-        ))
-    await session.flush()
     return entry
+
+
+async def _resolve_base_amounts(session: AsyncSession, tenant: Tenant, entry: JournalEntry,
+                                posted_at: datetime) -> list[dict]:
+    """Each line's amount in the tenant's base currency, and the rate that produced it.
+
+    This is the only place a rate is chosen. It is written onto the line, so re-reading the entry a
+    year later converts nothing again: a later FX change cannot rewrite what was posted. A line that
+    already carries a rate keeps it (a reversal mirrors the entry it cancels), which is what makes the
+    mirror cancel the original to the fils even after the market has moved.
+    """
+    base_currency = (tenant.currency or "EGP").upper()[:3]
+    resolved: list[dict] = []
+    for line in entry.lines or []:
+        currency = (line.get("currency") or entry.currency or base_currency).upper()[:3]
+        stored_rate = numbers.parse_decimal(line.get("fx_rate"))
+        if stored_rate is not None and stored_rate > 0:
+            rate = stored_rate
+        else:
+            rate = await get_fx_rate(session, currency, base_currency, tenant_id=tenant.id,
+                                     as_of=posted_at)
+        rate = Decimal(rate).quantize(RATE_PRECISION)
+        debit = numbers.parse_decimal(line.get("debit")) or Decimal("0")
+        credit = numbers.parse_decimal(line.get("credit")) or Decimal("0")
+        debit_base = numbers.parse_decimal(line.get("debit_base"))
+        credit_base = numbers.parse_decimal(line.get("credit_base"))
+        resolved.append({
+            **line, "currency": currency, "base_currency": base_currency, "fx_rate": str(rate),
+            "debit_base": str(numbers.money(debit_base if debit_base is not None else debit * rate)),
+            "credit_base": str(numbers.money(credit_base if credit_base is not None else credit * rate)),
+        })
+    return _balance_base_totals(resolved)
+
+
+def _balance_base_totals(lines: list[dict]) -> list[dict]:
+    """Make the two converted sides agree exactly.
+
+    Lines are converted one at a time and rounded to four places, so the base debits and credits can
+    miss each other by a fraction of a fils. That residue - never more than a few 0.0001 on a normal
+    entry - lands on the entry's largest line, the way an FX rounding difference is normally absorbed,
+    instead of leaving a trial balance that is off by a cent and cannot say why.
+    """
+    debit = sum((Decimal(line["debit_base"]) for line in lines), Decimal("0"))
+    credit = sum((Decimal(line["credit_base"]) for line in lines), Decimal("0"))
+    difference = debit - credit
+    if difference == 0 or not lines:
+        return lines
+    index = max(range(len(lines)),
+                key=lambda i: Decimal(lines[i]["debit_base"]) + Decimal(lines[i]["credit_base"]))
+    line = lines[index]
+    if Decimal(line["debit_base"]) > 0:
+        line["debit_base"] = str(numbers.money(Decimal(line["debit_base"]) - difference))
+    else:
+        line["credit_base"] = str(numbers.money(Decimal(line["credit_base"]) + difference))
+    return lines
+
+
+def _write_allocations(session: AsyncSession, tenant: Tenant, entry: JournalEntry,
+                       lines: list[dict]) -> None:
+    """Materialise the analytical fact now that its amount and base amount are decided.
+
+    A cost allocation is append-only in the database, so it is written once, at posting, from the
+    line it describes: the dimension is on the line (cost centre, unit, item) and the amount is that
+    line's debit in both currencies. Nothing has to be corrected later, and no draft can carry an
+    allocation whose base amount would still change.
+    """
+    for line in lines:
+        po_line = line.get("po_line_no")
+        if not po_line or not line.get("cost_center_code"):
+            continue
+        debit = numbers.parse_decimal(line.get("debit")) or Decimal("0")
+        if debit <= 0:
+            continue
+        session.add(CostAllocation(
+            tenant_id=tenant.id, journal_entry_id=entry.id, po_id=entry.po_id,
+            invoice_id=entry.invoice_id, receipt_id=entry.receipt_id,
+            line_no=int(po_line), description=str(line.get("description") or "")[:400],
+            cost_center_code=str(line["cost_center_code"])[:20],
+            unit_number=(line.get("unit_number") or None) and str(line.get("unit_number"))[:40],
+            item_id=line.get("item_id"), amount=debit,
+            amount_base=Decimal(line["debit_base"]),
+            quantity=numbers.parse_decimal(line.get("quantity")) or Decimal("0"),
+            currency=line["currency"], base_currency=line["base_currency"],
+            fx_rate=Decimal(line["fx_rate"]), entry_date=entry.entry_date,
+        ))
 
 
 async def post_entry(session: AsyncSession, tenant: Tenant, entry: JournalEntry, *,
                      posted_by: str | None, posted_at: datetime | None = None,
                      allow_own_draft: bool = False) -> dict:
-    """Post a draft. Segregation of duties: the poster may not be the drafter unless overridden."""
+    """Post a draft. Segregation of duties: the poster may not be the drafter unless overridden.
+
+    Posting is where the entry enters the books, so it is also where each line is converted to the
+    tenant's base currency: the rate is fixed on the line, and the line's base debit and credit are
+    stored beside its own-currency amount. Nothing downstream converts anything again.
+    """
     locked = await lock_for_update(session, JournalEntry, entry.id, tenant_id=tenant.id)
     if locked is not None:
         entry = locked
@@ -372,22 +460,34 @@ async def post_entry(session: AsyncSession, tenant: Tenant, entry: JournalEntry,
     accounts = await account_map(session, tenant.id)
     debit, credit = validate_lines(entry.lines or [], accounts)
     entry.total_debit, entry.total_credit = debit, credit
+    posted_at = posted_at or datetime.now(UTC)
+    lines = await _resolve_base_amounts(session, tenant, entry, posted_at)
     entry.status = "posted"
     entry.posted_by = posted_by
-    entry.posted_at = posted_at or datetime.now(UTC)
+    entry.posted_at = posted_at
+    entry.lines = lines
     await session.flush()
-    for line in entry.lines or []:
+    for line in lines:
         session.add(JournalLine(
             tenant_id=tenant.id, entry_id=entry.id, line_no=int(line.get("line_no") or 1),
             account_code=line["account_code"], description=line.get("description", ""),
+            currency=line["currency"], base_currency=line["base_currency"],
+            fx_rate=Decimal(line["fx_rate"]),
             debit=numbers.parse_decimal(line.get("debit")) or Decimal("0"),
             credit=numbers.parse_decimal(line.get("credit")) or Decimal("0"),
+            debit_base=Decimal(line["debit_base"]), credit_base=Decimal(line["credit_base"]),
             cost_center_code=line.get("cost_center_code"), unit_number=line.get("unit_number"),
             item_id=line.get("item_id"), supplier_id=line.get("supplier_id") or entry.supplier_id,
         ))
+    _write_allocations(session, tenant, entry, lines)
     await session.flush()
+    debit_base = sum((Decimal(line["debit_base"]) for line in lines), Decimal("0"))
+    credit_base = sum((Decimal(line["credit_base"]) for line in lines), Decimal("0"))
     return {"ok": True, "entry_id": entry.id, "number": entry.number, "status": entry.status,
-            "total_debit": str(entry.total_debit), "total_credit": str(entry.total_credit)}
+            "total_debit": str(entry.total_debit), "total_credit": str(entry.total_credit),
+            "base_currency": (tenant.currency or "EGP").upper()[:3],
+            "total_debit_base": str(numbers.money(debit_base)),
+            "total_credit_base": str(numbers.money(credit_base))}
 
 
 async def reverse_entry(session: AsyncSession, tenant: Tenant, entry: JournalEntry, *,
@@ -403,10 +503,26 @@ async def reverse_entry(session: AsyncSession, tenant: Tenant, entry: JournalEnt
     if entry.reversed_by:
         raise AccountingError(f"Entry {entry.number} is already reversed.", code="already_reversed")
 
-    mirrored = [
-        {**line, "debit": line.get("credit", "0"), "credit": line.get("debit", "0")}
-        for line in (entry.lines or [])
-    ]
+    # The mirror carries the original's currency, rate and base amounts (swapped), so it cancels the
+    # posted entry in the base currency even if the rate has moved since. A legacy line with no stored
+    # rate is read back from its journal_line row, which the migration backfilled.
+    posted = {row.line_no: row for row in (await session.execute(
+        select(JournalLine).where(JournalLine.entry_id == entry.id)
+    )).scalars().all()}
+    mirrored = []
+    for line in (entry.lines or []):
+        row = {**line, "debit": line.get("credit", "0"), "credit": line.get("debit", "0")}
+        original = posted.get(int(line.get("line_no") or 0))
+        if original is not None:
+            row.update({
+                "currency": original.currency, "base_currency": original.base_currency,
+                "fx_rate": str(original.fx_rate),
+                "debit_base": str(original.credit_base), "credit_base": str(original.debit_base),
+            })
+        else:
+            row.update({"debit_base": line.get("credit_base"),
+                        "credit_base": line.get("debit_base")})
+        mirrored.append(row)
     reversal = await create_entry(
         session, tenant, entry_date=datetime.now(UTC), currency=entry.currency,
         memo=f"Reversal of {entry.number}", memo_ar=f"عكس القيد {entry.number}",
@@ -504,7 +620,6 @@ async def draft_receipt_accrual(session: AsyncSession, tenant: Tenant, po: Purch
     accrued = await _accrued_by_line(session, tenant.id, po.id)
     allocated = _allocation_index(allocations)
     lines: list[dict] = []
-    cost_facts: list[dict] = []
     delta_total = Decimal("0")
     for row in value["rows"]:
         already = accrued.get(row["line_no"], Decimal("0"))
@@ -516,9 +631,8 @@ async def draft_receipt_accrual(session: AsyncSession, tenant: Tenant, po: Purch
                      cost_center_code=alloc["cost_center_code"], unit_number=alloc["unit_number"],
                      item_id=alloc["item_id"])
         line["po_line_no"] = row["line_no"]
+        line["quantity"] = str(row["quantity"])
         lines.append(line)
-        cost_facts.append({**alloc, "line_no": row["line_no"], "description": row["description"],
-                           "amount": str(delta), "quantity": str(row["quantity"])})
         delta_total += delta
     if not lines:
         raise AccountingError(
@@ -537,7 +651,7 @@ async def draft_receipt_accrual(session: AsyncSession, tenant: Tenant, po: Purch
         session, tenant, entry_date=entry_date, currency=po.currency, memo=f"{memo_en} — {po.code}",
         memo_ar=f"{memo_ar} — {po.code}", lines=lines, source_type="receipt_accrual", source_id=po.id,
         po_id=po.id, receipt_id=receipt.id if receipt else None, supplier_id=po.supplier_id,
-        created_by=created_by, allocations=cost_facts,
+        created_by=created_by,
     )
     if receipt:
         entry.match_snapshot = {"receipt_code": receipt.code, "value": str(delta_total)}
@@ -589,7 +703,6 @@ async def draft_invoice_posting(session: AsyncSession, tenant: Tenant, po: Purch
     )).scalar_one_or_none() is not None
 
     lines: list[dict] = []
-    cost_facts: list[dict] = []
     clearing_total = Decimal("0")
     variance_net = Decimal("0")
     for index, raw in enumerate(invoice.lines or [], start=1):
@@ -609,10 +722,8 @@ async def draft_invoice_posting(session: AsyncSession, tenant: Tenant, po: Purch
                          debit=clearing, cost_center_code=alloc["cost_center_code"],
                          unit_number=alloc["unit_number"], item_id=alloc["item_id"])
             line["po_line_no"] = line_no
+            line["quantity"] = str(quantity)
             lines.append(line)
-            cost_facts.append({**alloc, "line_no": line_no,
-                               "description": str(raw.get("description") or ""),
-                               "amount": str(clearing), "quantity": str(quantity)})
 
     if accrual_posted and clearing_total > 0:
         lines.append(_line(len(lines) + 1, ACCOUNT_GRIR,
@@ -645,7 +756,7 @@ async def draft_invoice_posting(session: AsyncSession, tenant: Tenant, po: Purch
         session, tenant, entry_date=entry_date or invoice.approved_at, currency=invoice.currency,
         memo=f"{memo_en} — {invoice.number}", memo_ar=f"{memo_ar} — {invoice.number}", lines=lines,
         source_type="invoice", source_id=invoice.id, po_id=po.id, invoice_id=invoice.id,
-        supplier_id=invoice.supplier_id, created_by=created_by, allocations=cost_facts,
+        supplier_id=invoice.supplier_id, created_by=created_by,
         match_snapshot={"status": match.get("status"), "issues": match.get("issues", []),
                         "totals": match.get("totals", {}), "checked_at": match.get("checked_at")},
     )
@@ -756,12 +867,26 @@ async def list_entries(session: AsyncSession, tenant_id: str, *, status: str | N
     )).scalars().all())
 
 
+async def _base_currency(session: AsyncSession, tenant_id: str) -> str:
+    """The tenant's base currency: the one every ledger report is stated in."""
+    value = (await session.execute(
+        select(Tenant.currency).where(Tenant.id == tenant_id)
+    )).scalar_one_or_none()
+    return (value or "EGP").upper()[:3]
+
+
 async def trial_balance(session: AsyncSession, tenant_id: str, *, currency: str | None = None) -> dict:
-    """Debits and credits per account over *posted* lines only; the proof that the books balance."""
+    """Debits and credits per account over *posted* lines, in the tenant's base currency.
+
+    The lines were converted when they were posted, and each carries the base amount it was converted
+    to, so this sums like with like. ``source_totals`` shows what arrived in each currency before the
+    conversion, which is the only place the original amounts still appear as a total.
+    """
+    base_currency = (currency or await _base_currency(session, tenant_id)).upper()[:3]
     query = (
         select(JournalLine.account_code,
-               func.coalesce(func.sum(JournalLine.debit), 0).label("debit"),
-               func.coalesce(func.sum(JournalLine.credit), 0).label("credit"))
+               func.coalesce(func.sum(JournalLine.debit_base), 0).label("debit"),
+               func.coalesce(func.sum(JournalLine.credit_base), 0).label("credit"))
         .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
         # A reversed entry still stands in the ledger until its mirror is posted, so both are summed.
         .where(JournalEntry.tenant_id == tenant_id, JournalEntry.status.in_(["posted", "reversed"]))
@@ -788,18 +913,36 @@ async def trial_balance(session: AsyncSession, tenant_id: str, *, currency: str 
             "balance": str(numbers.money(debit - credit)),
         })
     items.sort(key=lambda row: row["account_code"])
+    source_rows = (await session.execute(
+        select(JournalLine.currency,
+               func.coalesce(func.sum(JournalLine.debit), 0),
+               func.coalesce(func.sum(JournalLine.credit), 0))
+        .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
+        .where(JournalEntry.tenant_id == tenant_id, JournalEntry.status.in_(["posted", "reversed"]))
+        .group_by(JournalLine.currency)
+    )).all()
     return {
         "items": items,
         "total_debit": str(numbers.money(total_debit)),
         "total_credit": str(numbers.money(total_credit)),
         "balanced": abs(total_debit - total_credit) <= EPSILON,
-        "currency": currency or "",
+        "currency": base_currency,
+        "base_currency": base_currency,
+        "source_totals": [{
+            "currency": code or base_currency,
+            "debit": str(numbers.money(debit or 0)),
+            "credit": str(numbers.money(credit or 0)),
+        } for code, debit, credit in source_rows],
     }
 
 
 async def cost_report(session: AsyncSession, tenant_id: str, *, group_by: str = "cost_center",
                       po_id: str | None = None) -> dict:
-    """Posted analytical facts grouped by cost centre, unit, item, supplier or purchase order."""
+    """Posted analytical facts grouped by cost centre, unit, item, supplier or purchase order.
+
+    The amounts are the base-currency amounts written when the posting happened, so a report that
+    spans currencies still adds up.
+    """
     if group_by not in {"cost_center", "item", "unit", "supplier", "po"}:
         raise AccountingError("group_by must be cost_center, item, unit, supplier or po.",
                               code="invalid_group_by")
@@ -824,7 +967,7 @@ async def cost_report(session: AsyncSession, tenant_id: str, *, group_by: str = 
             bucket = supplier_of.get(row.journal_entry_id, "")
         else:
             bucket = getattr(row, attribute) or ""
-        buckets[bucket] = buckets.get(bucket, Decimal("0")) + Decimal(str(row.amount))
+        buckets[bucket] = buckets.get(bucket, Decimal("0")) + Decimal(str(row.amount_base))
 
     labels: dict[str, tuple[str, str]] = {}
     centers = {center.code: center for center in
@@ -857,43 +1000,49 @@ async def cost_report(session: AsyncSession, tenant_id: str, *, group_by: str = 
     } for bucket, amount in buckets.items()]
     items.sort(key=lambda row: Decimal(row["amount"]), reverse=True)
     return {"group_by": group_by, "items": items, "total": str(numbers.money(total)),
-            "currency": (rows[0].currency if rows else "")}
+            "currency": (rows[0].base_currency if rows else await _base_currency(session, tenant_id))}
 
 
 async def supplier_account(session: AsyncSession, tenant_id: str, supplier_id: str) -> dict:
-    """The supplier sub-ledger: invoices, payments, notes and their journal support."""
-    entries = list((await session.execute(
-        select(JournalEntry).where(JournalEntry.tenant_id == tenant_id,
-                                   JournalEntry.supplier_id == supplier_id,
-                                   JournalEntry.status == "posted")
+    """The supplier sub-ledger: invoices, payments, notes and their journal support.
+
+    Every amount is reported twice: as the entry stated it (``debit``/``credit`` with ``currency``)
+    and as it stands in the base currency (``debit_base``/``credit_base``). The payable is the base
+    figure, because a supplier paid in two currencies owes one balance.
+    """
+    rows = (await session.execute(
+        select(JournalLine, JournalEntry).join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
+        .where(JournalLine.tenant_id == tenant_id, JournalLine.account_code == ACCOUNT_AP,
+               JournalEntry.supplier_id == supplier_id,
+               # A reversed entry and its mirror both stand in the ledger until they net out.
+               JournalEntry.status.in_(["posted", "reversed"]))
         .order_by(JournalEntry.entry_date)
-    )).scalars().all())
+    )).all()
     movements: list[dict] = []
     debit = Decimal("0")
     credit = Decimal("0")
-    for entry in entries:
-        for line in entry.lines or []:
-            if line.get("account_code") != ACCOUNT_AP:
-                continue
-            d = numbers.parse_decimal(line.get("debit")) or Decimal("0")
-            c = numbers.parse_decimal(line.get("credit")) or Decimal("0")
-            debit += d
-            credit += c
-            source_en, source_ar = ENTRY_KINDS.get(entry.source_type,
-                                                    (entry.source_type, entry.source_type))
-            movements.append({
-                "entry_id": entry.id, "number": entry.number, "entry_date": entry.entry_date,
-                "source_type": entry.source_type,
-                "source_label": source_en, "source_label_ar": source_ar,
-                "description": line.get("description", ""),
-                "debit": str(d), "credit": str(c), "invoice_id": entry.invoice_id,
-            })
+    for line, entry in rows:
+        debit += Decimal(str(line.debit_base))
+        credit += Decimal(str(line.credit_base))
+        source_en, source_ar = ENTRY_KINDS.get(entry.source_type,
+                                               (entry.source_type, entry.source_type))
+        movements.append({
+            "entry_id": entry.id, "number": entry.number, "entry_date": entry.entry_date,
+            "source_type": entry.source_type,
+            "source_label": source_en, "source_label_ar": source_ar,
+            "description": line.description,
+            "debit": str(line.debit), "credit": str(line.credit),
+            "currency": line.currency, "fx_rate": str(line.fx_rate),
+            "debit_base": str(line.debit_base), "credit_base": str(line.credit_base),
+            "invoice_id": entry.invoice_id,
+        })
     ledger = list((await session.execute(
         select(SupplierLedgerEntry).where(SupplierLedgerEntry.tenant_id == tenant_id,
                                           SupplierLedgerEntry.supplier_id == supplier_id)
         .order_by(SupplierLedgerEntry.entry_date)
     )).scalars().all())
     supplier = (await session.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one_or_none()
+    base_currency = (rows[0][0].base_currency if rows else await _base_currency(session, tenant_id))
     return {
         "supplier_id": supplier_id,
         "supplier_name": supplier.name if supplier else supplier_id,
@@ -902,13 +1051,85 @@ async def supplier_account(session: AsyncSession, tenant_id: str, supplier_id: s
         "payable": str(numbers.money(credit - debit)),
         "debit_total": str(numbers.money(debit)),
         "credit_total": str(numbers.money(credit)),
+        "currency": base_currency,
+        "base_currency": base_currency,
+        "fx_difference": (await fx_differences(session, tenant_id, supplier_id=supplier_id))["total"],
         "movements": movements,
         "ledger_entries": [{
             "id": row.id, "kind": row.kind, "amount": str(row.amount), "currency": row.currency,
+            "amount_base": str(row.amount_base), "base_currency": row.base_currency,
+            "fx_rate": str(row.fx_rate),
             "entry_date": row.entry_date, "method": row.method, "reference": row.reference,
             "invoice_id": row.invoice_id, "po_id": row.po_id,
         } for row in ledger],
     }
+
+
+async def fx_differences(session: AsyncSession, tenant_id: str, *,
+                         supplier_id: str | None = None) -> dict:
+    """The part of the AP control balance that the invoices cannot explain.
+
+    An invoice is posted at one rate and paid at another. The difference is an FX gain or loss that
+    this build does not book, so it stays in the AP control account as a residual: without this
+    report a supplier whose foreign invoice was settled would show a payable that is not zero for a
+    reason nobody can see. Each row names the invoice, the rate it was posted at, the base amount the
+    documents still expect, and the difference between that and what the ledger holds.
+
+    A reversed posting is not an FX difference: an invoice whose posting was reversed is skipped
+    entirely, and a reversed payment nets out through its mirror.
+    """
+    query = select(SupplierInvoice).where(SupplierInvoice.tenant_id == tenant_id)
+    if supplier_id:
+        query = query.where(SupplierInvoice.supplier_id == supplier_id)
+    invoices = list((await session.execute(query)).scalars().all())
+    if not invoices:
+        return {"total": "0", "items": [], "currency": await _base_currency(session, tenant_id)}
+    invoice_ids = [invoice.id for invoice in invoices]
+    rows = (await session.execute(
+        select(JournalLine, JournalEntry).join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
+        .where(JournalLine.tenant_id == tenant_id, JournalLine.account_code == ACCOUNT_AP,
+               JournalEntry.invoice_id.in_(invoice_ids),
+               JournalEntry.status.in_(["posted", "reversed"]))
+    )).all()
+
+    posted_invoice_rate: dict[str, Decimal] = {}
+    invoice_base: dict[str, Decimal] = {}
+    payment_base: dict[str, Decimal] = {}
+    for line, entry in rows:
+        if entry.source_type == "invoice" and entry.status == "posted":
+            posted_invoice_rate[entry.invoice_id] = Decimal(str(line.fx_rate))
+        if entry.source_type == "invoice":
+            invoice_base[entry.invoice_id] = invoice_base.get(entry.invoice_id, Decimal("0")) + (
+                Decimal(str(line.credit_base)) - Decimal(str(line.debit_base)))
+        elif entry.source_type == "payment":
+            payment_base[entry.invoice_id] = payment_base.get(entry.invoice_id, Decimal("0")) + (
+                Decimal(str(line.debit_base)) - Decimal(str(line.credit_base)))
+
+    items: list[dict] = []
+    total = Decimal("0")
+    for invoice in invoices:
+        rate = posted_invoice_rate.get(invoice.id)
+        if rate is None:
+            continue  # no live posting: nothing in AP to reconcile
+        total_amount = numbers.parse_decimal(invoice.total) or Decimal("0")
+        paid = numbers.parse_decimal(invoice.paid_amount) or Decimal("0")
+        remaining = numbers.money(total_amount - paid)
+        expected = numbers.money(remaining * rate)
+        held = invoice_base.get(invoice.id, Decimal("0")) - payment_base.get(invoice.id, Decimal("0"))
+        residual = numbers.money(held - expected)
+        if abs(residual) <= EPSILON:
+            continue
+        total += residual
+        items.append({
+            "invoice_id": invoice.id, "number": invoice.number,
+            "supplier_id": invoice.supplier_id, "currency": invoice.currency,
+            "posting_rate": str(rate), "remaining": str(remaining),
+            "expected_base": str(expected), "held_base": str(numbers.money(held)),
+            "difference": str(residual),
+        })
+    items.sort(key=lambda row: abs(Decimal(row["difference"])), reverse=True)
+    return {"total": str(numbers.money(total)), "items": items,
+            "currency": await _base_currency(session, tenant_id)}
 
 
 async def postings_for_po(session: AsyncSession, tenant_id: str, po_id: str) -> list[JournalEntry]:

@@ -20,6 +20,7 @@ from app.db.models.entities import (
     Tenant,
 )
 from app.services import numbers
+from app.services.common import get_fx_rate
 
 log = logging.getLogger("procureai.analytics")
 
@@ -223,8 +224,22 @@ async def spend_breakdown(session: AsyncSession, tenant: Tenant, *, days: int | 
     by_supplier: dict[str, Decimal] = {}
     by_category: dict[str, Decimal] = {}
     by_plant: dict[str, Decimal] = {}
+    base_currency = (tenant.currency or "EGP").upper()[:3]
+    # A spend breakdown that adds EGP orders to USD orders is the same defect the ledger had: the
+    # total is a number in one currency that no single document ever stated. Each order is valued in
+    # the base currency at the rate for its own order date, cached per currency and day so a tenant
+    # with a hundred orders in one currency does not make a hundred lookups.
+    rates: dict[tuple[str, str], Decimal] = {}
     for po in orders:
         amount = Decimal(str(po.amount or 0))
+        currency = (po.currency or base_currency).upper()[:3]
+        if currency != base_currency:
+            ordered_at = po.issued_at or po.created_at or datetime.now(UTC)
+            key = (currency, ordered_at.date().isoformat())
+            if key not in rates:
+                rates[key] = Decimal(str(await get_fx_rate(
+                    session, currency, base_currency, tenant_id=tenant.id, as_of=ordered_at)))
+            amount = numbers.money(amount * rates[key])
         supplier = suppliers.get(po.supplier_id)
         name = supplier.name if supplier else "Unknown"
         by_supplier[name] = by_supplier.get(name, Decimal("0")) + amount
@@ -252,6 +267,7 @@ async def spend_breakdown(session: AsyncSession, tenant: Tenant, *, days: int | 
         "by_category": _top(by_category, total),
         "by_plant": _top(by_plant, total),
         "total": str(total),
+        "currency": base_currency,
     }
 
 

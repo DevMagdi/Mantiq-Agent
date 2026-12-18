@@ -22,6 +22,7 @@ from app.db.models.entities import (
     CostCenter,
     GLAccount,
     JournalEntry,
+    JournalLine,
     PurchaseOrder,
     Supplier,
     SupplierInvoice,
@@ -187,6 +188,9 @@ async def patch_cost_center(code: str, payload: CostCenterPatch,
 class JournalLineIn(BaseModel):
     account_code: str
     description: str = ""
+    #: The line's own currency; empty means the entry header's. Converted to the tenant's base
+    #: currency at posting, with the rate frozen on the line.
+    currency: str = ""
     debit: str = "0"
     credit: str = "0"
     cost_center_code: str | None = None
@@ -213,9 +217,18 @@ async def list_entries(ctx: Context = Depends(require("accounting:read")), statu
     names = {row.code: row.name for row in await accounting.list_accounts(
         ctx.session, ctx.tenant_id, active_only=False)}
     posted = sum(1 for row in rows if row.status == "posted")
-    debits = sum((Decimal(str(row.total_debit)) for row in rows if row.status == "posted"), Decimal("0"))
+    # Each entry's own total is in its own currency; the header total is the base-currency sum, so
+    # it is read from the posted lines rather than added across currencies.
+    posted_ids = [row.id for row in rows if row.status == "posted"]
+    debits = Decimal("0")
+    if posted_ids:
+        debits = (await ctx.session.execute(
+            select(func.coalesce(func.sum(JournalLine.debit_base), 0))
+            .where(JournalLine.entry_id.in_(posted_ids))
+        )).scalar_one() or 0
     return {"items": [accounting.entry_view(row, account_names=names) for row in rows],
-            "total": len(rows), "posted": posted, "posted_total": str(numbers.money(debits))}
+            "total": len(rows), "posted": posted, "posted_total": str(numbers.money(debits)),
+            "currency": ctx.tenant.currency}
 
 
 @router.post("/accounting/journal-entries", status_code=201, summary="Draft a manual journal entry")
@@ -399,7 +412,7 @@ async def po_accounting(po_id: str, ctx: Context = Depends(require("accounting:r
 
 
 # ------------------------------------------------------------------ reports
-@router.get("/accounting/trial-balance", summary="Trial balance over posted entries")
+@router.get("/accounting/trial-balance", summary="Trial balance over posted entries, in base currency")
 async def trial_balance(ctx: Context = Depends(require("accounting:read"))):
     return await accounting.trial_balance(ctx.session, ctx.tenant_id, currency=ctx.tenant.currency)
 
@@ -429,7 +442,8 @@ async def supplier_account(supplier_id: str, ctx: Context = Depends(require("led
         raise NotFound("Supplier not found.")
     account = await accounting.supplier_account(ctx.session, ctx.tenant_id, supplier_id)
     balance = await invoicing.supplier_balance(ctx.session, ctx.tenant_id, supplier_id)
-    return {**account, "balance": balance}
+    fx = await accounting.fx_differences(ctx.session, ctx.tenant_id, supplier_id=supplier_id)
+    return {**account, "balance": balance, "fx_differences": fx["items"]}
 
 
 # ------------------------------------------------------------------ supplier ledger
@@ -438,10 +452,21 @@ async def supplier_account(supplier_id: str, ctx: Context = Depends(require("led
 @router.get("/supplier-balances", summary="Outstanding balance per supplier")
 async def supplier_balances(ctx: Context = Depends(require("ledger:read"))):
     rows = await invoicing.supplier_balances(ctx.session, ctx.tenant)
+    # The AP control account also holds the FX difference between the rate an invoice was posted at
+    # and the rate it was paid at, which nothing books yet. It is named here rather than left inside
+    # a payable that looks settled.
+    fx = await accounting.fx_differences(ctx.session, ctx.tenant_id)
+    fx_by_supplier: dict[str, Decimal] = {}
+    for row in fx["items"]:
+        fx_by_supplier[row["supplier_id"]] = fx_by_supplier.get(row["supplier_id"], Decimal("0")) + \
+            Decimal(row["difference"])
+    for row in rows:
+        row["fx_difference"] = str(numbers.money(fx_by_supplier.get(row["supplier_id"], Decimal("0"))))
     outstanding = sum((Decimal(row["outstanding"]) for row in rows), Decimal("0"))
     overdue = sum((Decimal(row["overdue"]) for row in rows), Decimal("0"))
     return {"items": rows, "total_outstanding": str(numbers.money(outstanding)),
-            "total_overdue": str(numbers.money(overdue)), "currency": ctx.tenant.currency}
+            "total_overdue": str(numbers.money(overdue)), "total_fx_difference": fx["total"],
+            "currency": ctx.tenant.currency}
 
 
 @router.get("/suppliers/{supplier_id}/balance", summary="Ledger and balance for one supplier")

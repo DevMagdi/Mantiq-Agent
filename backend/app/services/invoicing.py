@@ -28,7 +28,7 @@ from app.db.models.entities import (
     Tenant,
 )
 from app.services import numbers, p2p
-from app.services.common import lock_for_update, notify, notify_role
+from app.services.common import get_fx_rate, lock_for_update, notify, notify_role
 from app.services.receiving import EPOCH, po_lines, received_totals
 
 log = logging.getLogger("procureai.invoicing")
@@ -433,13 +433,16 @@ async def approve_invoice(session: AsyncSession, tenant: Tenant, invoice: Suppli
         notes = f"{notes}\n[match override] {override_reason.strip()}".strip()
         invoice.notes = notes[:2000]
 
-    # The ledger is the source of truth for what the tenant owes this supplier.
+    # The ledger is the source of truth for what the tenant owes this supplier. The amount is kept in
+    # the invoice's currency and converted once, here, with the rate stored on the row: the balance
+    # report sums base amounts, so a later FX change cannot move what this invoice already owed.
+    amount = numbers.money(numbers.parse_decimal(invoice.total) or Decimal("0"))
+    converted = await _base_amount(session, tenant, amount, invoice.currency, invoice.approved_at)
     session.add(SupplierLedgerEntry(
         tenant_id=tenant.id, supplier_id=invoice.supplier_id, po_id=invoice.po_id, invoice_id=invoice.id,
-        kind="invoice", entry_date=invoice.approved_at,
-        amount=numbers.money(numbers.parse_decimal(invoice.total) or Decimal("0")),
+        kind="invoice", entry_date=invoice.approved_at, amount=amount,
         currency=invoice.currency, reference=invoice.number, created_by=approved_by,
-        note=comment[:2000],
+        note=comment[:2000], **converted,
     ))
     await session.flush()
     await notify(session, tenant_id=tenant.id, user_id=po.created_by if po else None, kind="invoice_approved",
@@ -502,10 +505,13 @@ async def record_payment(session: AsyncSession, tenant: Tenant, invoice: Supplie
     if not reference.strip():
         return {"ok": False, "error": "A bank/cheque reference is required for the audit trail."}
 
+    paid_on = paid_at or datetime.now(UTC)
+    converted = await _base_amount(session, tenant, -value, invoice.currency, paid_on)
     entry = SupplierLedgerEntry(
         tenant_id=tenant.id, supplier_id=invoice.supplier_id, po_id=invoice.po_id, invoice_id=invoice.id,
-        kind="payment", entry_date=paid_at or datetime.now(UTC), amount=-value, currency=invoice.currency,
+        kind="payment", entry_date=paid_on, amount=-value, currency=invoice.currency,
         method=method.strip()[:40], reference=reference.strip()[:120], note=note[:2000], created_by=actor_id,
+        **converted,
     )
     session.add(entry)
     invoice.paid_amount = numbers.money(paid + value)
@@ -520,9 +526,32 @@ async def record_payment(session: AsyncSession, tenant: Tenant, invoice: Supplie
             "paid_amount": str(invoice.paid_amount), "outstanding": str(numbers.money(total - invoice.paid_amount))}
 
 
+async def _tenant_currency(session: AsyncSession, tenant_id: str) -> str:
+    value = (await session.execute(
+        select(Tenant.currency).where(Tenant.id == tenant_id)
+    )).scalar_one_or_none()
+    return (value or "EGP").upper()[:3]
+
+
+async def _base_amount(session: AsyncSession, tenant: Tenant, amount: Decimal, currency: str,
+                       as_of: datetime | None) -> dict:
+    """The amount in the tenant's base currency, with the rate that produced it (stored on the row)."""
+    base_currency = (tenant.currency or "EGP").upper()[:3]
+    rate = await get_fx_rate(session, (currency or base_currency).upper()[:3], base_currency,
+                             tenant_id=tenant.id, as_of=as_of)
+    rate = Decimal(rate).quantize(Decimal("0.0000000001"))
+    return {"base_currency": base_currency, "fx_rate": rate,
+            "amount_base": numbers.money(Decimal(str(amount)) * rate)}
+
+
 async def supplier_balance(session: AsyncSession, tenant_id: str, supplier_id: str, *,
                            now: datetime | None = None) -> dict:
-    """Outstanding balance, ageing and the raw ledger for one supplier."""
+    """Outstanding balance, ageing and the raw ledger for one supplier, in the base currency.
+
+    The ledger rows carry the base amount they were written with, so this adds like with like. The
+    ageing comes from the invoices themselves; each one is valued at the rate its ledger row holds,
+    and only an invoice with no ledger row falls back to the current rate.
+    """
     now = now or datetime.now(UTC)
     entries = list((await session.execute(
         select(SupplierLedgerEntry).where(SupplierLedgerEntry.tenant_id == tenant_id,
@@ -534,11 +563,11 @@ async def supplier_balance(session: AsyncSession, tenant_id: str, supplier_id: s
                                       SupplierInvoice.supplier_id == supplier_id)
         .order_by(SupplierInvoice.created_at.desc())
     )).scalars().all())
-    invoiced = sum((numbers.parse_decimal(row.amount) or Decimal("0") for row in entries if row.amount > 0),
-                   Decimal("0"))
-    settled = sum((-numbers.parse_decimal(row.amount) or Decimal("0") for row in entries if row.amount < 0),
-                  Decimal("0"))
+    invoiced = sum((Decimal(str(row.amount_base)) for row in entries if row.amount > 0), Decimal("0"))
+    settled = sum((-Decimal(str(row.amount_base)) for row in entries if row.amount < 0), Decimal("0"))
     outstanding = numbers.money(invoiced - settled)
+    rate_of = {row.invoice_id: Decimal(str(row.fx_rate)) for row in entries
+               if row.kind == "invoice" and row.invoice_id}
     overdue = Decimal("0")
     open_invoices = 0
     for invoice in invoices:
@@ -550,8 +579,13 @@ async def supplier_balance(session: AsyncSession, tenant_id: str, supplier_id: s
         if invoice.status in PAYABLE_STATUSES:
             open_invoices += 1
             if invoice.due_date and invoice.due_date < now:
-                overdue += remaining
-    currency = invoices[0].currency if invoices else ""
+                rate = rate_of.get(invoice.id)
+                if rate is None:
+                    rate = Decimal(str(await get_fx_rate(
+                        session, (invoice.currency or "EGP").upper()[:3],
+                        (await _tenant_currency(session, tenant_id)), tenant_id=tenant_id, as_of=now)))
+                overdue += numbers.money(remaining * rate)
+    currency = await _tenant_currency(session, tenant_id)
     return {
         "supplier_id": supplier_id,
         "invoiced_total": str(numbers.money(invoiced)),
@@ -563,6 +597,8 @@ async def supplier_balance(session: AsyncSession, tenant_id: str, supplier_id: s
         "last_payment_at": next((row.entry_date for row in entries if row.kind == "payment"), None),
         "entries": [{
             "id": row.id, "kind": row.kind, "amount": str(row.amount), "currency": row.currency,
+            "amount_base": str(row.amount_base), "base_currency": row.base_currency,
+            "fx_rate": str(row.fx_rate),
             "entry_date": row.entry_date, "method": row.method, "reference": row.reference,
             "invoice_id": row.invoice_id, "po_id": row.po_id, "note": row.note,
         } for row in entries[:50]],
@@ -570,10 +606,10 @@ async def supplier_balance(session: AsyncSession, tenant_id: str, supplier_id: s
 
 
 async def supplier_balances(session: AsyncSession, tenant: Tenant) -> list[dict]:
-    """Every supplier with ledger movement, most outstanding first."""
+    """Every supplier with ledger movement, most outstanding first, in the base currency."""
     rows = (await session.execute(
         select(SupplierLedgerEntry.supplier_id,
-               func.sum(SupplierLedgerEntry.amount).label("balance"))
+               func.sum(SupplierLedgerEntry.amount_base).label("balance"))
         .where(SupplierLedgerEntry.tenant_id == tenant.id)
         .group_by(SupplierLedgerEntry.supplier_id)
     )).all()

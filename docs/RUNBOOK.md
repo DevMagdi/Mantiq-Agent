@@ -216,6 +216,20 @@ upgrade**: the check is about the state 0039 leaves behind. A tenant that later 
 `SANCTIONS_LIST_FILE` and re-screens its suppliers legitimately has `clear` rows, so a late run of this
 query is a false alarm, not a regression.
 
+**Migration 0045 refuses rather than relabelling a currency.** It adds the base-currency columns to
+the ledger and converts the rows that already exist. A row in a currency the tenant never recorded a
+rate for stops the upgrade with the row and the missing pair named, before any column is added, so a
+refused run leaves the schema as it was; record the `fx_rate` row (`tenant_id`, `base`, `quote`,
+`rate`, `as_of` on or before the row's date, `source='manual'`) and run `alembic upgrade head` again.
+The backfill sets `app.tenant_id` per tenant while it reads and writes, because `journal_line`,
+`cost_allocation`, `supplier_ledger_entry` and `fx_rate` are FORCE ROW LEVEL SECURITY: an unbound
+migration reaches zero rows, converts nothing and still exits 0, leaving every pre-existing line at
+the server defaults. After the upgrade, check it actually landed:
+`SELECT count(*) FROM journal_line WHERE base_currency = '';` must return 0 - run it as the superuser
+or a `BYPASSRLS` owner, or per tenant with `app.tenant_id` set. On a least-privilege connection the
+policy hides every row and the count returns 0 whether or not the backfill ran, which is a false green
+rather than a check.
+
 **Migrations fail at startup.** The API logs and continues to `/health`; check
 `alembic current` vs `alembic heads`, ensure the DB user can create extensions, and re-run
 `procureai migrate`. Never edit an applied migration — add a new revision.
