@@ -18,6 +18,7 @@ from app.db.models.entities import (
     Offer,
     PurchaseOrder,
     PurchaseRequisition,
+    Supplier,
     Tenant,
     User,
 )
@@ -183,23 +184,40 @@ async def test_a_disabled_assistant_flag_answers_nothing():
 
 
 async def test_recommendation_needs_the_comparison_permission():
+    """The gate, asked about an RFQ this test prepares.
+
+    It used to take whichever RFQ a join to `Offer` returned first. With no ORDER BY that is
+    whichever row the plan reaches first, so on PostgreSQL it landed on an RFQ some other test had
+    left behind, the comparison found nothing it could rank, and the answer was "has nothing to
+    compare yet" while every assertion it was about would have passed. The scene is built here, so
+    the question is asked about an RFQ that is known to hold a comparable offer.
+    """
+    import uuid
+    from decimal import Decimal
+
+    suffix = uuid.uuid4().hex[:6]
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         denied = await _ask(session, tenant, "storekeeper@nile.example.com", "Which supplier do you recommend?")
         assert denied["blocked_code"] == "ASSISTANT_PERMISSION"
 
-        # Pick the RFQ that actually has offers so the comparison has something to rank.
-        rfq_with_offers = (await session.execute(
-            select(RFQ).join(Offer, Offer.rfq_id == RFQ.id).where(RFQ.tenant_id == tenant.id)
-        )).scalars().first()
-        question = (f"Which supplier do you recommend for {rfq_with_offers.code}?"
-                    if rfq_with_offers else "Which supplier do you recommend?")
-        allowed = await _ask(session, tenant, "buyer@nile.example.com", question)
+        supplier = Supplier(tenant_id=tenant.id, name=f"Assistant Supplier {suffix}",
+                            name_ar=f"مورد المساعد {suffix}", status="approved", country="EG")
+        rfq = RFQ(tenant_id=tenant.id, code=f"RFQ-2026-9{int(suffix[:4], 16) % 10000:04d}",
+                  title=f"Assistant RFQ {suffix}", status="sent", currency="EGP",
+                  payment_terms="Net 30")
+        session.add_all([supplier, rfq])
+        await session.flush()
+        session.add(Offer(tenant_id=tenant.id, rfq_id=rfq.id, supplier_id=supplier.id,
+                          currency="EGP", subtotal=Decimal("21000"), status="received"))
+        await session.flush()
+
+        allowed = await _ask(session, tenant, "buyer@nile.example.com",
+                             f"Which supplier do you recommend for {rfq.code}?")
         assert allowed["intent"] == "recommendation"
         assert allowed["blocked_code"] == ""
-        if rfq_with_offers:
-            assert "human approves the award" in allowed["answer_en"]
-            assert allowed["can_act"] is False
+        assert "human approves the award" in allowed["answer_en"]
+        assert allowed["can_act"] is False
         await session.rollback()
 
 
