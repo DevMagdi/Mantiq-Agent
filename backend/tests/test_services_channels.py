@@ -28,8 +28,12 @@ async def _rfq(session, tenant) -> RFQ:
 
 
 async def _suppliers(session, tenant, count: int = 2) -> list[Supplier]:
+    # Ordered explicitly: an unordered SELECT ... LIMIT returns whichever rows the plan reaches
+    # first, so a test that takes [0] would assert against a different supplier on PostgreSQL than
+    # on the sqlite fallback, and against a different one again after the seed changes.
     return list((await session.execute(
-        select(Supplier).where(Supplier.tenant_id == tenant.id).limit(count)
+        select(Supplier).where(Supplier.tenant_id == tenant.id)
+        .order_by(Supplier.created_at, Supplier.id).limit(count)
     )).scalars().all())
 
 
@@ -252,11 +256,29 @@ async def test_the_tenant_flag_removes_whatsapp_from_resolution():
 
 
 async def test_communication_status_moves_sent_delivered_read_replied():
+    """The ladder, on an invitation this test owns.
+
+    The demo seed gives every seeded invitation a reply, and `comm_status_for` answers "replied" as
+    soon as `reply_count` is set - before it looks at a single message. Reusing a seeded invitation
+    therefore started this test at the top of the ladder whenever the unordered supplier select
+    happened to land on an invited one, and at the bottom when it did not. The supplier and the
+    invitation are created here so the starting state is a fact of the test, and the starting state
+    is asserted before the ladder begins.
+    """
+    import uuid
+
+    suffix = uuid.uuid4().hex[:6]
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = await _rfq(session, tenant)
-        supplier = (await _suppliers(session, tenant, 1))[0]
+        supplier = Supplier(tenant_id=tenant.id, name=f"Status Supplier {suffix}",
+                            name_ar=f"مورد الحالة {suffix}", status="approved",
+                            preferred_channel="whatsapp")
+        session.add(supplier)
+        await session.flush()
         invitation = await _invite(session, tenant, rfq, supplier)
+        assert not invitation.reply_count, "a fresh invitation cannot already carry a reply"
+        assert await channels.refresh_comm_status(session, invitation) == "pending"
         outbound = ChannelMessage(tenant_id=tenant.id, thread_id="status-thread", rfq_id=rfq.id,
                                   supplier_id=supplier.id, direction="outbound", channel="whatsapp",
                                   body="Hello", status="sent", delivery_status="sent")
