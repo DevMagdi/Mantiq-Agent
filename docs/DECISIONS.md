@@ -282,7 +282,6 @@ enterprise-grade direction, and recorded here. Format: **decision — why — co
 70. **A partial receipt only accrues the increment.** `draft_receipt_accrual` subtracts everything
     already accrued for the order (drafts included) per line and posts the difference; a second call
     with nothing new returns `duplicate_accrual` rather than a zero-value journal.
-
 ## Channels, WhatsApp and the unified inbox (phase 3)
 
 71. **One resolver, no ad-hoc channel checks.** `services/channels.resolve()` is the only place that
@@ -977,3 +976,36 @@ mode rather than a preference.
     never be granted a write, a decision or an admin scope, and the machine surface is read-only by
     construction.
 
+## Ledger currency (migration 0046)
+
+167. **The ledger is kept in the tenant's base currency, and the rate is frozen on every line.**
+    Each `journal_line` carries its own `currency`, the `base_currency` it was converted to, the
+    `fx_rate` used and the converted `debit_base`/`credit_base`. The rate is chosen once, in
+    `post_entry`, and written on the row: a later FX change cannot rewrite a posted entry, and every
+    report (trial balance, cost report, supplier sub-ledger, spend analytics) sums base amounts
+    instead of adding different currencies under one label. Spend analytics converts each order at
+    the rate for its own order date, because a commitment total in one currency is what a buyer
+    reads. A reversal copies the original's rate and swapped base amounts, so it cancels the entry to
+    the fils even after the market has moved. `cost_allocation` and `supplier_ledger_entry` store the
+    same facts, written once when the row is created, because both tables are append-only; a cost
+    allocation is therefore materialised at posting, when its amount and base amount are both
+    decided. Conversion rounds each line to four places, and a residual of a few 0.0001 between the
+    two base sides lands on the entry's largest line, so a converted entry still balances exactly.
+
+    **Rows posted before 0046.** A row already in the base currency converts at 1. A foreign row uses
+    the latest rate the tenant had recorded on or before its entry date. Where a foreign row has no
+    recorded rate, migration 0046 **refuses to run** and names the rows and the missing pair; it does
+    not relabel a foreign amount as base currency at 1, which would put a confident wrong number in
+    the books. The operator records the missing `fx_rate` rows and runs `alembic upgrade head` again;
+    the check runs before any column is added, so a refused upgrade leaves the schema untouched. The
+    backfill binds `app.tenant_id` per tenant while it reads and writes, because those four tables are
+    FORCE ROW LEVEL SECURITY and an unbound migration reaches zero rows, converts nothing and still
+    exits 0 - the silent no-op 0044's docstring names. `docs/RUNBOOK.md` carries the operator check
+    that the rows really landed.
+
+    **FX gain/loss is not booked.** When a foreign invoice is paid at a different rate from the one
+    it was posted at, the difference stays in the AP control account. It is not left invisible: the
+    supplier sub-ledger reports it as `fx_difference` per supplier (and `fx_differences` per invoice
+    on the supplier account), the supplier-balances list carries `total_fx_difference`, and the
+    supplier ledger drawer shows "Unreconciled FX" when it is non-zero. Booking it needs an FX
+    gain/loss account and a posting rule, which is a separate change.

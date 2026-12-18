@@ -1052,7 +1052,10 @@ class SupplierLedgerEntry(Base, UUIDMixin, TimestampMixin):
     kind: Mapped[str] = mapped_column(String(24))  # invoice | payment | credit_note | adjustment
     entry_date: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
     amount: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))  # +owed, -settled
+    amount_base: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
     currency: Mapped[str] = mapped_column(String(3), default="EGP")
+    base_currency: Mapped[str] = mapped_column(String(3), default="EGP")
+    fx_rate: Mapped[Decimal] = mapped_column(Numeric(24, 10), default=Decimal("1"))
     method: Mapped[str] = mapped_column(String(40), default="")
     reference: Mapped[str] = mapped_column(String(120), default="")
     note: Mapped[str] = mapped_column(Text, default="")
@@ -1125,7 +1128,13 @@ class JournalEntry(Base, UUIDMixin, AuditMixin, TenantMixin):
 
 
 class JournalLine(Base, UUIDMixin, TimestampMixin):
-    """A ledger line, denormalised for reporting; ``journal_entry.lines`` keeps the audited copy."""
+    """A ledger line, denormalised for reporting; ``journal_entry.lines`` keeps the audited copy.
+
+    ``debit``/``credit`` are in the line's own ``currency``; ``debit_base``/``credit_base`` are the
+    same amounts in the tenant's base currency, converted at ``fx_rate`` when the entry was posted.
+    The rate is stored on the line so a later FX change cannot rewrite a posted entry, and every
+    report sums the base columns rather than adding different currencies together.
+    """
 
     __tablename__ = "journal_line"
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
@@ -1133,8 +1142,13 @@ class JournalLine(Base, UUIDMixin, TimestampMixin):
     line_no: Mapped[int] = mapped_column(Integer, default=1)
     account_code: Mapped[str] = mapped_column(String(20), index=True)
     description: Mapped[str] = mapped_column(String(400), default="")
+    currency: Mapped[str] = mapped_column(String(3), default="EGP")
+    base_currency: Mapped[str] = mapped_column(String(3), default="EGP")
+    fx_rate: Mapped[Decimal] = mapped_column(Numeric(24, 10), default=Decimal("1"))
     debit: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
     credit: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
+    debit_base: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
+    credit_base: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
     cost_center_code: Mapped[str | None] = mapped_column(String(20), index=True)
     unit_number: Mapped[str | None] = mapped_column(String(40), index=True)
     item_id: Mapped[str | None] = mapped_column(String(36), index=True)
@@ -1155,8 +1169,11 @@ class CostAllocation(Base, UUIDMixin, TimestampMixin, TenantMixin):
     unit_number: Mapped[str | None] = mapped_column(String(40), index=True)
     item_id: Mapped[str | None] = mapped_column(String(36), index=True)
     amount: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
+    amount_base: Mapped[Decimal] = mapped_column(money(), default=Decimal("0"))
     quantity: Mapped[Decimal] = mapped_column(qty(), default=Decimal("0"))
     currency: Mapped[str] = mapped_column(String(3), default="EGP")
+    base_currency: Mapped[str] = mapped_column(String(3), default="EGP")
+    fx_rate: Mapped[Decimal] = mapped_column(Numeric(24, 10), default=Decimal("1"))
     entry_date: Mapped[datetime] = mapped_column(UTCDateTime, default=lambda: datetime.now(UTC))
 
 

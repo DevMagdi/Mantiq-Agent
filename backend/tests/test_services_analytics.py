@@ -291,3 +291,29 @@ async def test_dashboard_spend_is_the_period_its_card_prints():
         assert Decimal(all_time["total"]) - Decimal(payload["spend"]["total"]) >= Decimal("333000")
         assert Decimal(payload["spend"]["total"]) < Decimal(all_time["total"])
         await session.rollback()
+
+
+async def test_a_foreign_order_is_valued_in_the_base_currency_before_it_is_added():
+    """Two orders in two currencies cannot be added as numbers, so the spend total is one currency."""
+    import uuid
+    from datetime import UTC, datetime
+
+    from app.db.models.entities import PurchaseOrder, Supplier
+
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        before = await analytics.spend_breakdown(session, tenant)
+        supplier = Supplier(tenant_id=tenant.id, name=f"USD breakdown {uuid.uuid4().hex[:6]}",
+                            status="active", country="US", city="Houston")
+        session.add(supplier)
+        await session.flush()
+        session.add(PurchaseOrder(tenant_id=tenant.id, code=f"PO-USD-{uuid.uuid4().hex[:6]}", rfq_id="",
+                                  supplier_id=supplier.id, amount=Decimal("1000.00"), currency="USD",
+                                  status="issued", issued_at=datetime.now(UTC), lines=[]))
+        await session.flush()
+        after = await analytics.spend_breakdown(session, tenant)
+        assert after["currency"] == "EGP"
+        added = Decimal(after["total"]) - Decimal(before["total"])
+        # The static FX table prices USD at 48.55 EGP; the order is valued there, not added as 1000.
+        assert added == Decimal("48550.0000"), added
+        assert added != Decimal("1000")

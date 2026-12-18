@@ -1182,6 +1182,9 @@ const en: typeof ar = {
       invoicedHint: "Lifetime invoiced value",
       paid: "Paid",
       paidHint: "Payments recorded for transfers executed elsewhere",
+      fxDifference: "Unreconciled FX",
+      fxDifferenceHint:
+        "Difference between the rate this invoice was posted at and the rate it was paid at; it stays in the payables control account until an FX gain or loss is booked",
       movements: "Journal movements",
       movementsHint: "The accounts-payable lines booked by posted entries",
       ledger: "Payment ledger",

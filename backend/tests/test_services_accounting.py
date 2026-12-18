@@ -16,7 +16,9 @@ from app.db.models.entities import (
     RFQ,
     AuditPackage,
     CostCenter,
+    FxRate,
     GoodsReceipt,
+    JournalLine,
     PurchaseOrder,
     Supplier,
     SupplierInvoice,
@@ -29,7 +31,7 @@ async def _tenant(session) -> Tenant:
     return (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
 
 
-async def _po(session, tenant, lines: list[dict] | None = None) -> PurchaseOrder:
+async def _po(session, tenant, lines: list[dict] | None = None, currency: str = "EGP") -> PurchaseOrder:
     rfq = (await session.execute(
         select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at)
     )).scalars().first()
@@ -45,7 +47,7 @@ async def _po(session, tenant, lines: list[dict] | None = None) -> PurchaseOrder
     po = PurchaseOrder(tenant_id=tenant.id, code=f"PO-ACC-{numbers.plain(Decimal(str(datetime.now(UTC).timestamp())))[-6:]}",
                        rfq_id=rfq.id, supplier_id=supplier.id,
                        amount=numbers.money(sum(Decimal(row["line_total"]) for row in rows)),
-                       currency="EGP", status="issued", issued_at=datetime.now(UTC), lines=rows)
+                       currency=currency, status="issued", issued_at=datetime.now(UTC), lines=rows)
     session.add(po)
     await session.flush()
     return po
@@ -76,7 +78,8 @@ async def _accepted_package(session, tenant, po) -> AuditPackage:
 
 
 async def _approved_invoice(session, tenant, po, *, quantities: list[str], prices: list[str],
-                            tax: str = "0", number: str | None = None) -> SupplierInvoice:
+                            tax: str = "0", number: str | None = None,
+                            currency: str = "EGP") -> SupplierInvoice:
     from app.services import invoicing
 
     lines = [{"line_no": index + 1, "description": po.lines[index]["description"],
@@ -84,7 +87,7 @@ async def _approved_invoice(session, tenant, po, *, quantities: list[str], price
              for index, quantity in enumerate(quantities)]
     created = await invoicing.create_invoice(
         session, tenant, po, number=number or f"INV-{po.code[-6:]}-{quantities[0]}", lines=lines,
-        received_by=None, tax_amount=tax,
+        received_by=None, tax_amount=tax, currency=currency,
         due_date=datetime.now(UTC) + timedelta(days=30),
     )
     assert created["ok"], created
@@ -544,4 +547,224 @@ async def test_an_inactive_cost_centre_is_visible_but_not_offered():
                                                                              active_only=False)}
         assert "CC-TEMP" in everything
         assert CostCenter  # imported for the type checker
+        await session.rollback()
+
+
+# ------------------------------------------------------------------ currencies
+# The tenant in these tests is Egyptian (base EGP) and the static FX table quotes USD at 48.55 EGP,
+# so a USD order exercises the conversion without a network call.
+USD_RATE = Decimal("48.55")
+
+
+async def _usd_po(session, tenant) -> PurchaseOrder:
+    return await _po(session, tenant, currency="USD", lines=[
+        {"description": "Pump skid", "quantity": "2", "uom": "pcs", "unit_price": "500.00",
+         "line_total": "1000.00"}])
+
+
+async def _posted_usd_invoice(session, tenant, *, posted_at=None):
+    po = await _usd_po(session, tenant)
+    await _confirmed_receipt(session, tenant, po, ["2"])
+    await _accepted_package(session, tenant, po)
+    invoice = await _approved_invoice(session, tenant, po, quantities=["2"], prices=["500.00"],
+                                      currency="USD")
+    entry = await accounting.draft_invoice_posting(session, tenant, po, invoice, created_by="u-c")
+    await accounting.post_entry(session, tenant, entry, posted_by="u-controller", posted_at=posted_at)
+    return po, invoice, entry
+
+
+async def _lines_of(session, entry) -> list[JournalLine]:
+    return list((await session.execute(
+        select(JournalLine).where(JournalLine.entry_id == entry.id)
+    )).scalars().all())
+
+
+async def test_a_foreign_invoice_posts_every_line_in_the_base_currency_with_the_rate_it_used():
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        assert tenant.currency == "EGP"
+        _po_row, invoice, entry = await _posted_usd_invoice(session, tenant)
+
+        lines = await _lines_of(session, entry)
+        assert lines, "a posted entry writes its lines"
+        assert {row.currency for row in lines} == {"USD"}
+        assert {row.base_currency for row in lines} == {"EGP"}
+        # The rate is whatever the tenant's table holds for that day; the point is that one rate was
+        # chosen, written on every line, and used for the conversion.
+        rate = Decimal(entry.lines[0]["fx_rate"])
+        assert rate > 0
+        assert {Decimal(row.fx_rate) for row in lines} == {rate}
+        payable = next(row for row in lines if row.account_code == accounting.ACCOUNT_AP)
+        assert payable.credit == Decimal(invoice.total)
+        assert payable.credit_base == numbers.money(Decimal(invoice.total) * rate)
+        # The audited copy of the entry carries the same facts, so a reader of the entry sees the
+        # rate that was used rather than having to guess it from the trial balance.
+        assert {Decimal(line["fx_rate"]) for line in entry.lines} == {rate}
+        assert {line["base_currency"] for line in entry.lines} == {"EGP"}
+        assert {line["currency"] for line in entry.lines} == {"USD"}
+        await session.rollback()
+
+
+async def test_the_trial_balance_adds_base_amounts_instead_of_mixing_currencies():
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        # The tenant is shared with the rest of the suite, so the proof is the increment this test
+        # posts, not the absolute total.
+        before = await accounting.trial_balance(session, tenant.id)
+        _po_row, invoice, entry = await _posted_usd_invoice(session, tenant)
+        capital = await accounting.create_entry(
+            session, tenant, memo="Opening capital", memo_ar="",
+            lines=[{"account_code": accounting.ACCOUNT_BANK, "debit": "1000", "credit": "0"},
+                   {"account_code": "300100", "debit": "0", "credit": "1000"}])
+        await accounting.post_entry(session, tenant, capital, posted_by="u-controller")
+
+        rate = Decimal(entry.lines[0]["fx_rate"])
+        after = await accounting.trial_balance(session, tenant.id)
+        assert after["currency"] == after["base_currency"] == "EGP"
+        assert after["balanced"] is True
+        converted = numbers.money(Decimal(invoice.total) * rate)
+        added = Decimal(after["total_debit"]) - Decimal(before["total_debit"])
+        assert added == Decimal("1000") + converted
+        # The defect this closes: the old sum added 1000 EGP to 1000 USD and called the total EGP.
+        if rate != 1:
+            assert added != Decimal("1000") + Decimal(invoice.total)
+        sources = {row["currency"]: Decimal(row["debit"]) for row in after["source_totals"]}
+        assert sources["USD"] >= Decimal(invoice.total)
+        assert sources["EGP"] >= Decimal("1000")
+        await session.rollback()
+
+
+async def test_a_later_rate_change_does_not_rewrite_what_was_already_posted():
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        posted_at = datetime.now(UTC)
+        first = await accounting.create_entry(
+            session, tenant, currency="USD", memo="Pump spares", memo_ar="",
+            lines=[{"account_code": accounting.ACCOUNT_BANK, "debit": "100", "credit": "0"},
+                   {"account_code": "300100", "debit": "0", "credit": "100"}])
+        await accounting.post_entry(session, tenant, first, posted_by="u-controller",
+                                    posted_at=posted_at)
+        first_rate = Decimal(first.lines[0]["fx_rate"])
+        # The market moves the next minute. A posted line keeps the rate it was posted at.
+        session.add(FxRate(tenant_id=tenant.id, base="USD", quote="EGP", rate=first_rate * 2,
+                           as_of=posted_at + timedelta(minutes=1), source="test"))
+        await session.flush()
+        second = await accounting.create_entry(
+            session, tenant, currency="USD", memo="Pump spares, second batch", memo_ar="",
+            lines=[{"account_code": accounting.ACCOUNT_BANK, "debit": "100", "credit": "0"},
+                   {"account_code": "300100", "debit": "0", "credit": "100"}])
+        await accounting.post_entry(session, tenant, second, posted_by="u-controller",
+                                    posted_at=posted_at + timedelta(minutes=2))
+
+        first_lines = await _lines_of(session, first)
+        assert {Decimal(row.fx_rate) for row in first_lines} == {first_rate}
+        assert {row.debit_base for row in first_lines if row.debit_base > 0} == {
+            numbers.money(Decimal("100") * first_rate)}
+        assert {row.credit_base for row in first_lines if row.credit_base > 0} == {
+            numbers.money(Decimal("100") * first_rate)}
+        assert {Decimal(row.fx_rate) for row in await _lines_of(session, second)} == {first_rate * 2}
+        await session.rollback()
+
+
+async def test_a_reversal_carries_the_original_rate_so_the_base_amounts_cancel():
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        before = {row["account_code"]: Decimal(row["balance"])
+                  for row in (await accounting.trial_balance(session, tenant.id))["items"]}
+        _po_row, _invoice, entry = await _posted_usd_invoice(session, tenant)
+        original = {row.line_no: row for row in await _lines_of(session, entry)}
+        original_rate = Decimal(entry.lines[0]["fx_rate"])
+        # The market moves after the posting: the mirror must still cancel the original to the fils,
+        # so a reversal that recomputed the rate would fail these assertions.
+        session.add(FxRate(tenant_id=tenant.id, base="USD", quote="EGP", rate=original_rate * 2,
+                           as_of=datetime.now(UTC), source="test"))
+        await session.flush()
+        reversal = await accounting.reverse_entry(session, tenant, entry, reversed_by="u-controller",
+                                                  reason="Wrong order posted")
+        mirrored = {row.line_no: row for row in await _lines_of(session, reversal)}
+        assert {Decimal(row.fx_rate) for row in mirrored.values()} == {original_rate}
+        for line_no, row in mirrored.items():
+            assert row.debit_base == original[line_no].credit_base
+            assert row.credit_base == original[line_no].debit_base
+        trial = await accounting.trial_balance(session, tenant.id)
+        assert trial["balanced"] is True
+        # Every account is back where it stood before the invoice was posted: the tenant is shared
+        # with the rest of the suite, so the proof is the return to the earlier snapshot, not a zero.
+        after = {row["account_code"]: Decimal(row["balance"]) for row in trial["items"]}
+        assert {code: after.get(code, Decimal("0")) for code in before} == before
+        assert after.get(accounting.ACCOUNT_AP, Decimal("0")) == before.get(accounting.ACCOUNT_AP,
+                                                                            Decimal("0"))
+        await session.rollback()
+
+
+async def test_the_cost_report_reports_the_base_amount_of_the_posting():
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        po = await _usd_po(session, tenant)
+        await _confirmed_receipt(session, tenant, po, ["2"])
+        entry = await accounting.draft_receipt_accrual(session, tenant, po, created_by="u-c")
+        await accounting.post_entry(session, tenant, entry, posted_by="u-controller")
+
+        rate = Decimal(entry.lines[0]["fx_rate"])
+        report = await accounting.cost_report(session, tenant.id, group_by="cost_center", po_id=po.id)
+        assert report["currency"] == "EGP"
+        assert Decimal(report["total"]) == numbers.money(Decimal("1000.00") * rate)
+        assert Decimal(report["items"][0]["amount"]) == Decimal(report["total"])
+        await session.rollback()
+
+
+async def test_the_supplier_account_states_the_payable_in_the_base_currency():
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        po, invoice, entry = await _posted_usd_invoice(session, tenant)
+        rate = Decimal(entry.lines[0]["fx_rate"])
+        account = await accounting.supplier_account(session, tenant.id, po.supplier_id)
+        converted = numbers.money(Decimal(invoice.total) * rate)
+        assert account["currency"] == account["base_currency"] == "EGP"
+        assert Decimal(account["payable"]) == converted
+        movement = next(row for row in account["movements"] if row["source_type"] == "invoice")
+        assert movement["currency"] == "USD"
+        assert Decimal(movement["fx_rate"]) == rate
+        assert Decimal(movement["credit"]) == Decimal(invoice.total)
+        assert Decimal(movement["credit_base"]) == converted
+        await session.rollback()
+
+
+async def test_the_fx_difference_a_payment_leaves_in_ap_is_named_not_hidden():
+    """Paying a foreign invoice at a new rate leaves a residual in AP that nothing books yet."""
+    from app.services import invoicing
+
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        po, invoice, entry = await _posted_usd_invoice(session, tenant)
+        # Nothing is owed beyond the invoice, so there is nothing to reconcile yet.
+        assert (await accounting.fx_differences(session, tenant.id))["items"] == []
+
+        posted_rate = Decimal(entry.lines[0]["fx_rate"])
+        # The market moves, then the invoice is paid in full at the new rate.
+        session.add(FxRate(tenant_id=tenant.id, base="USD", quote="EGP", rate=posted_rate * 2,
+                           as_of=datetime.now(UTC), source="test"))
+        await session.flush()
+        paid = await invoicing.record_payment(session, tenant, invoice, amount=str(invoice.total),
+                                              method="bank_transfer", reference="TRF-FX-1")
+        assert paid["ok"], paid
+        payment_entry = await accounting.draft_payment_posting(session, tenant, po, invoice,
+                                                               created_by="u-c")
+        await accounting.post_entry(session, tenant, payment_entry, posted_by="u-controller")
+
+        fx = await accounting.fx_differences(session, tenant.id)
+        assert len(fx["items"]) == 1, fx
+        row = fx["items"][0]
+        # Posted at one rate and paid at twice that rate: the difference is the unbooked FX loss.
+        total = Decimal(invoice.total)
+        assert Decimal(row["difference"]) == numbers.money(total * posted_rate - total * posted_rate * 2)
+        assert Decimal(row["expected_base"]) == Decimal("0")
+        assert row["number"] == invoice.number
+
+        account = await accounting.supplier_account(session, tenant.id, po.supplier_id)
+        expected = numbers.money(total * posted_rate - total * posted_rate * 2)
+        assert Decimal(account["fx_difference"]) == expected
+        # The payable is that residual and nothing else: the report says so instead of showing a
+        # clean-looking zero or an unexplained balance.
+        assert Decimal(account["payable"]) == expected
         await session.rollback()

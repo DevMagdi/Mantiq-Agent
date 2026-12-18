@@ -473,3 +473,45 @@ async def test_payment_execution_is_not_exposed_anywhere_in_the_service_layer():
     assert "outside_platform" in source
     # No payment gateway call may be made from this module.
     assert "registry.resolve(\"payment\")" not in source
+
+
+async def test_the_supplier_balance_is_stated_in_the_base_currency():
+    """A USD invoice in an Egyptian tenant: the ledger row keeps both amounts and the rate."""
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        po = await _po(session, tenant)
+        po.currency = "USD"
+        await session.flush()
+        await _receive(session, tenant, po)
+        created = await invoicing.create_invoice(session, tenant, po, number=unique("INV"),
+                                                 lines=_invoice_lines(po), received_by=None,
+                                                 currency="USD")
+        assert created["ok"], created
+        invoice = await session.get(SupplierInvoice, created["invoice_id"])
+        await invoicing.approve_invoice(session, tenant, invoice, approved_by=None)
+
+        row = (await session.execute(
+            select(SupplierLedgerEntry).where(SupplierLedgerEntry.invoice_id == invoice.id,
+                                              SupplierLedgerEntry.kind == "invoice")
+        )).scalar_one()
+        rate = Decimal(row.fx_rate)
+        assert row.currency == "USD"
+        assert row.base_currency == "EGP"
+        assert rate > 0
+        assert row.amount_base == invoice.total * rate
+
+        balance = await invoicing.supplier_balance(session, tenant.id, invoice.supplier_id)
+        assert balance["currency"] == "EGP"
+        assert Decimal(balance["outstanding"]) == row.amount_base
+
+        # Pay at the rate the invoice was posted at, so the settlement has no FX difference in it.
+        from app.db.models.entities import FxRate
+        session.add(FxRate(tenant_id=tenant.id, base="USD", quote="EGP", rate=rate,
+                           as_of=datetime.now(UTC), source="test"))
+        await session.flush()
+        await invoicing.record_payment(session, tenant, invoice, amount=str(invoice.total),
+                                       method="bank_transfer", reference=unique("TRF"))
+        settled = await invoicing.supplier_balance(session, tenant.id, invoice.supplier_id)
+        assert Decimal(settled["outstanding"]) == Decimal("0")
+        assert Decimal(settled["paid_total"]) == row.amount_base
+        await session.rollback()
