@@ -84,14 +84,19 @@ async def _chain_to_the_end(client, requester, buyer, manager, personas) -> list
         approved = await client.post(f"/api/v1/approvals/{step['id']}/decide",
                                      headers=right["headers"],
                                      json={"decision": "approve", "comment": "right role"})
+        if approved.status_code == 422 and "APPROVAL_SELF_APPROVAL" in approved.text:
+            # The holder of the step is the person who sourced the award, so segregation of duties
+            # bars him. The administrator sits above the layers and decides it instead.
+            approved = await client.post(f"/api/v1/approvals/{step['id']}/decide",
+                                         headers=personas["admin"]["headers"],
+                                         json={"decision": "approve", "comment": "above the layers"})
         assert approved.status_code == 200, f"{role} could not decide its own step: {approved.text[:200]}"
         decided.append({"role": role, "step_no": step.get("step_no")})
     return decided
 
 
-async def test_every_step_refuses_a_person_who_does_not_hold_its_role(
-        client, requester, buyer, manager, finance, controller) -> None:
-    personas = {"manager": manager, "finance": finance, "controller": controller}
+async def test_every_step_refuses_a_person_who_does_not_hold_its_role(client, requester, buyer, manager, finance, controller, admin) -> None:
+    personas = {"manager": manager, "finance": finance, "controller": controller, "admin": admin}
     decided = await _chain_to_the_end(client, requester, buyer, manager, personas)
     assert decided, "the chain produced no steps to check"
     # The chain is only a control if it takes more than one person to complete it.

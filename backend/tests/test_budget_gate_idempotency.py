@@ -46,7 +46,7 @@ async def _committed(budget_id: str) -> Decimal:
     return Decimal(state["committed"])
 
 
-async def _create_rfq(client, buyer, pr_id: str) -> None:
+async def _create_rfq(client, manager, buyer, pr_id) -> None:
     suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
     created = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
@@ -72,7 +72,7 @@ async def test_submit_then_rfq_records_one_commitment_with_enforcement_off(clien
     fixture = await _prepared(client, requester, monkeypatch, enforcement=False)
     assert (await client.post(f"/api/v1/requests/{fixture['pr_id']}/submit",
                               headers=requester["headers"])).status_code == 200
-    await _create_rfq(client, buyer, fixture["pr_id"])
+    await _create_rfq(client, manager, buyer, fixture["pr_id"])
     assert len(await _commits(fixture["budget_id"])) == 1, [
         (entry.kind, entry.ref_type, entry.ref_id) for entry in await _ledger(fixture["budget_id"])]
     assert await _committed(fixture["budget_id"]) == Decimal("2000.0000")
@@ -94,6 +94,6 @@ async def test_submit_then_rfq_records_one_commitment_with_enforcement_on(client
     fixture = await _prepared(client, requester, monkeypatch, enforcement=True)
     assert (await client.post(f"/api/v1/requests/{fixture['pr_id']}/submit",
                               headers=requester["headers"])).status_code == 200
-    await _create_rfq(client, buyer, fixture["pr_id"])
+    await _create_rfq(client, manager, buyer, fixture["pr_id"])
     assert len(await _commits(fixture["budget_id"])) == 1
     assert await _committed(fixture["budget_id"]) == Decimal("2000.0000")

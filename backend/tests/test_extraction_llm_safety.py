@@ -76,7 +76,7 @@ async def _tenant(session) -> Tenant:
     return (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
 
 
-async def _open_rfq(client, buyer, requester) -> tuple[str, str]:
+async def _open_rfq(client, manager, buyer, requester) -> tuple[str, str]:
     pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": "Need 40 t rebar 16mm, target 21000 EGP per ton.", "title": "LLM safety fixture",
     })
@@ -174,7 +174,7 @@ def test_distinct_offers_finds_both_options_and_ignores_a_converted_aside():
 # --- the four containment rules ------------------------------------------------------------
 async def test_invented_price_never_becomes_an_offer(client, buyer, manager, requester, model_says):
     """The bench's signature-block message: the model invented price/qty from a phone number."""
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
     model_says({"unit_price": {"value": "10.50", "confidence": 0.9},
                 "currency": {"value": "EGP", "confidence": 0.9},
                 "quantity": {"value": "100", "confidence": 0.9},
@@ -201,7 +201,7 @@ async def test_invented_price_never_becomes_an_offer(client, buyer, manager, req
 
 async def test_invented_quantity_is_dropped_while_a_grounded_price_survives(client, buyer, manager, requester,
                                                                             model_says):
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
     model_says({"unit_price": {"value": "20500", "confidence": 0.9},
                 "currency": {"value": "EGP", "confidence": 0.9},
                 "quantity": {"value": "100", "confidence": 0.9},
@@ -219,7 +219,7 @@ async def test_invented_quantity_is_dropped_while_a_grounded_price_survives(clie
 
 
 async def test_no_price_and_no_quantity_creates_no_offer(client, buyer, manager, requester, model_says):
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
     model_says({})
     result = await _ingest(rfq_id, supplier_id, NO_OFFER_TEXT, "llm-safety-empty")
 
@@ -231,7 +231,7 @@ async def test_no_price_and_no_quantity_creates_no_offer(client, buyer, manager,
 
 
 async def test_two_currencies_make_the_offer_currency_ambiguous(client, buyer, manager, requester, model_says):
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
     model_says({"unit_price": {"value": "21000", "confidence": 0.55},
                 "currency": {"value": "EGP", "confidence": 0.55},
                 "lead_time_days": {"value": "20", "confidence": 0.9}})
@@ -251,7 +251,7 @@ async def test_two_currencies_make_the_offer_currency_ambiguous(client, buyer, m
 
 
 async def test_two_offers_in_one_reply_are_both_surfaced(client, buyer, manager, requester, model_says):
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
     model_says({"unit_price": {"value": "20800", "confidence": 0.9},
                 "currency": {"value": "EGP", "confidence": 0.9},
                 "lead_time_days": {"value": "10", "confidence": 0.9}})
@@ -267,7 +267,7 @@ async def test_two_offers_in_one_reply_are_both_surfaced(client, buyer, manager,
 
 
 async def test_a_clean_grounded_reply_is_not_flagged(client, buyer, manager, requester, model_says):
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
     model_says({"unit_price": {"value": "20500", "confidence": 0.9},
                 "currency": {"value": "EGP", "confidence": 0.9},
                 "lead_time_days": {"value": "21", "confidence": 0.9},
@@ -287,7 +287,7 @@ async def test_a_clean_grounded_reply_is_not_flagged(client, buyer, manager, req
 async def test_a_human_supplied_price_creates_the_offer_and_is_audited(client, buyer, manager, requester, admin,
                                                                       model_says):
     """The drawer says "fix this"; the human's correction must be able to finish the job."""
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
     model_says({"unit_price": {"value": "10.50", "confidence": 0.9},
                 "currency": {"value": "EGP", "confidence": 0.9},
                 "lead_time_days": {"value": "30", "confidence": 0.9}})
@@ -320,7 +320,7 @@ async def test_a_human_supplied_price_creates_the_offer_and_is_audited(client, b
 
 async def test_one_action_sets_the_price_and_the_currency(client, buyer, manager, requester, model_says):
     """The human picks the currency with the price, in one click, and the offer names them."""
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
     model_says({"unit_price": {"value": "21000", "confidence": 0.55},
                 "currency": {"value": "EGP", "confidence": 0.55},
                 "lead_time_days": {"value": "20", "confidence": 0.9}})
