@@ -33,10 +33,10 @@ async def _two_rfqs(client, buyer, requester) -> tuple[str, str]:
     return due_id, expired_id
 
 
-async def test_a_reminder_for_one_rfq_leaves_another_alone(client, buyer, requester):
+async def test_a_reminder_for_one_rfq_leaves_another_alone(client, buyer, manager, requester):
     due_id, expired_id = await _two_rfqs(client, buyer, requester)
 
-    response = await client.post(f"/api/v1/rfqs/{due_id}/reminders", headers=buyer["headers"])
+    response = await client.post(f"/api/v1/rfqs/{due_id}/reminders", headers=manager["headers"])
     assert response.status_code == 200, response.text
 
     async with bound_session(slug="nile") as session:

@@ -133,7 +133,7 @@ async def test_no_role_receives_an_accounting_permission(hidden_app):
 
 
 # ---------------------------------------------------------------- 3. the flow still works, quietly
-async def test_the_whole_cycle_works_and_writes_no_accounting_rows(hidden_app, manager, admin):
+async def test_the_whole_cycle_works_and_writes_no_accounting_rows(hidden_app, manager, admin, buyer, requester, finance, warehouse):
     before = await _counts()
     requester = await _login(hidden_app, "requester@nile.example.com")
     manager = await _login(hidden_app, "manager@nile.example.com")

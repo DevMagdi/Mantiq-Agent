@@ -47,34 +47,34 @@ async def _stored_supplier_names(tenant_id: str) -> list[str]:
     return list(rows)
 
 
-async def test_a_permission_taken_away_mid_flow_is_refused_on_the_next_action(client, buyer) -> None:
+async def test_a_permission_taken_away_mid_flow_is_refused_on_the_next_action(client, buyer, manager) -> None:
     """The role is removed between two calls, not before sign-in.
 
     Permissions are resolved from the user row on every request, so a role taken away has to bite on
     the very next call - not at the next sign-in, and not at token expiry. A session that keeps its
     powers after the role is gone is the difference between revoking access and pretending to.
     """
-    first = await client.post("/api/v1/suppliers", headers=buyer["headers"],
+    first = await client.post("/api/v1/suppliers", headers=manager["headers"],
                               json=await _supplier_payload("Midflow Allowed Co"))
     assert first.status_code in {200, 201}, first.text
 
     async with bound_session(slug="nile") as session:
-        user = (await session.execute(select(User).where(User.id == buyer["user"]["id"]))).scalar_one()
-        user.roles = ["auditor"]
-        user.primary_role = "auditor"
+        user = (await session.execute(select(User).where(User.id == manager["user"]["id"]))).scalar_one()
+        user.roles = ["warehouse"]
+        user.primary_role = "warehouse"
         await session.commit()
 
     try:
-        second = await client.post("/api/v1/suppliers", headers=buyer["headers"],
+        second = await client.post("/api/v1/suppliers", headers=manager["headers"],
                                    json=await _supplier_payload("Midflow Refused Co"))
         assert second.status_code == 403, second.text
         assert "Midflow Refused Co" not in await _stored_supplier_names(await _tenant_id_of(buyer["user"]["id"]))
     finally:
         # The fixtures are session-scoped: leave the buyer able to buy for the tests that follow.
         async with bound_session(slug="nile") as session:
-            user = (await session.execute(select(User).where(User.id == buyer["user"]["id"]))).scalar_one()
-            user.roles = ["buyer"]
-            user.primary_role = "buyer"
+            user = (await session.execute(select(User).where(User.id == manager["user"]["id"]))).scalar_one()
+            user.roles = ["procurement_manager"]
+            user.primary_role = "procurement_manager"
             await session.commit()
 
 
@@ -126,24 +126,24 @@ async def test_a_session_that_stops_being_valid_mid_flow_is_refused(client, requ
         '{"name": "' + "x" * 5000 + '"}',              # 5000 characters where a name belongs
     ],
 )
-async def test_a_broken_body_is_refused_without_a_server_error(client, buyer, body: str) -> None:
+async def test_a_broken_body_is_refused_without_a_server_error(client, buyer, manager, body: str) -> None:
     """Malformed input is the client's problem: 4xx, never 500, and nothing half-created.
 
     The positive control comes first on purpose: if the route were forbidden for everyone, every
     parameter below would still be a 4xx and the whole test would prove nothing.
     """
-    control = await client.post("/api/v1/suppliers", headers=buyer["headers"],
+    control = await client.post("/api/v1/suppliers", headers=manager["headers"],
                                 json=await _supplier_payload(f"Control {uuid.uuid4().hex[:6]}"))
     assert control.status_code == 201, control.text
 
-    response = await client.post("/api/v1/suppliers", headers={**buyer["headers"],
+    response = await client.post("/api/v1/suppliers", headers={**manager["headers"],
                                                                "content-type": "application/json"},
                                  content=body.encode())
     assert 400 <= response.status_code < 500, f"{response.status_code}: {response.text[:300]}"
     assert "Truncated Co" not in await _stored_supplier_names(await _tenant_id_of(buyer["user"]["id"]))
 
 
-async def test_the_same_create_fired_twice_at_once_does_not_corrupt_anything(client, buyer) -> None:
+async def test_the_same_create_fired_twice_at_once_does_not_corrupt_anything(client, buyer, manager) -> None:
     """Two identical creates that overlap, on an operation with no idempotency key.
 
     Supplier creation carries no client-supplied key, so the server cannot know two identical bodies
@@ -156,8 +156,8 @@ async def test_the_same_create_fired_twice_at_once_does_not_corrupt_anything(cli
     name = f"Double Fire Co {uuid.uuid4().hex[:8]}"
     payload = await _supplier_payload(name)
 
-    async def create() -> int:
-        response = await client.post("/api/v1/suppliers", headers=buyer["headers"], json=payload)
+    async def create(manager) -> int:
+        response = await client.post("/api/v1/suppliers", headers=manager["headers"], json=payload)
         return response.status_code
 
     statuses = await asyncio.gather(create(), create())

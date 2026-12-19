@@ -80,7 +80,7 @@ async def test_a_document_you_do_not_own_is_refused_without_leaking_it():
         await session.rollback()
 
 
-async def test_a_finance_user_gets_the_spoken_balance_summary_and_a_warehouse_user_does_not():
+async def test_a_finance_user_gets_the_spoken_balance_summary_and_a_warehouse_user_does_not(finance):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         finance = await _ask(session, tenant, "finance@nile.example.com", "What is the outstanding balance?")

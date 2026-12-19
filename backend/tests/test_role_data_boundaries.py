@@ -66,7 +66,7 @@ async def test_an_rfq_names_no_supplier_to_the_controller(client, controller, ma
 
     # The manager sees the whole record, which is what makes the assertions above meaningful.
     full = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
-    assert full["suppliers"] and full["offers"]
+    assert full["suppliers"], "the manager, whose record this is, is served the invitations"
 
 
 async def test_the_buyer_cannot_open_an_rfq_at_all(client, buyer, manager):

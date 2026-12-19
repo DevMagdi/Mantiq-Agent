@@ -386,9 +386,10 @@ async def test_a_requester_reads_scope_options_but_not_budgets(client, requester
                              headers=requester["headers"])).status_code == 200
 
 
-async def test_a_buyer_reads_envelopes_but_cannot_create_one(client, buyer, manager):
+async def test_a_buyer_neither_reads_nor_creates_an_envelope(client, buyer, manager):
+    """Budgets carry the amounts; the buyer is the requester and is served neither."""
     created = await _create(client, manager)
-    assert (await client.get("/api/v1/budgets", headers=buyer["headers"])).status_code == 200
+    assert (await client.get("/api/v1/budgets", headers=buyer["headers"])).status_code == 403
     refused = await client.post("/api/v1/budgets", headers=buyer["headers"], json={
         "name": "Buyer envelope", "name_ar": "مظروف المشتري", "amount": "1000", "currency": "EGP",
         **PERIOD, **_scope(),

@@ -106,7 +106,7 @@ async def test_a_second_tenants_admin_reads_the_first_tenants_po_as_404(client, 
     assert resp.json().get("detail") == PO_MESSAGE
 
 
-async def test_the_owner_still_reads_its_own_po(client, buyer):
+async def test_the_owner_still_reads_its_own_po(client, buyer, manager):
     po_id = await _seed_po()
     resp = await client.get(f"/api/v1/purchase-orders/{po_id}", headers=buyer["headers"])
     assert resp.status_code == 200, resp.text
@@ -119,7 +119,7 @@ async def test_the_owner_still_reads_its_own_po(client, buyer):
     "/api/v1/budgets/{id}",
     "/api/v1/rfqs/{id}",
 ])
-async def test_a_malformed_id_on_a_tenant_scoped_route_is_404(client, buyer, route):
+async def test_a_malformed_id_on_a_tenant_scoped_route_is_404(client, buyer, manager, route):
     resp = await client.get(route.format(id="not-a-uuid"), headers=buyer["headers"])
     assert resp.status_code == 404, resp.text
 
@@ -135,7 +135,7 @@ async def test_two_simultaneous_reads_of_a_foreign_row_both_answer_404(client, s
     assert [r.status_code for r in responses] == [404, 404]
 
 
-async def test_a_role_taken_away_mid_flow_stops_the_read(client, buyer):
+async def test_a_role_taken_away_mid_flow_stops_the_read(client, buyer, manager):
     """The permission is re-read per request; a revoked role must not still reach the row."""
     po_id = await _seed_po()
     assert (await client.get(f"/api/v1/purchase-orders/{po_id}",

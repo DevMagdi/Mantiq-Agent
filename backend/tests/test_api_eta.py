@@ -134,7 +134,7 @@ def _item_codes() -> dict:
             "2": {"item_type": "GS1", "item_code": "10003752"}}
 
 
-async def test_profile_is_readable_but_only_writable_with_settings_update(client, buyer):
+async def test_profile_is_readable_but_only_writable_with_settings_update(client, buyer, manager):
     # Every role carries `settings:read`; the taxpayer profile is not a secret, only the credentials
     # in it are, and those never leave the server. Writing it needs `settings:update`.
     readable = await client.get("/api/v1/eta/profile", headers=buyer["headers"])

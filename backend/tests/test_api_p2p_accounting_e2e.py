@@ -115,7 +115,9 @@ async def test_request_to_posted_invoice_end_to_end(client, manager, buyer, requ
     mine = [row for row in orders if row.get("rfq_id") == rfq_id]
     assert mine, "an approved award must issue a purchase order"
     po_id = mine[0]["id"]
-    po = (await client.get(f"/api/v1/purchase-orders/{po_id}", headers=buyer["headers"])).json()
+    # The buyer follows the order but is served no prices, so the figures are read by the role that
+    # owns the commercial record.
+    po = (await client.get(f"/api/v1/purchase-orders/{po_id}", headers=manager["headers"])).json()
     assert po["status"] in {"issued", "in_transit"}
     line = po["lines"][0]
     ordered_qty = Decimal(str(line["quantity"]))
@@ -320,7 +322,10 @@ async def _new_po_id() -> str:
 async def test_the_user_directory_still_exposes_the_new_roles(client, admin):
     users = (await client.get("/api/v1/users", headers=admin["headers"], params={"page_size": 100})).json()
     roles = {role for row in users["items"] for role in (row.get("roles") or [])}
-    assert {"controller", "auditor"} <= roles
+    # The auditor is no longer a role of its own: it merged into the controller, and the directory
+    # offers the merged role once. The old address still signs in and lands there (asserted below).
+    assert "controller" in roles
+    assert "auditor" not in roles
     async with bound_session(slug="nile") as session:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         controller = (await session.execute(

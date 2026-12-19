@@ -50,7 +50,7 @@ async def test_text_intake_extracts_lines_and_asks_clarifications(client, reques
     assert data["total_estimate"]
 
 
-async def test_excel_preview_confirm(client, buyer):
+async def test_excel_preview_confirm(client, buyer, manager):
     preview = await client.post("/api/v1/intake/excel/preview", headers=buyer["headers"],
                                 files=_XlsxFile().as_upload())
     assert preview.status_code in {200, 201}, preview.text
@@ -80,17 +80,17 @@ async def test_excel_preview_confirm(client, buyer):
     assert confirm.json()["id"]
 
 
-async def test_excel_preview_rejects_non_spreadsheet(client, buyer):
+async def test_excel_preview_rejects_non_spreadsheet(client, buyer, manager):
     bad = await client.post("/api/v1/intake/excel/preview", headers=buyer["headers"],
                             files={"file": ("notes.txt", b"not a spreadsheet", "text/plain")})
     assert bad.status_code in {400, 415, 422}
 
 
-async def test_scan_and_voice_upload_paths(client, buyer):
+async def test_scan_and_voice_upload_paths(client, buyer, manager):
     res = await client.post("/api/v1/intake/scan", headers=buyer["headers"],
                             files={"file": ("scan.png", b"\x89PNG\r\n\x1a\n", "image/png")})
     assert res.status_code in {200, 201, 400, 415, 422}
-    voice = await client.post("/api/v1/intake/voice", headers=buyer["headers"],
+    voice = await client.post("/api/v1/intake/voice", headers=manager["headers"],
                               files={"file": ("note.ogg", b"OggS", "audio/ogg")})
     assert voice.status_code in {200, 201, 400, 415, 422}
 
@@ -138,7 +138,7 @@ async def test_clarification_answer_and_normalize_then_submit(client, requester)
     assert final["status"] in {"ready", "clarifying"}
 
 
-async def test_requests_list_filters(client, buyer):
+async def test_requests_list_filters(client, buyer, manager):
     listed = await client.get("/api/v1/requests", headers=buyer["headers"], params={"page_size": 5})
     assert listed.status_code == 200
     assert listed.json()["total"] >= 1
@@ -166,7 +166,7 @@ async def test_prompt_injection_in_intake_is_neutralised(client, requester):
     assert "developer mode" not in blob or detail["lines"]
 
 
-async def test_a_portal_link_is_only_minted_for_your_own_supplier(client, buyer, second_tenant):
+async def test_a_portal_link_is_only_minted_for_your_own_supplier(client, buyer, manager, second_tenant):
     """Trial F1: POST /suppliers/{id}/portal-link returned 200 for any supplier id."""
     import uuid
 
@@ -182,7 +182,7 @@ async def test_a_portal_link_is_only_minted_for_your_own_supplier(client, buyer,
                                         city="", website="", categories=[], email="a@foreign.example", phone="",
                                         language="en", source_url="", created_by=None)
         await session.commit()
-    refused = await client.post(f"/api/v1/suppliers/{foreign.id}/portal-link", headers=buyer["headers"])
+    refused = await client.post(f"/api/v1/suppliers/{foreign.id}/portal-link", headers=manager["headers"])
     assert refused.status_code == 404, refused.text
-    ghost = await client.post("/api/v1/suppliers/00000000-0000-0000-0000-000000000000/portal-link", headers=buyer["headers"])
+    ghost = await client.post("/api/v1/suppliers/00000000-0000-0000-0000-000000000000/portal-link", headers=manager["headers"])
     assert ghost.status_code == 404

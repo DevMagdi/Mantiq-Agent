@@ -45,14 +45,15 @@ async def test_every_purchasing_role_can_read_the_chart_but_not_the_warehouse(cl
     codes = {row["code"] for row in accounts.json()["items"]}
     assert {"110100", "110200", "210100"} <= codes
 
-    # Procurement and audit see the chart; the requesting department and stores do not.
-    for persona in (buyer, auditor):
+    # The books and the audit gate see the chart. The buying side does not: the buyer is the
+    # requester, and prices are not his, so neither are the accounts they land in.
+    for persona in (auditor,):
         response = await client.get("/api/v1/accounting/accounts", headers=persona["headers"])
         assert response.status_code == 200, f"{persona['user']['email']} should read the chart"
 
-    for persona in (warehouse, requester):
+    for persona in (buyer, requester, warehouse):
         denied = await client.get("/api/v1/accounting/accounts", headers=persona["headers"])
-        assert denied.status_code == 403
+        assert denied.status_code == 403, f"{persona['user']['email']} must not read the chart"
         assert denied.json()["required_permission"] == "accounting:read"
 
 
@@ -61,9 +62,9 @@ async def test_the_journal_surface_is_closed_to_requesters_and_stores(client, re
     for persona in (requester, warehouse):
         listed = await client.get("/api/v1/accounting/journal-entries", headers=persona["headers"])
         assert listed.status_code == 403, f"{persona['user']['email']} must not read the journal"
-    # A buyer may follow the postings of their own orders; posting stays with the controller.
+    # The buyer sees no postings: the journal carries the amounts he is not served.
     assert (await client.get("/api/v1/accounting/journal-entries",
-                             headers=buyer["headers"])).status_code == 200
+                             headers=buyer["headers"])).status_code == 403
     listed = await client.get("/api/v1/accounting/journal-entries", headers=controller["headers"])
     assert listed.status_code == 200
     assert {"items", "total", "posted", "posted_total"} <= set(listed.json())
@@ -87,7 +88,8 @@ async def test_coverage_tells_the_ui_whether_the_books_are_ready(client, control
 
 
 # ------------------------------------------------------------------ master data
-async def test_a_controller_can_add_an_account_and_a_cost_centre(client, controller, auditor):
+async def test_a_controller_can_add_an_account_and_a_cost_centre(client, controller, auditor,
+                                                                warehouse):
     code = unique("9")[:6]
     created = await client.post("/api/v1/accounting/accounts", headers=controller["headers"], json={
         "code": code, "name": "Contract labour clearing", "name_ar": "تسوية العمالة المؤقتة",
@@ -110,8 +112,8 @@ async def test_a_controller_can_add_an_account_and_a_cost_centre(client, control
     listed = await client.get("/api/v1/accounting/cost-centers", headers=controller["headers"])
     assert any(row["code"] == centre_code for row in listed.json()["items"])
 
-    # The auditor reads master data and must not change it.
-    denied = await client.post("/api/v1/accounting/accounts", headers=auditor["headers"], json={
+    # A role outside the books reads master data nowhere and changes it never.
+    denied = await client.post("/api/v1/accounting/accounts", headers=warehouse["headers"], json={
         "code": unique("8")[:6], "name": "Nope", "kind": "asset"})
     assert denied.status_code == 403
     assert denied.json()["required_permission"] == "accounting:write"
@@ -249,14 +251,16 @@ async def test_audit_package_endpoints_are_gated(client, controller, auditor, re
     assert blocked.json()["code"] == "no_confirmed_receipt"
 
 
-async def test_only_an_auditor_can_record_the_review_decision(client, controller, auditor):
-    response = await client.post("/api/v1/audit-packages/does-not-exist/review", headers=controller["headers"],
-                                 json={"decision": "accepted"})
-    assert response.status_code == 403
-    assert response.json()["required_permission"] == "audit_package:review"
-    missing = await client.post("/api/v1/audit-packages/does-not-exist/review", headers=auditor["headers"],
-                                json={"decision": "accepted"})
-    assert missing.status_code == 404
+async def test_only_the_controller_records_the_review_decision(client, controller, auditor, warehouse):
+    """The audit gate is the merged controller's: it decides, and nobody outside the books can."""
+    for persona in (controller, auditor):
+        missing = await client.post("/api/v1/audit-packages/does-not-exist/review",
+                                    headers=persona["headers"], json={"decision": "accepted"})
+        assert missing.status_code == 404, missing.text
+    refused = await client.post("/api/v1/audit-packages/does-not-exist/review",
+                                headers=warehouse["headers"], json={"decision": "accepted"})
+    assert refused.status_code == 403
+    assert refused.json()["required_permission"] == "audit_package:review"
 
 
 async def test_cost_report_validates_its_grouping(client, controller, warehouse):

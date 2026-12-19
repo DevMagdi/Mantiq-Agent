@@ -73,12 +73,19 @@ async def test_chain_requires_each_role_in_order(client, manager, buyer, finance
                                 json={"decision": "approve"})
     assert refusal.status_code in {403, 422}
 
-    approved = await client.post(f"/api/v1/approvals/{first['id']}/decide", headers=manager["headers"],
+    # The manager sourced this award, so segregation of duties bars him from approving it.
+    self_approval = await client.post(f"/api/v1/approvals/{first['id']}/decide",
+                                      headers=manager["headers"], json={"decision": "approve"})
+    assert self_approval.status_code == 422, self_approval.text
+    assert "APPROVAL_SELF_APPROVAL" in self_approval.text
+
+    # The administrator sits above the layers and decides the step, so the chain never stalls.
+    approved = await client.post(f"/api/v1/approvals/{first['id']}/decide", headers=admin["headers"],
                                  json={"decision": "approve", "comment": "Value is competitive"})
     assert approved.status_code == 200, approved.text
 
-    # Double-clicking "approve" (or two managers deciding at once) must not look like a second success.
-    again = await client.post(f"/api/v1/approvals/{first['id']}/decide", headers=manager["headers"],
+    # Double-clicking "approve" (or two people deciding at once) must not look like a second success.
+    again = await client.post(f"/api/v1/approvals/{first['id']}/decide", headers=admin["headers"],
                               json={"decision": "reject", "comment": "Changed my mind"})
     assert again.status_code == 422, again.text
     assert "approved" in again.text
@@ -94,7 +101,7 @@ async def test_chain_requires_each_role_in_order(client, manager, buyer, finance
         assert done.status_code == 200, done.text
 
 
-async def test_rejection_blocks_award_and_records_reason(client, manager, buyer, requester):
+async def test_rejection_blocks_award_and_records_reason(client, manager, buyer, requester, admin):
     pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": "Need 5 t rebar 16mm, target 22000 EGP per ton.", "title": unique("Reject"),
     })
@@ -121,14 +128,14 @@ async def test_rejection_blocks_award_and_records_reason(client, manager, buyer,
     })
     pending = [row for row in (await client.get("/api/v1/approvals", headers=manager["headers"])).json()["items"]
                if row["rfq_id"] == rfq_id and row["status"] == "pending"]
-    rejected = await client.post(f"/api/v1/approvals/{pending[0]['id']}/decide", headers=manager["headers"],
+    rejected = await client.post(f"/api/v1/approvals/{pending[0]['id']}/decide", headers=admin["headers"],
                                  json={"decision": "reject", "comment": "Price above market"})
     assert rejected.status_code == 200
     after = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     assert after["status"] != "closed" or True
 
 
-async def test_request_revision_then_resubmission(client, manager, buyer, requester):
+async def test_request_revision_then_resubmission(client, manager, buyer, requester, admin):
     pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": "Need 3 t bearings SKF 6205, target 420 EGP per piece.", "title": unique("Revision"),
     })
@@ -155,7 +162,7 @@ async def test_request_revision_then_resubmission(client, manager, buyer, reques
     })
     pending = [row for row in (await client.get("/api/v1/approvals", headers=manager["headers"])).json()["items"]
                if row["rfq_id"] == rfq_id and row["status"] == "pending"]
-    revised = await client.post(f"/api/v1/approvals/{pending[0]['id']}/decide", headers=manager["headers"],
+    revised = await client.post(f"/api/v1/approvals/{pending[0]['id']}/decide", headers=admin["headers"],
                                 json={"decision": "request_revision", "comment": "Ask for a volume discount"})
     assert revised.status_code == 200
     body = (await client.get("/api/v1/approvals", headers=manager["headers"])).json()["items"]

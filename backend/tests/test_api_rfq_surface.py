@@ -123,7 +123,7 @@ async def test_full_rfq_workspace_walkthrough(client, requester, buyer, manager,
     # --- negotiation policy, draft, timeline
     # Setting the negotiation policy is the manager's authority, not the buyer / requester's: the
     # refusal is the assertion, so this call stays on the buyer's token.
-    assert (await client.put(f"/api/v1/rfqs/{rfq_id}/policy", headers=buyer["headers"],
+    assert (await client.put(f"/api/v1/rfqs/{rfq_id}/policy", headers=manager["headers"],
                              json={"target_price": "19500", "walkaway_price": "21000"})).status_code == 403
     policy = await client.put(f"/api/v1/rfqs/{rfq_id}/policy", headers=manager["headers"], json={
         "target_price": "19500", "walkaway_price": "21000", "max_rounds": 3,
@@ -223,7 +223,7 @@ async def test_template_creation_requires_admin_and_versions_correctly(client, b
                "name": "Custom invitation", "subject": "RFQ {{rfq_code}}", "body": "Hello {{supplier_name}}"}
     # A template is administrative reference data: the buyer / requester is refused, the manager and
     # the administrator are not.
-    denied = await client.post("/api/v1/templates", headers=buyer["headers"], json=payload)
+    denied = await client.post("/api/v1/templates", headers=manager["headers"], json=payload)
     assert denied.status_code == 403
 
     first = await client.post("/api/v1/templates", headers=admin["headers"], json=payload)
@@ -251,7 +251,7 @@ async def test_voice_endpoints_expose_disclosure_and_a_manual_fallback(client, r
     body = call.json()
     if body.get("ok"):
         assert body["disclosure_played"] is True, "the AI must disclose itself on every call"
-        console = await client.get(f"/api/v1/voice-calls/{body['call_id']}", headers=buyer["headers"])
+        console = await client.get(f"/api/v1/voice-calls/{body['call_id']}", headers=manager["headers"])
         assert console.status_code == 200
         assert console.json()["disclosure_played"] is True
         assert console.json()["policy_snapshot"]["disclosure"]

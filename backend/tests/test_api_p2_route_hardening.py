@@ -28,9 +28,9 @@ async def _rfq() -> RFQ:
             select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at))).scalars().first()
 
 
-async def test_the_rfq_detail_does_not_hand_out_web_form_tokens(client, buyer, requester):
+async def test_the_rfq_detail_does_not_hand_out_web_form_tokens(client, buyer, manager, requester):
     rfq_id, _supplier, _name = await rfq_fixture(client, buyer, requester, title="Token check")
-    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])
+    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])
     assert detail.status_code == 200, detail.text
     for invitation in detail.json()["suppliers"]:
         assert "token" not in invitation, "a web-form capability must not travel in a read response"
@@ -60,11 +60,21 @@ async def test_a_closed_rfq_cannot_be_reopened_by_a_patch(client, manager):
     assert response.json()["code"] == "rfq_stage_transition_refused"
 
 
-async def test_auto_negotiation_needs_its_own_permission(client, buyer):
-    rfq = await _rfq()
-    response = await client.patch(f"/api/v1/rfqs/{rfq.id}", headers=buyer["headers"],
-                                  json={"mode": "auto"})
-    assert response.status_code == 422, response.text
+async def test_auto_negotiation_needs_its_own_permission(client, buyer, manager, requester,
+                                                          controller):
+    """Automatic negotiation is its own authority, held by the role that sources and bargains.
+
+    The manager holds ``negotiation:auto``, so enabling it on a live RFQ is his to do. The controller
+    holds ``rfq:read`` to approve the record but not the bargaining authority, and is refused - the
+    capability does not come for free with the read.
+    """
+    rfq_id, _supplier, _name = await rfq_fixture(client, buyer, requester, title="Auto mode")
+    allowed = await client.patch(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"],
+                                 json={"mode": "auto"})
+    assert allowed.status_code == 200, allowed.text
+    refused = await client.patch(f"/api/v1/rfqs/{rfq_id}", headers=controller["headers"],
+                                 json={"mode": "auto"})
+    assert refused.status_code == 403, refused.text
 
 
 async def test_a_legal_stage_move_is_still_accepted(client, manager):
@@ -75,7 +85,7 @@ async def test_a_legal_stage_move_is_still_accepted(client, manager):
     assert response.json()["status"] == "negotiating"
 
 
-async def _awarded_order(client, manager, buyer, requester, finance) -> str:
+async def _awarded_order(client, manager, buyer, requester, finance, admin) -> str:
     """An order the award path issued, so the read below has one to read.
 
     The property under test is a GET that must not write, and it can only be tested on an order that
@@ -85,16 +95,16 @@ async def _awarded_order(client, manager, buyer, requester, finance) -> str:
     approval - and returns the order the award issued.
     """
     rfq_id, supplier_id, _name = await rfq_fixture(client, buyer, requester, title="Lifecycle read")
-    reply = await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"], json={
+    reply = await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"], json={
         "supplier_id": supplier_id, "kind": "text", "unit_price": "1000", "lead_time_days": 7,
     })
     assert reply.status_code in {200, 201}, reply.text
-    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
+    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=manager["headers"])).json()
     offer_id = matrix["columns"][0]["offer_id"]
     requested = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                                   json={"offer_ids": [offer_id]})
     assert requested.status_code in {200, 201}, requested.text
-    approvers = {"procurement_manager": manager, "finance_approver": finance}
+    approvers = {"procurement_manager": admin, "finance_approver": finance}
     for step in requested.json()["approvals"]:
         persona = approvers[step["role"]]
         decided = await client.post(f"/api/v1/approvals/{step['id']}/decide",
@@ -146,8 +156,8 @@ async def _delete_po_issued(session, po_id: str) -> None:  # noqa: ANN001 - Asyn
     await session.commit()
 
 
-async def test_reading_a_lifecycle_does_not_write_one(client, manager, buyer, requester, finance):
-    po_id = await _awarded_order(client, manager, buyer, requester, finance)
+async def test_reading_a_lifecycle_does_not_write_one(client, manager, buyer, requester, finance, admin):
+    po_id = await _awarded_order(client, manager, buyer, requester, finance, admin)
     # The read can only be caught writing if there is something left to write. A healthy order is
     # already fully recorded - the award recorded every stage it reached - so a GET that re-records the
     # current stage is a no-op and the count could not tell the two behaviours apart. Dropping the

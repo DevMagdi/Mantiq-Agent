@@ -245,7 +245,7 @@ async def test_messages_reminders_and_manual_script(client, buyer, manager, requ
     assert call.status_code in {200, 201}
     call_id = call.json().get("id") or call.json().get("call_id")
     if call_id:
-        fetched = await client.get(f"/api/v1/voice-calls/{call_id}", headers=buyer["headers"])
+        fetched = await client.get(f"/api/v1/voice-calls/{call_id}", headers=manager["headers"])
         assert fetched.status_code == 200
 
 

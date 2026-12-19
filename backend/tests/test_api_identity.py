@@ -65,7 +65,7 @@ async def test_protected_endpoint_requires_token(client) -> None:
     assert resp.status_code == 401
 
 
-async def test_tampered_token_is_rejected(client, buyer) -> None:
+async def test_tampered_token_is_rejected(client, buyer, manager) -> None:
     header, payload, signature = buyer["token"].split(".")
     forged_payload = base64.urlsafe_b64encode(
         json.dumps({**json.loads(base64.urlsafe_b64decode(payload + "==")),
@@ -76,7 +76,7 @@ async def test_tampered_token_is_rejected(client, buyer) -> None:
     assert resp.status_code == 401
 
 
-async def test_me_returns_permissions(client, buyer) -> None:
+async def test_me_returns_permissions(client, buyer, manager) -> None:
     resp = await client.get("/api/v1/auth/me", headers=buyer["headers"])
     assert resp.status_code == 200
     body = resp.json()
@@ -145,7 +145,7 @@ async def test_rate_limiter_blocks_repeated_logins(client, monkeypatch) -> None:
     rate_limit.reset()
 
 
-async def test_logout_revokes_session(client, buyer) -> None:
+async def test_logout_revokes_session(client, buyer, manager) -> None:
     """Signing out must revoke the refresh session, not only answer 200.
 
     The status code was all this test ever checked, which is why it stayed green while logout found

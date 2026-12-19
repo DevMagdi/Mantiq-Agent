@@ -86,11 +86,11 @@ async def _supplier_with_delivery(session) -> Supplier:
     return supplier
 
 
-async def test_the_scorecard_returns_measured_metrics_with_their_definitions(client, db, buyer):
+async def test_the_scorecard_returns_measured_metrics_with_their_definitions(client, db, buyer, manager):
     supplier = await _supplier_with_delivery(db)
     await db.commit()
 
-    response = await client.get(f"/api/v1/suppliers/{supplier.id}/scorecard", headers=buyer["headers"])
+    response = await client.get(f"/api/v1/suppliers/{supplier.id}/scorecard", headers=manager["headers"])
 
     assert response.status_code == 200, response.text
     body = response.json()
@@ -117,7 +117,7 @@ async def test_the_scorecard_needs_a_signed_in_caller(client, db):
     assert response.status_code == 401
 
 
-async def test_recording_a_review_needs_the_supplier_update_permission(client, db, requester, buyer):
+async def test_recording_a_review_needs_the_supplier_update_permission(client, db, requester, buyer, manager):
     supplier = await _supplier_with_delivery(db)
     await db.commit()
     payload = {"period_start": WINDOW_START.date().isoformat(),
@@ -129,23 +129,23 @@ async def test_recording_a_review_needs_the_supplier_update_permission(client, d
     assert refused.status_code == 403, refused.text
 
     accepted = await client.post(f"/api/v1/suppliers/{supplier.id}/reviews", json=payload,
-                                 headers=buyer["headers"])
+                                 headers=manager["headers"])
     assert accepted.status_code == 201, accepted.text
     body = accepted.json()
     assert body["review"]["decision"] == "watch"
     assert body["review"]["metrics"]["quality"]["score"] == 90.0
 
     twice = await client.post(f"/api/v1/suppliers/{supplier.id}/reviews", json=payload,
-                              headers=buyer["headers"])
+                              headers=manager["headers"])
     assert twice.status_code == 409, twice.text
     assert twice.json()["review_id"] == body["review"]["id"]
 
-    listed = await client.get(f"/api/v1/suppliers/{supplier.id}/reviews", headers=buyer["headers"])
+    listed = await client.get(f"/api/v1/suppliers/{supplier.id}/reviews", headers=manager["headers"])
     assert listed.status_code == 200
     assert [row["decision"] for row in listed.json()["items"]] == ["watch"]
 
 
-async def test_a_typed_quality_figure_without_a_reason_is_refused(client, db, buyer):
+async def test_a_typed_quality_figure_without_a_reason_is_refused(client, db, buyer, manager):
     from app.services import supplier_performance
 
     supplier = await _supplier_with_delivery(db)
@@ -155,7 +155,7 @@ async def test_a_typed_quality_figure_without_a_reason_is_refused(client, db, bu
     await db.commit()
 
     refused = await client.post(f"/api/v1/suppliers/{supplier.id}/quality-override",
-                                json={"quality": 95, "reason": "ok"}, headers=buyer["headers"])
+                                json={"quality": 95, "reason": "ok"}, headers=manager["headers"])
     assert refused.status_code == 422, refused.text
 
     accepted = await client.post(
@@ -166,7 +166,7 @@ async def test_a_typed_quality_figure_without_a_reason_is_refused(client, db, bu
     assert accepted.json()["quality_in_force"]["source"] == "override"
     assert accepted.json()["quality_in_force"]["derived"] == 90.0
 
-    detail = await client.get(f"/api/v1/suppliers/{supplier.id}", headers=buyer["headers"])
+    detail = await client.get(f"/api/v1/suppliers/{supplier.id}", headers=manager["headers"])
     assert detail.json()["ratings"]["quality"] == 95.0
     assert detail.json()["quality_in_force"]["override_reason"].startswith("Certified mill restart")
 
@@ -180,7 +180,7 @@ async def test_a_typed_quality_figure_without_a_reason_is_refused(client, db, bu
 
     cleared = await client.post(f"/api/v1/suppliers/{supplier.id}/quality-override/clear",
                                 params={"reason": "Measured figure is trustworthy again"},
-                                headers=buyer["headers"])
+                                headers=manager["headers"])
     assert cleared.status_code == 200, cleared.text
     # Back to what the receipts say, not to the 60 the record happened to hold before.
     assert cleared.json()["quality_in_force"]["source"] == "receipts"
@@ -188,16 +188,16 @@ async def test_a_typed_quality_figure_without_a_reason_is_refused(client, db, bu
     assert cleared.json()["quality_in_force"]["effective"] == 90.0
 
 
-async def test_the_ratings_endpoint_cannot_change_quality_without_a_reason(client, db, buyer):
+async def test_the_ratings_endpoint_cannot_change_quality_without_a_reason(client, db, buyer, manager):
     supplier = await _supplier_with_delivery(db)
     await db.commit()
 
     refused = await client.post(f"/api/v1/suppliers/{supplier.id}/ratings",
-                                json={"quality": 88}, headers=buyer["headers"])
+                                json={"quality": 88}, headers=manager["headers"])
     assert refused.status_code == 422, refused.text
 
     # The other dimensions are still editable the way they always were.
     accepted = await client.post(f"/api/v1/suppliers/{supplier.id}/ratings",
-                                 json={"price": 77, "lead_time": 82}, headers=buyer["headers"])
+                                 json={"price": 77, "lead_time": 82}, headers=manager["headers"])
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["overall_score"] > 0

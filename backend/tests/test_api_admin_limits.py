@@ -123,14 +123,14 @@ async def test_a_ceiling_set_through_the_api_governs_the_decision(client, admin,
 
 async def test_a_role_with_no_ceiling_cannot_approve_at_all(client, admin, finance):
     """No configured ceiling is a refusal, not a pass: an administrator must set the authority."""
-    approval_id = await _pending_approval(role_code="auditor", amount="10")
+    approval_id = await _pending_approval(role_code="controller", amount="10")
     async with bound_session(slug="nile") as session:
         from app.db.models.entities import ApprovalLimit
 
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         rows = list((await session.execute(
             select(ApprovalLimit).where(ApprovalLimit.tenant_id == tenant.id,
-                                        ApprovalLimit.role_code == "auditor"))).scalars().all())
+                                        ApprovalLimit.role_code == "controller"))).scalars().all())
         for row in rows:
             await session.delete(row)
         await session.commit()
@@ -145,7 +145,7 @@ async def test_a_role_with_no_ceiling_cannot_approve_at_all(client, admin, finan
     assert "APPROVAL_LIMIT_NOT_CONFIGURED" in (refused.json().get("refusal_codes") or []), refused.json()
 
 
-async def test_the_limits_route_needs_the_admin_permission(client, buyer):
+async def test_the_limits_route_needs_the_admin_permission(client, buyer, manager):
     refused = await client.post("/api/v1/limits", headers=buyer["headers"],
                                 json={"role_code": "buyer", "category_code": None,
                                       "max_amount": "999999", "currency": "EGP"})
@@ -154,7 +154,7 @@ async def test_the_limits_route_needs_the_admin_permission(client, buyer):
     assert (await client.get("/api/v1/limits", headers=buyer["headers"])).status_code in {200, 403}
 
 
-async def test_the_users_and_roles_routes_serve_the_admin_screens(client, admin):
+async def test_the_users_and_roles_routes_serve_the_admin_screens(client, admin, manager):
     users = (await client.get("/api/v1/users", headers=admin["headers"])).json()["items"]
     assert users and all({"id", "email", "roles", "is_active"} <= set(row) for row in users)
 
@@ -176,7 +176,7 @@ async def test_deactivating_a_user_through_the_api_stops_them_signing_in(client,
     email = f"temp-{uuid.uuid4().hex[:6]}@nile.example.com"
     created = await client.post("/api/v1/users", headers=admin["headers"],
                                 json={"email": email, "full_name": "Temp Requester",
-                                      "roles": ["requester"], "password": "Temp!Passw0rd2026"})
+                                      "roles": ["buyer"], "password": "Temp!Passw0rd2026"})
     assert created.status_code == 201, created.text
     user_id = created.json()["id"]
 

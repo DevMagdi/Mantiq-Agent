@@ -67,7 +67,7 @@ async def _requisition(client, requester, *, total: str) -> str:
     return pr_id
 
 
-async def _order(client, requester, buyer, *, unit_price: str = "1000",
+async def _order(client, manager, requester, buyer, *, unit_price: str = "1000",
                  approver_role: str = "procurement_manager") -> dict:
     """A real awarded order: coded requisition, budget, RFQ, offer, order, and the approving step.
 
@@ -95,19 +95,19 @@ async def _order(client, requester, buyer, *, unit_price: str = "1000",
     assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
                               headers=requester["headers"])).status_code == 200
 
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     supplier_id = detail["suppliers"][0]["supplier_id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": unit_price,
                             "lead_time_days": 10})
-    offers = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    offers = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     offer_id = next(row["id"] for row in offers["offers"] if row["supplier_id"] == supplier_id)
 
     from app.services import po as po_service
@@ -184,11 +184,11 @@ async def _invoice(client, order: dict, finance, *, quantity: Decimal) -> dict:
 
 # ------------------------------------------------------------------ the plain case
 async def test_cancelling_an_issued_order_gives_its_commitment_back(client, requester, buyer, manager):
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     before = await _state(order["budget_id"])
     assert Decimal(before["committed"]) == order["amount"], before
 
-    response = await _cancel(client, order["po_id"], manager)
+    response = await _cancel(client, order["po_id"], admin)
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["status"] == "cancelled"
@@ -204,7 +204,7 @@ async def test_cancelling_an_issued_order_gives_its_commitment_back(client, requ
 
 async def test_the_cancellation_is_on_the_audit_trail_with_who_when_and_why(client, requester, buyer,
                                                                            manager):
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     assert (await _cancel(client, order["po_id"], manager,
                           reason="the wrong supplier was awarded")).status_code == 200
     async with bound_session(slug="nile") as session:
@@ -220,10 +220,9 @@ async def test_the_cancellation_is_on_the_audit_trail_with_who_when_and_why(clie
     assert Decimal(str(row.after.get("released"))) == order["amount"]
 
 
-async def test_a_cancellation_needs_a_reason(client, requester, buyer, manager):
-    order = await _order(client, requester, buyer)
-    empty = await client.post(f"/api/v1/purchase-orders/{order['po_id']}/cancel",
-                              headers=manager["headers"], json={"reason": "   "})
+async def test_a_cancellation_needs_a_reason(client, requester, buyer, manager, admin):
+    order = await _order(client, manager, requester, buyer)
+    empty = await client.post(f"/api/v1/purchase-orders/{order['po_id']}/cancel", headers=admin["headers"], json={"reason": "   "})
     assert empty.status_code == 422, empty.text
     async with bound_session(slug="nile") as session:
         po = (await session.execute(
@@ -234,10 +233,10 @@ async def test_a_cancellation_needs_a_reason(client, requester, buyer, manager):
 # ------------------------------------------------------------------ twice, and twice at once
 async def test_the_second_cancellation_is_refused_and_releases_nothing_more(client, requester, buyer,
                                                                            manager):
-    order = await _order(client, requester, buyer)
-    first = await _cancel(client, order["po_id"], manager)
+    order = await _order(client, manager, requester, buyer)
+    first = await _cancel(client, order["po_id"], admin)
     assert first.status_code == 200, first.text
-    second = await _cancel(client, order["po_id"], manager)
+    second = await _cancel(client, order["po_id"], admin)
     assert second.status_code == 409, second.text
     assert "already cancelled" in second.text.lower(), second.text
 
@@ -258,10 +257,10 @@ async def test_the_second_cancellation_is_refused_and_releases_nothing_more(clie
     ),
 )
 async def test_cancellation_twice_at_once_lands_once(client, requester, buyer, manager):
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
 
     async def fire(_index: int):
-        return await _cancel(client, order["po_id"], manager)
+        return await _cancel(client, order["po_id"], admin)
 
     answers = await asyncio.gather(*(fire(index) for index in range(5)), return_exceptions=True)
     statuses = [row.status_code if hasattr(row, "status_code") else repr(row) for row in answers]
@@ -280,9 +279,9 @@ async def test_cancellation_twice_at_once_lands_once(client, requester, buyer, m
 async def test_two_cancellations_at_once_never_release_the_money_twice(client, requester, buyer,
                                                                       manager):
     """The money invariant, on any engine: whatever the race does, the commitment returns once."""
-    order = await _order(client, requester, buyer)
-    answers = await asyncio.gather(_cancel(client, order["po_id"], manager),
-                                   _cancel(client, order["po_id"], manager),
+    order = await _order(client, manager, requester, buyer)
+    answers = await asyncio.gather(_cancel(client, order["po_id"], admin),
+                                   _cancel(client, order["po_id"], admin),
                                    return_exceptions=True)
     for answer in answers:
         if hasattr(answer, "status_code"):
@@ -296,7 +295,7 @@ async def test_two_cancellations_at_once_never_release_the_money_twice(client, r
 
 # ------------------------------------------------------------------ authority
 async def test_a_buyer_cannot_cancel_an_order(client, requester, buyer):
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     response = await _cancel(client, order["po_id"], buyer)
     assert response.status_code == 403, response.text
     assert "po:cancel" in response.text or "Missing permission" in response.text, response.text
@@ -309,7 +308,7 @@ async def test_a_buyer_cannot_cancel_an_order(client, requester, buyer):
 async def test_a_manager_below_the_amount_that_was_approved_cannot_cancel(client, requester, buyer,
                                                                          manager, finance):
     """The award was committed by a finance step, so procurement's own limit cannot give it back."""
-    order = await _order(client, requester, buyer, unit_price="1000",
+    order = await _order(client, manager, requester, buyer, unit_price="1000",
                          approver_role="finance_approver")
     refused = await _cancel(client, order["po_id"], manager)
     assert refused.status_code == 403, refused.text
@@ -326,7 +325,7 @@ async def test_a_manager_below_the_amount_that_was_approved_cannot_cancel(client
 
 async def test_the_refused_attempt_is_recorded_against_the_order(client, requester, buyer, manager):
     """An attempt to cancel without the award's authority is what an auditor looks for."""
-    order = await _order(client, requester, buyer, approver_role="finance_approver")
+    order = await _order(client, manager, requester, buyer, approver_role="finance_approver")
     assert (await _cancel(client, order["po_id"], manager)).status_code == 403
     async with bound_session(slug="nile") as session:
         rows = list((await session.execute(
@@ -365,12 +364,12 @@ async def test_a_cancellation_with_no_award_on_record_still_needs_the_limit(clie
 # ------------------------------------------------------------------ after a partial receipt
 async def test_cancelling_after_a_partial_receipt_keeps_the_spend_and_asks_for_a_return(
         client, requester, buyer, manager, warehouse):
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     receipt = await _receive(client, order["po_id"], warehouse, accepted=order["half"])
     before = await _state(order["budget_id"])
     assert Decimal(before["consumed"]) == order["half_value"], before
 
-    response = await _cancel(client, order["po_id"], manager)
+    response = await _cancel(client, order["po_id"], admin)
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["from_status"] == "partially_received", body
@@ -392,9 +391,9 @@ async def test_cancelling_after_a_partial_receipt_keeps_the_spend_and_asks_for_a
 
 async def test_the_cancelled_screen_state_names_the_return_and_offers_no_second_cancel(
         client, requester, buyer, manager, warehouse):
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     await _receive(client, order["po_id"], warehouse, accepted=order["half"])
-    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    assert (await _cancel(client, order["po_id"], admin)).status_code == 200
 
     detail = (await client.get(f"/api/v1/purchase-orders/{order['po_id']}",
                               headers=manager["headers"])).json()
@@ -413,8 +412,8 @@ async def test_the_cancelled_screen_state_names_the_return_and_offers_no_second_
 
 async def test_a_cancelled_order_cannot_be_shipped_received_closed_or_sent(client, requester, buyer,
                                                                          manager, warehouse):
-    order = await _order(client, requester, buyer)
-    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    order = await _order(client, manager, requester, buyer)
+    assert (await _cancel(client, order["po_id"], admin)).status_code == 200
 
     shipped = await client.post(f"/api/v1/purchase-orders/{order['po_id']}/ship",
                                 headers=manager["headers"], params={"carrier": "Nile"})
@@ -439,13 +438,13 @@ async def test_a_cancelled_order_cannot_be_shipped_received_closed_or_sent(clien
 # ------------------------------------------------------------------ with an invoice on record
 async def test_cancelling_an_invoiced_order_asks_for_a_credit_and_blocks_approval(
         client, requester, buyer, manager, warehouse, finance):
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     receipt = await _receive(client, order["po_id"], warehouse, accepted=order["qty"])
     await _confirm(client, receipt["receipt_id"], requester)
     invoice = await _invoice(client, order, finance, quantity=order["qty"])
     assert invoice["match"]["status"] == "matched", invoice["match"]
 
-    response = await _cancel(client, order["po_id"], manager)
+    response = await _cancel(client, order["po_id"], admin)
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["route"] == "return_goods_and_credit_invoice", body["obligations"]
@@ -470,11 +469,11 @@ async def test_cancelling_an_invoiced_order_asks_for_a_credit_and_blocks_approva
 async def test_a_credit_note_recorded_later_closes_its_obligation(client, requester, buyer, manager,
                                                                  warehouse, finance):
     """The obligation is derived, not frozen: crediting the invoice settles it on the same screen."""
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     receipt = await _receive(client, order["po_id"], warehouse, accepted=order["qty"])
     await _confirm(client, receipt["receipt_id"], requester)
     invoice = await _invoice(client, order, finance, quantity=order["qty"])
-    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    assert (await _cancel(client, order["po_id"], admin)).status_code == 200
 
     from app.db.models.entities import SupplierInvoice as InvoiceRow
     from app.services import invoicing
@@ -505,13 +504,13 @@ async def test_a_cancelled_order_is_not_spend_on_the_dashboard(client, requester
         before = await analytics.spend_breakdown(session, tenant)
         kpis_before = await analytics.kpis(session, tenant)
 
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         during = await analytics.spend_breakdown(session, tenant)
     assert Decimal(during["total"]) == Decimal(before["total"]) + order["amount"], during
 
-    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    assert (await _cancel(client, order["po_id"], admin)).status_code == 200
 
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
@@ -526,8 +525,8 @@ async def test_a_cancelled_order_is_not_spend_on_the_dashboard(client, requester
 
 async def test_a_cancelled_order_holds_nothing_on_its_budget(client, requester, buyer, manager):
     """The budget question the task named: the money is back, not merely marked cancelled."""
-    order = await _order(client, requester, buyer)
-    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    order = await _order(client, manager, requester, buyer)
+    assert (await _cancel(client, order["po_id"], admin)).status_code == 200
     async with bound_session(slug="nile") as session:
         budget = (await session.execute(
             select(Budget).where(Budget.id == order["budget_id"]))).scalar_one()
@@ -545,14 +544,14 @@ async def test_cancelling_a_closed_order_is_possible_and_releases_nothing_more(c
                                                                             buyer, manager,
                                                                             warehouse):
     """`closed` is the end of a delivery, not the end of the company's ability to unwind it."""
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     receipt = await _receive(client, order["po_id"], warehouse, accepted=order["qty"])
     await _confirm(client, receipt["receipt_id"], requester)
     closed = await client.post(f"/api/v1/purchase-orders/{order['po_id']}/close",
                                headers=manager["headers"], params={"reason": "delivered"})
     assert closed.status_code == 200, closed.text
 
-    response = await _cancel(client, order["po_id"], manager)
+    response = await _cancel(client, order["po_id"], admin)
     assert response.status_code == 200, response.text
     assert response.json()["from_status"] == "closed"
     assert Decimal(response.json()["budget"]["released"]) == Decimal("0")
@@ -570,7 +569,7 @@ async def test_an_invoice_approved_before_the_cancellation_can_no_longer_be_paid
     against an order that no longer stands. Cancelling moves the still-open invoice to `disputed`,
     which is what both of them check.
     """
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     receipt = await _receive(client, order["po_id"], warehouse, accepted=order["qty"])
     await _confirm(client, receipt["receipt_id"], requester)
     invoice = await _invoice(client, order, finance, quantity=order["qty"])
@@ -578,7 +577,7 @@ async def test_an_invoice_approved_before_the_cancellation_can_no_longer_be_paid
                                  headers=finance["headers"], json={"comment": "matched"})
     assert approved.status_code == 200, approved.text
 
-    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    assert (await _cancel(client, order["po_id"], admin)).status_code == 200
 
     async with bound_session(slug="nile") as session:
         from app.db.models.entities import SupplierInvoice as InvoiceRow
@@ -597,8 +596,8 @@ async def test_an_invoice_approved_before_the_cancellation_can_no_longer_be_paid
 
 
 async def test_a_cancelled_order_cannot_be_pushed_to_the_erp(client, requester, buyer, manager):
-    order = await _order(client, requester, buyer)
-    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    order = await _order(client, manager, requester, buyer)
+    assert (await _cancel(client, order["po_id"], admin)).status_code == 200
     export = await client.post(f"/api/v1/purchase-orders/{order['po_id']}/export-erp",
                                headers=manager["headers"])
     assert export.status_code == 409, export.text
@@ -607,14 +606,14 @@ async def test_a_cancelled_order_cannot_be_pushed_to_the_erp(client, requester, 
 
 async def test_the_erp_reversal_is_raised_when_the_order_had_already_been_exported(
         client, requester, buyer, manager):
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     async with bound_session(slug="nile") as session:
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == order["po_id"]))).scalar_one()
         po.erp_status = "exported"
         await session.commit()
 
-    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    assert (await _cancel(client, order["po_id"], admin)).status_code == 200
     async with bound_session(slug="nile") as session:
         rows = list((await session.execute(
             select(AuditLog).where(AuditLog.entity_id == order["po_id"],
@@ -624,9 +623,9 @@ async def test_the_erp_reversal_is_raised_when_the_order_had_already_been_export
 
 async def test_the_lifecycle_rail_says_cancelled_instead_of_in_progress(client, requester, buyer,
                                                                       manager, warehouse):
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     await _receive(client, order["po_id"], warehouse, accepted=order["half"])
-    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    assert (await _cancel(client, order["po_id"], admin)).status_code == 200
 
     view = (await client.get(f"/api/v1/purchase-orders/{order['po_id']}/lifecycle",
                              headers=manager["headers"])).json()
@@ -646,7 +645,7 @@ async def test_the_obligations_carry_what_the_ledger_will_actually_hand_back(cli
                                                                            buyer, manager,
                                                                            warehouse):
     """The dialog promises money back, so the number comes from the ledger, not from the amount."""
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     detail = (await client.get(f"/api/v1/purchase-orders/{order['po_id']}",
                               headers=manager["headers"])).json()
     assert detail["cancellation_obligations"]["budgeted"] is True
@@ -658,7 +657,7 @@ async def test_the_obligations_carry_what_the_ledger_will_actually_hand_back(cli
     assert Decimal(detail["cancellation_obligations"]["open_commitment"]) == (
         order["amount"] - order["half_value"])
 
-    assert (await _cancel(client, order["po_id"], manager)).status_code == 200
+    assert (await _cancel(client, order["po_id"], admin)).status_code == 200
     detail = (await client.get(f"/api/v1/purchase-orders/{order['po_id']}",
                               headers=manager["headers"])).json()
     # After the fact the snapshot says what moved, and the live figure says nothing is left.
@@ -699,7 +698,7 @@ async def test_the_cancelling_authority_comes_from_the_chain_that_produced_the_o
     ends up demanding that chain's role: the people who actually committed this spend are refused,
     and whoever holds the foreign chain's role can unwind it. Two chains, one order, one answer.
     """
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     issued = datetime.now(UTC) - timedelta(days=1)
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
@@ -757,7 +756,7 @@ async def test_an_order_that_does_not_record_its_award_approval_is_refused_not_g
     gets to give the money back, so the cancellation is refused with the missing fact named and
     nothing is released, rather than resolved by a guess.
     """
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     async with bound_session(slug="nile") as session:
         po = (await session.execute(
             select(PurchaseOrder).where(PurchaseOrder.id == order["po_id"]))).scalar_one()
@@ -777,7 +776,7 @@ async def test_cancelling_an_order_revokes_the_budget_override_it_carried(
     holding a live grant on a dead order, which is the release arithmetic's mirror image: the money
     is back and something still says it may be spent.
     """
-    order = await _order(client, requester, buyer)
+    order = await _order(client, manager, requester, buyer)
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = (await session.execute(
@@ -789,7 +788,7 @@ async def test_cancelling_an_order_revokes_the_budget_override_it_carried(
         await session.commit()
         override_id = granted["override_id"]
 
-    allowed = await _cancel(client, order["po_id"], manager)
+    allowed = await _cancel(client, order["po_id"], admin)
     assert allowed.status_code == 200, allowed.text
 
     async with bound_session(slug="nile") as session:
@@ -814,8 +813,8 @@ async def test_the_repair_command_links_what_it_can_and_names_what_it_cannot(
     """
     from app.services import award_link
 
-    resolvable = await _order(client, requester, buyer)
-    ambiguous = await _order(client, requester, buyer)
+    resolvable = await _order(client, manager, requester, buyer)
+    ambiguous = await _order(client, manager, requester, buyer)
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         po = (await session.execute(

@@ -81,7 +81,7 @@ async def test_sso_config_is_public_and_reports_disabled(client):
     assert body["providers"] == []
 
 
-async def test_mfa_setup_enable_disable_cycle(client, mfa_user):
+async def test_mfa_setup_enable_disable_cycle(client, mfa_user, buyer):
     # A user of its own, never the shared demo buyer: enabling MFA on that account changes what its
     # sign-in answers, and every later fixture that logs in as it dies with KeyError('access_token').
     buyer = mfa_user
@@ -371,15 +371,15 @@ async def test_agent_runs_and_tool_catalogue_are_auditable(client, admin):
     assert all("mutating" in tool for tool in tools.json()["items"])
 
 
-async def test_notifications_and_comments(client, buyer):
+async def test_notifications_and_comments(client, buyer, manager):
     listed = await client.get("/api/v1/notifications", headers=buyer["headers"])
     assert listed.status_code == 200
     marked = await client.post("/api/v1/notifications/read-all", headers=buyer["headers"])
     assert marked.status_code == 200
 
-    rfqs = await client.get("/api/v1/rfqs", headers=buyer["headers"])
+    rfqs = await client.get("/api/v1/rfqs", headers=manager["headers"])
     rfq_id = rfqs.json()["items"][0]["id"]
-    comment = await client.post("/api/v1/comments", headers=buyer["headers"],
+    comment = await client.post("/api/v1/comments", headers=manager["headers"],
                                 json={"body": "Please confirm the delivery window.", "rfq_id": rfq_id})
     assert comment.status_code in {200, 201}
     thread = await client.get("/api/v1/comments", headers=buyer["headers"], params={"rfq_id": rfq_id})

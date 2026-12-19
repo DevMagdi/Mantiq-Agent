@@ -477,7 +477,7 @@ async def test_removing_an_integration_returns_the_platform_default(client, admi
 
 
 # ------------------------------------------------------------------ permissions & isolation
-async def test_only_an_integration_admin_can_change_credentials(client, buyer):
+async def test_only_an_integration_admin_can_change_credentials(client, buyer, manager):
     denied = await client.put("/api/v1/integrations/llm", headers=buyer["headers"],
                               json={"provider": "anthropic", "config": {}, "secrets": {}})
     assert denied.status_code == 403

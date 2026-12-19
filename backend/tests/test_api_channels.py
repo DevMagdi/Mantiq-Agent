@@ -71,8 +71,8 @@ async def _scene(*, phone: str = "+201009990011", whatsapp_opt_in: bool = True,
 
 
 # ------------------------------------------------------------------ capabilities & flags
-async def test_capabilities_lists_the_channels_with_their_state(client, buyer, requester):
-    response = await client.get("/api/v1/channels/capabilities", headers=buyer["headers"])
+async def test_capabilities_lists_the_channels_with_their_state(client, buyer, manager, requester):
+    response = await client.get("/api/v1/channels/capabilities", headers=manager["headers"])
     assert response.status_code == 200, response.text
     body = response.json()
     keys = [row["channel"] for row in body["channels"]]
@@ -87,7 +87,8 @@ async def test_capabilities_lists_the_channels_with_their_state(client, buyer, r
     assert denied.json()["required_permission"] == "channel:read"
 
 
-async def test_the_feature_switches_round_trip_and_are_admin_only(client, admin, buyer):
+async def test_the_feature_switches_round_trip_and_are_admin_only(client, admin, buyer,
+                                                                  manager):
     current = await client.get("/api/v1/settings/features", headers=admin["headers"])
     assert current.status_code == 200, current.text
     keys = {row["key"] for row in current.json()["features"]}
@@ -103,16 +104,16 @@ async def test_the_feature_switches_round_trip_and_are_admin_only(client, admin,
                                   json={"features": {"whatsapp": True}})
     assert next(row for row in restored.json()["features"] if row["key"] == "whatsapp")["enabled"] is True
 
-    denied = await client.patch("/api/v1/settings/features", headers=buyer["headers"],
+    denied = await client.patch("/api/v1/settings/features", headers=manager["headers"],
                                 json={"features": {"whatsapp": False}})
     assert denied.status_code == 403
 
 
 # ------------------------------------------------------------------ supplier channels
-async def test_supplier_channel_preferences_and_consent_are_set_through_the_api(client, buyer):
+async def test_supplier_channel_preferences_and_consent_are_set_through_the_api(client, buyer, manager):
     scene = await _scene(whatsapp_opt_in=False)
     prefs = await client.patch(f"/api/v1/suppliers/{scene['supplier_id']}/channels",
-                               headers=buyer["headers"],
+                               headers=manager["headers"],
                                json={"preferred_channel": "whatsapp",
                                      "secondary_channels": ["email", "voice"],
                                      "preferred_language": "ar"})
@@ -121,28 +122,28 @@ async def test_supplier_channel_preferences_and_consent_are_set_through_the_api(
     assert prefs.json()["secondary_channels"] == ["email", "voice"]
 
     state = await client.get(f"/api/v1/suppliers/{scene['supplier_id']}/channels",
-                             headers=buyer["headers"])
+                             headers=manager["headers"])
     assert state.status_code == 200
     whatsapp = next(row for row in state.json()["channels"] if row["channel"] == "whatsapp")
     assert whatsapp["available"] is False
     assert "no_opt_in" in whatsapp["reasons"]
 
     opt_in = await client.post(f"/api/v1/suppliers/{scene['supplier_id']}/opt-in",
-                               headers=buyer["headers"],
+                               headers=manager["headers"],
                                json={"channel": "whatsapp", "status": "opted_in",
                                      "evidence": "Supplier replied YES on WhatsApp"})
     assert opt_in.status_code == 200, opt_in.text
     assert opt_in.json()["status"] == "opted_in"
 
     after = await client.get(f"/api/v1/suppliers/{scene['supplier_id']}/channels",
-                             headers=buyer["headers"])
+                             headers=manager["headers"])
     whatsapp_after = next(row for row in after.json()["channels"] if row["channel"] == "whatsapp")
     assert whatsapp_after["available"] is True
 
 
-async def test_rfq_channels_show_one_row_per_supplier_with_its_resolved_channel(client, buyer):
+async def test_rfq_channels_show_one_row_per_supplier_with_its_resolved_channel(client, buyer, manager):
     scene = await _scene()
-    response = await client.get(f"/api/v1/rfqs/{scene['rfq_id']}/channels", headers=buyer["headers"])
+    response = await client.get(f"/api/v1/rfqs/{scene['rfq_id']}/channels", headers=manager["headers"])
     assert response.status_code == 200, response.text
     body = response.json()
     row = next(item for item in body["items"] if item["supplier_id"] == scene["supplier_id"])
@@ -151,29 +152,29 @@ async def test_rfq_channels_show_one_row_per_supplier_with_its_resolved_channel(
     assert row["comm_status_label_ar"]
 
 
-async def test_an_override_is_validated_required_reason_is_not_needed_when_reachable(client, buyer):
+async def test_an_override_is_validated_required_reason_is_not_needed_when_reachable(client, buyer, manager):
     scene = await _scene()
     response = await client.put(
         f"/api/v1/rfqs/{scene['rfq_id']}/suppliers/{scene['supplier_id']}/channel",
-        headers=buyer["headers"], json={"channel": "whatsapp", "reason": "Supplier asked for WhatsApp"})
+        headers=manager["headers"], json={"channel": "whatsapp", "reason": "Supplier asked for WhatsApp"})
     assert response.status_code == 200, response.text
     assert response.json()["channel"] == "whatsapp"
     assert response.json()["source"] == "rfq_override"
 
     cleared = await client.put(
         f"/api/v1/rfqs/{scene['rfq_id']}/suppliers/{scene['supplier_id']}/channel",
-        headers=buyer["headers"], json={"channel": None})
+        headers=manager["headers"], json={"channel": None})
     assert cleared.status_code == 200
     assert cleared.json()["source"] != "rfq_override"
 
 
 # ------------------------------------------------------------------ WhatsApp outbound
-async def test_sending_on_whatsapp_and_a_structured_quote_request(client, buyer):
+async def test_sending_on_whatsapp_and_a_structured_quote_request(client, buyer, manager):
     scene = await _scene()
     provider = _fake()
     provider.clear()
 
-    sent = await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=buyer["headers"],
+    sent = await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=manager["headers"],
                              json={"supplier_id": scene["supplier_id"], "body": "Please quote",
                                    "locale": "ar", "kind": "text"})
     assert sent.status_code == 200, sent.text
@@ -184,7 +185,7 @@ async def test_sending_on_whatsapp_and_a_structured_quote_request(client, buyer)
     assert "provider is configured" in body["error"].lower(), body
     assert provider.last_outbound()["type"] == "text"
 
-    quoted = await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=buyer["headers"],
+    quoted = await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=manager["headers"],
                                json={"supplier_id": scene["supplier_id"], "body": "",
                                      "locale": "ar", "quote_request": True})
     assert quoted.status_code == 200, quoted.text
@@ -192,9 +193,9 @@ async def test_sending_on_whatsapp_and_a_structured_quote_request(client, buyer)
     assert provider.last_outbound()["type"] == "interactive"
 
 
-async def test_whatsapp_cannot_be_sent_after_the_supplier_opts_out(client, buyer):
+async def test_whatsapp_cannot_be_sent_after_the_supplier_opts_out(client, buyer, manager):
     scene = await _scene(whatsapp_opt_in=False)
-    blocked = await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=buyer["headers"],
+    blocked = await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=manager["headers"],
                                 json={"supplier_id": scene["supplier_id"], "body": "Hello"})
     # A consent block is a policy verdict, not a transport error: the row is stored and refused.
     assert blocked.status_code == 200, blocked.text
@@ -237,8 +238,8 @@ async def test_an_inbound_whatsapp_webhook_creates_an_extraction_and_marks_the_r
 
 
 # ------------------------------------------------------------------ templates
-async def test_the_template_library_covers_both_channels_and_both_locales(client, buyer):
-    response = await client.get("/api/v1/templates/library", headers=buyer["headers"])
+async def test_the_template_library_covers_both_channels_and_both_locales(client, buyer, manager):
+    response = await client.get("/api/v1/templates/library", headers=manager["headers"])
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["total"] >= 20
@@ -253,9 +254,9 @@ async def test_the_template_library_covers_both_channels_and_both_locales(client
 
 
 # ------------------------------------------------------------------ AI voice
-async def test_an_ai_voice_call_is_placed_browsed_and_audited(client, buyer, requester):
+async def test_an_ai_voice_call_is_placed_browsed_and_audited(client, buyer, manager, requester):
     scene = await _scene(phone="+201000000002", country="ZY")
-    created = await client.post("/api/v1/voice/calls", headers=buyer["headers"],
+    created = await client.post("/api/v1/voice/calls", headers=manager["headers"],
                                 json={"rfq_id": scene["rfq_id"], "supplier_id": scene["supplier_id"],
                                       "language": "ar-EG", "mode": "ai"})
     assert created.status_code == 201, created.text
@@ -265,12 +266,12 @@ async def test_an_ai_voice_call_is_placed_browsed_and_audited(client, buyer, req
     assert body["consent_given"] is True
     assert body["ai_agent"]["guard"].startswith("no competitor data")
 
-    listing = await client.get("/api/v1/voice/calls", headers=buyer["headers"],
+    listing = await client.get("/api/v1/voice/calls", headers=manager["headers"],
                                params={"rfq_id": scene["rfq_id"]})
     assert listing.status_code == 200
     assert any(row["id"] == body["call_id"] for row in listing.json()["items"])
 
-    detail = await client.get(f"/api/v1/voice/calls/{body['call_id']}", headers=buyer["headers"])
+    detail = await client.get(f"/api/v1/voice/calls/{body['call_id']}", headers=manager["headers"])
     assert detail.status_code == 200
     assert detail.json()["turns"]
     assert detail.json()["policy_snapshot"]["ai_agent"]
@@ -281,9 +282,9 @@ async def test_an_ai_voice_call_is_placed_browsed_and_audited(client, buyer, req
     assert denied.json()["required_permission"] == "voice:call"
 
 
-async def test_a_human_call_gets_a_bilingual_script(client, buyer):
+async def test_a_human_call_gets_a_bilingual_script(client, buyer, manager):
     scene = await _scene()
-    response = await client.post("/api/v1/voice/calls", headers=buyer["headers"],
+    response = await client.post("/api/v1/voice/calls", headers=manager["headers"],
                                  json={"rfq_id": scene["rfq_id"], "supplier_id": scene["supplier_id"],
                                        "mode": "human"})
     assert response.status_code == 201, response.text
@@ -292,8 +293,8 @@ async def test_a_human_call_gets_a_bilingual_script(client, buyer):
     assert body["script_ar"] and body["script_en"]
 
 
-async def test_the_voice_feature_flags_are_visible(client, buyer):
-    response = await client.get("/api/v1/voice/features", headers=buyer["headers"])
+async def test_the_voice_feature_flags_are_visible(client, buyer, manager):
+    response = await client.get("/api/v1/voice/features", headers=manager["headers"])
     assert response.status_code == 200
     body = response.json()
     assert body["disclosure_required"] is True
@@ -343,13 +344,13 @@ async def test_a_spoken_question_is_transcribed_then_answered(client, manager):
 
 
 # ------------------------------------------------------------------ inbox
-async def test_the_inbox_lists_threads_and_guards_reply_permissions(client, buyer, auditor,
+async def test_the_inbox_lists_threads_and_guards_reply_permissions(client, buyer, manager, auditor,
                                                                    requester):
     scene = await _scene()
-    await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=manager["headers"],
                       json={"supplier_id": scene["supplier_id"], "body": "Hello there"})
 
-    listing = await client.get("/api/v1/inbox", headers=buyer["headers"],
+    listing = await client.get("/api/v1/inbox", headers=manager["headers"],
                                params={"supplier_id": scene["supplier_id"]})
     assert listing.status_code == 200, listing.text
     body = listing.json()
@@ -358,16 +359,16 @@ async def test_the_inbox_lists_threads_and_guards_reply_permissions(client, buye
     assert "whatsapp" in thread["channels_used"]
 
     detail = await client.get(f"/api/v1/inbox/threads/{thread['thread_id']}",
-                              headers=buyer["headers"])
+                              headers=manager["headers"])
     assert detail.status_code == 200
     assert detail.json()["messages"]
 
     events = await client.get(f"/api/v1/inbox/threads/{thread['thread_id']}/events",
-                              headers=buyer["headers"])
+                              headers=manager["headers"])
     assert events.status_code == 200
     assert any(row["kind"] == "not_sent" for row in events.json()["items"])
 
-    found = await client.get("/api/v1/inbox/search", headers=buyer["headers"],
+    found = await client.get("/api/v1/inbox/search", headers=manager["headers"],
                              params={"q": "Hello there"})
     assert found.status_code == 200
     assert found.json()["total"] >= 1
@@ -384,18 +385,18 @@ async def test_the_inbox_lists_threads_and_guards_reply_permissions(client, buye
     assert forbidden.status_code == 403
 
 
-async def test_a_reply_no_channel_can_carry_is_refused_recorded_and_explained(client, buyer):
+async def test_a_reply_no_channel_can_carry_is_refused_recorded_and_explained(client, buyer, manager):
     """The attempt is kept and the refusal is a 409 with the reason, not a silent 200."""
     scene = await _scene()
     provider = _fake()
-    await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=manager["headers"],
                       json={"supplier_id": scene["supplier_id"], "body": "First contact"})
-    listing = await client.get("/api/v1/inbox", headers=buyer["headers"],
+    listing = await client.get("/api/v1/inbox", headers=manager["headers"],
                                params={"supplier_id": scene["supplier_id"]})
     thread_id = listing.json()["items"][0]["thread_id"]
     provider.clear()
 
-    reply = await client.post(f"/api/v1/inbox/threads/{thread_id}/reply", headers=buyer["headers"],
+    reply = await client.post(f"/api/v1/inbox/threads/{thread_id}/reply", headers=manager["headers"],
                               json={"body": "Any update on the quotation?", "locale": "en"})
     assert reply.status_code == 409, reply.text
     assert reply.json()["code"] == "channel_not_configured"
@@ -403,7 +404,7 @@ async def test_a_reply_no_channel_can_carry_is_refused_recorded_and_explained(cl
     assert provider.last_outbound()["type"] in {"text", "template"}
 
     # The row survives the refusal: the inbox shows a message that was not sent, with its reason.
-    detail = await client.get(f"/api/v1/inbox/threads/{thread_id}", headers=buyer["headers"])
+    detail = await client.get(f"/api/v1/inbox/threads/{thread_id}", headers=manager["headers"])
     assert detail.status_code == 200, detail.text
     latest = detail.json()["messages"][-1]
     assert latest["status"] == "not_sent" and latest["delivery_status"] == "not_configured"
@@ -411,7 +412,8 @@ async def test_a_reply_no_channel_can_carry_is_refused_recorded_and_explained(cl
 
 
 # ------------------------------------------------------------------ feature flags off
-async def test_every_gated_endpoint_fails_closed_when_its_flag_is_off(client, admin, buyer):
+async def test_every_gated_endpoint_fails_closed_when_its_flag_is_off(client, admin, buyer,
+                                                                    manager):
     """Flags are tenant-wide and fail closed: the same call that worked above is refused, not errored."""
     scene = await _scene(whatsapp_opt_in=True, country="ZY")
 
@@ -423,14 +425,14 @@ async def test_every_gated_endpoint_fails_closed_when_its_flag_is_off(client, ad
     try:
         await _set(whatsapp=False, whatsapp_rich_messages=False)
         blocked_wa = await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp",
-                                       headers=buyer["headers"],
+                                       headers=manager["headers"],
                                        json={"supplier_id": scene["supplier_id"], "body": "Hello"})
         assert blocked_wa.status_code == 200, blocked_wa.text
         assert blocked_wa.json()["ok"] is False
         assert "BLOCK_FEATURE_OFF" in blocked_wa.json()["codes"]
 
         await _set(voice_ai_calls=False)
-        blocked_voice = await client.post("/api/v1/voice/calls", headers=buyer["headers"],
+        blocked_voice = await client.post("/api/v1/voice/calls", headers=manager["headers"],
                                           json={"rfq_id": scene["rfq_id"],
                                                 "supplier_id": scene["supplier_id"], "mode": "ai"})
         # A refused call is a refusal, not a 201 with ok:false: the route creates nothing.
@@ -439,7 +441,7 @@ async def test_every_gated_endpoint_fails_closed_when_its_flag_is_off(client, ad
         assert blocked_voice.json()["refusal_codes"] == ["BLOCK_FEATURE_OFF"]
 
         await _set(voice_assistant=False)
-        blocked_assistant = await client.post("/api/v1/assistant/ask", headers=buyer["headers"],
+        blocked_assistant = await client.post("/api/v1/assistant/ask", headers=manager["headers"],
                                               json={"text": "What can you do?"})
         assert blocked_assistant.status_code == 200
         assert blocked_assistant.json()["codes"] == ["BLOCK_FEATURE_OFF"]
@@ -447,7 +449,7 @@ async def test_every_gated_endpoint_fails_closed_when_its_flag_is_off(client, ad
         await _set(channel_switching=False)
         blocked_switch = await client.post(
             f"/api/v1/rfqs/{scene['rfq_id']}/suppliers/{scene['supplier_id']}/switch-channel",
-            headers=buyer["headers"], json={"channel": "whatsapp"})
+            headers=manager["headers"], json={"channel": "whatsapp"})
         assert blocked_switch.status_code == 422, blocked_switch.text
         assert blocked_switch.json()["code"] == "BLOCK_FEATURE_OFF"
     finally:
@@ -455,7 +457,7 @@ async def test_every_gated_endpoint_fails_closed_when_its_flag_is_off(client, ad
                    voice_assistant=True, channel_switching=True)
 
     # ... and the capability comes straight back when the flag is restored.
-    working = await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=buyer["headers"],
+    working = await client.post(f"/api/v1/rfqs/{scene['rfq_id']}/whatsapp", headers=manager["headers"],
                                 json={"supplier_id": scene["supplier_id"], "body": "Restored"})
     restored = working.json()
     # The flag no longer blocks it. It still does not leave: this deployment has no WhatsApp account,
