@@ -46,10 +46,10 @@ export function OrderLinesCard({ po }: { po: PurchaseOrderDetail }) {
                   {num(line.outstanding_qty, lang, 2)}
                 </td>
                 <td className="tabular text-end text-[0.8125rem]">
-                  {money(po.lines.find((row) => row.line_no === line.line_no)?.unit_price ?? "0", po.currency, lang)}
+                  {money(po.lines.find((row) => row.line_no === line.line_no)?.unit_price, po.currency, lang)}
                 </td>
                 <td className="tabular text-end text-[0.8125rem]">
-                  {money(po.lines.find((row) => row.line_no === line.line_no)?.line_total ?? "0", po.currency, lang)}
+                  {money(po.lines.find((row) => row.line_no === line.line_no)?.line_total, po.currency, lang)}
                 </td>
               </tr>
             ))}

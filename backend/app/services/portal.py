@@ -158,7 +158,14 @@ async def submit_form(session: AsyncSession, token: str, payload: dict) -> dict:
         raise ValidationFailed(_msg("portal.no_priced_lines", tenant), code="portal.no_priced_lines")
     cleaned: list[dict] = []
     for line in lines_payload:
-        price = numbers.parse_decimal(str(line.get("unit_price", "")))
+        raw = str(line.get("unit_price", "") or "").strip()
+        price = numbers.parse_decimal(raw)
+        if raw and price is None:
+            # "abc" and "-10" are different mistakes, and one sentence for both told the supplier
+            # nothing about which one they had made.
+            raise ValidationFailed(_msg("portal.price_not_a_number", tenant),
+                                   code="portal.price_not_a_number",
+                                   extra={"line_no": line.get("line_no")})
         if price is None or price <= 0:
             continue
         cleaned.append({**line, "unit_price": str(numbers.money(price))})

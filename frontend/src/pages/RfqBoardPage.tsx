@@ -275,6 +275,10 @@ function NewRfqDrawer({
   const [deadlineDays, setDeadlineDays] = useState(7);
   const [mode, setMode] = useState<"draft_only" | "semi_auto" | "auto">("draft_only");
   const [error, setError] = useState("");
+  // A field that is wrong says so itself, in the reader's language and by name: a button that
+  // simply refuses to save tells the buyer nothing about what to fix.
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const TITLE_MAX = 160;
 
   const requests = useQuery({
     queryKey: ["requests", "ready"],
@@ -289,6 +293,16 @@ function NewRfqDrawer({
 
   // Only requisitions that passed clarification/submission can be sourced.
   const ready = (requests.data?.items ?? []).filter((row) => row.status === "ready");
+
+  function check(): boolean {
+    const problems: Record<string, string> = {};
+    if (!prId) problems.pr = t("rfqs.errors.prRequired");
+    if (supplierIds.length === 0) problems.suppliers = t("rfqs.errors.suppliersRequired");
+    if (title.trim().length > TITLE_MAX) problems.title = t("rfqs.errors.titleTooLong", { max: TITLE_MAX, length: title.trim().length });
+    if (!Number.isInteger(deadlineDays) || deadlineDays < 1 || deadlineDays > 60) problems.deadline = t("rfqs.errors.deadlineRange");
+    setFieldErrors(problems);
+    return Object.keys(problems).length === 0;
+  }
 
   const create = useMutation({
     mutationFn: () =>
@@ -317,10 +331,10 @@ function NewRfqDrawer({
           <button
             type="button"
             className="btn-primary"
-            disabled={supplierIds.length === 0 || !prId || create.isPending}
+            disabled={create.isPending}
             onClick={() => {
               setError("");
-              create.mutate();
+              if (check()) create.mutate();
             }}
           >
             {create.isPending ? <Spinner /> : null}
@@ -343,12 +357,21 @@ function NewRfqDrawer({
             ))}
           </select>
           {ready.length === 0 ? <p className="mt-1 text-2xs text-[color:var(--warn-ink)]">{t("requests.submitForRfq")}</p> : null}
+          {fieldErrors.pr ? <p role="alert" className="mt-1 text-2xs text-[color:var(--danger-ink)]">{fieldErrors.pr}</p> : null}
         </div>
         <div>
           <label className="label" htmlFor="title">
             {t("rfqs.title")}
           </label>
-          <input id="title" className="input" value={title} onChange={(event) => setTitle(event.target.value)} />
+          <input
+            id="title"
+            className="input"
+            maxLength={TITLE_MAX + 40}
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+          <p className="mt-1 text-2xs text-ink-subtle">{t("rfqs.errors.titleCounter", { length: title.trim().length, max: TITLE_MAX })}</p>
+          {fieldErrors.title ? <p role="alert" className="mt-1 text-2xs text-[color:var(--danger-ink)]">{fieldErrors.title}</p> : null}
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -356,6 +379,7 @@ function NewRfqDrawer({
               {t("common.deadline")}
             </label>
             <input id="deadline" type="number" min={1} max={60} className="input tabular" value={deadlineDays} onChange={(event) => setDeadlineDays(Number(event.target.value))} />
+            {fieldErrors.deadline ? <p role="alert" className="mt-1 text-2xs text-[color:var(--danger-ink)]">{fieldErrors.deadline}</p> : null}
           </div>
           <div>
             <label className="label" htmlFor="mode">
@@ -395,6 +419,7 @@ function NewRfqDrawer({
             })}
             {(suppliers.data?.items ?? []).length === 0 ? <EmptyState title={t("common.empty")} /> : null}
           </div>
+          {fieldErrors.suppliers ? <p role="alert" className="mt-1 text-2xs text-[color:var(--danger-ink)]">{fieldErrors.suppliers}</p> : null}
         </div>
         {error ? (
           <p role="alert" className="text-sm text-[color:var(--danger-ink)]">

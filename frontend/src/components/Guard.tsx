@@ -26,7 +26,6 @@ export function NoAccess({ permission }: { permission: string }) {
       </div>
       <h1 className="mt-3 text-base font-semibold text-ink">{t("access.deniedTitle")}</h1>
       <p className="mt-1 text-sm text-ink-muted">{t("access.deniedBody")}</p>
-      <p className="mt-2 font-mono text-2xs text-ink-subtle">{permission}</p>
       <Link to="/" className="btn-secondary mt-5 inline-flex">
         {t("access.backHome")}
       </Link>

@@ -58,7 +58,9 @@ cd ../frontend
 npm ci && npm run dev                   # http://localhost:5173 (proxies /api to :8000)
 ```
 
-Demo tenant **Nile Industries**, password `Demo!Pilot2026`:
+Demo tenant **Nile Industries**, password `Demo!Pilot2026` (the hosted Mantiq demo at
+`mantiq-smart-procurement.onrender.com` seeds its own password, `Mantiq!Demo2026`, and prints it on
+the login screen - that screen is the copy of record for the hosted demo):
 `manager@nile.example.com`, `buyer@nile.example.com`, `requester@nile.example.com`,
 `finance@nile.example.com`; platform superadmin `admin@pilot.procureai`.
 

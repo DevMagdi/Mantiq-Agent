@@ -89,7 +89,10 @@ class CreateRfqIn(BaseModel):
     payment_terms: str = "Net 30"
     mode: str = Field("draft_only", pattern="^(draft_only|semi_auto|auto)$")
     channel: str = Field("email", pattern="^(email|whatsapp|web_form|phone)$")
-    title: str | None = None
+    #: The title is printed on the invitation, the board card and the purchase order, so it has a
+    #: ceiling: a 300-character title fits nowhere and is not a title. 160 characters is one full
+    #: Arabic sentence plus the site name.
+    title: str | None = Field(None, max_length=160)
     scoring_weights: dict[str, float] | None = None
     #: Replace the open RFQ on this requisition: it is cancelled (kept for the audit trail) and this one
     #: records that it supersedes it. Without it, a second live RFQ on one requisition is refused.

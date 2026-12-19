@@ -39,6 +39,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ar": "أرسل بندًا واحدًا على الأقل بسعر.",
         "en": "Submit at least one priced line.",
     },
+    "portal.price_not_a_number": {
+        "ar": "سعر البند ليس رقمًا. اكتب السعر بالأرقام فقط، مثل 450.00.",
+        "en": "That line price is not a number. Type the price in digits, for example 450.00.",
+    },
     "portal.no_positive_price": {
         "ar": "يجب أن يكون لبند واحد على الأقل سعر موجب.",
         "en": "At least one line must have a positive unit price.",

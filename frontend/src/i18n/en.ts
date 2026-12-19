@@ -261,6 +261,13 @@ const en: typeof ar = {
     },
   },
   rfqs: {
+    errors: {
+      prRequired: "Choose the purchase request this RFQ is for.",
+      suppliersRequired: "Choose at least one supplier.",
+      titleTooLong: "The RFQ title is too long: {{length}} characters of {{max}}.",
+      titleCounter: "{{length}} of {{max}} characters",
+      deadlineRange: "The deadline must be a whole number of days between 1 and 60.",
+    },
     title: "RFQs",
     subtitle: "Track every RFQ from dispatch to award",
     board: "Board",

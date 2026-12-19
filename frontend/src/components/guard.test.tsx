@@ -61,7 +61,9 @@ describe("permission guard", () => {
     );
     expect(screen.queryByText("agent activity")).toBeNull();
     expect(screen.getByText("ليست لديك صلاحية الوصول إلى هذه الشاشة")).toBeTruthy();
-    expect(screen.getByText("audit:read")).toBeTruthy();
+    // The screen explains the refusal in Arabic; a permission code is a developer's word and
+    // reads as a system error to the person holding the screen.
+    expect(screen.queryByText("audit:read")).toBeNull();
   });
 
   it("renders a restricted panel for a dashboard card the role cannot read", () => {
