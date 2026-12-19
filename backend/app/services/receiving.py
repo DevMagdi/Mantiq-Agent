@@ -14,7 +14,7 @@ import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -150,6 +150,15 @@ def _validate_lines(ordered: list[dict], lines: list[dict],
             continue
         seen.add(line_no)
         ordered_row = by_line[line_no]
+        # "abc" used to parse to nothing, book as zero and come back as "received nothing" - a true
+        # sentence about the wrong thing, on the one field the clerk has to fix.
+        raw_received = raw.get("received_qty")
+        if raw_received is not None and str(raw_received).strip() != "" \
+                and numbers.parse_decimal(raw_received) is None:
+            issues.append({"code": "QUANTITY_NOT_A_NUMBER", "line_no": line_no,
+                           "message": (f"Line {line_no}: '{raw_received}' is not a number. Enter the "
+                                       "quantity in digits.")})
+            continue
         received = numbers.parse_decimal(raw.get("received_qty")) or Decimal("0")
         rejected = numbers.parse_decimal(raw.get("rejected_qty")) or Decimal("0")
         accepted = numbers.parse_decimal(raw.get("accepted_qty"))
@@ -180,7 +189,13 @@ def _validate_lines(ordered: list[dict], lines: list[dict],
                            "message": (f"Line {line_no}: accepted {numbers.plain(accepted)} exceeds the "
                                        f"{numbers.plain(max(remaining, Decimal('0')))} still outstanding "
                                        f"on an order of {numbers.plain(ordered_row['quantity'])} "
-                                       f"({numbers.plain(booked)} already received).")})
+                                       f"({numbers.plain(booked)} already received)."),
+                           # The screen writes this sentence in Arabic; the numbers travel
+                           # separately so it never has to parse them back out of English prose.
+                           "params": {"accepted": numbers.plain(accepted),
+                                      "remaining": numbers.plain(max(remaining, Decimal("0"))),
+                                      "ordered": numbers.plain(ordered_row["quantity"]),
+                                      "booked": numbers.plain(booked)}})
             continue
         cleaned.append({
             "line_no": line_no,
@@ -219,6 +234,26 @@ async def create_receipt(session: AsyncSession, tenant: Tenant, po: PurchaseOrde
     ordered = po_lines(po)
     if not ordered:
         return {"ok": False, "error": "This purchase order has no lines to receive."}
+    # One delivery note is one delivery. The same note submitted twice - a double submit, a retry
+    # after a timeout, a second tab - booked the goods twice and produced two receipt numbers for a
+    # single truck, which the three-way match would then pay for.
+    note_ref = (delivery_note_ref or "").strip()
+    if note_ref:
+        repeat = (await session.execute(
+            select(GoodsReceipt).where(
+                GoodsReceipt.tenant_id == tenant.id,
+                GoodsReceipt.po_id == po.id,
+                func.lower(func.trim(GoodsReceipt.delivery_note_ref)) == note_ref.lower(),
+                GoodsReceipt.status.in_(("received", "confirmed")),
+            ).limit(1)
+        )).scalars().first()
+        if repeat is not None:
+            return {"ok": False, "error": (f"Delivery note {note_ref} is already recorded on this "
+                                           f"order as {repeat.code}."),
+                    "issues": [{"code": "DUPLICATE_DELIVERY_NOTE", "line_no": 0,
+                                "message": (f"Delivery note {note_ref} is already recorded on this "
+                                            f"order as {repeat.code}."),
+                                "params": {"delivery_note_ref": note_ref, "receipt_code": repeat.code}}]}
     # Count everything already booked against the order, including receipts still awaiting the
     # requester's confirmation: an unconfirmed delivery has physically happened.
     already = await received_totals(session, tenant.id, po.id, statuses=("received", "confirmed"))

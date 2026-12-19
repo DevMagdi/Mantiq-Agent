@@ -13,6 +13,8 @@ export type ApiErrorPayload = {
   detail?: string;
   code?: string;
   errors?: { field?: string; message?: string }[];
+  field?: string;
+  issues?: { code?: string; line_no?: number; message?: string; params?: Record<string, unknown> }[];
   request_id?: string;
 };
 
@@ -82,6 +84,15 @@ export type RequestOptions = {
 
 const BASE = import.meta.env.VITE_API_BASE ?? "";
 
+/**
+ * How long a request may hang before the screen says so.
+ *
+ * There was no deadline at all: a sleeping free-tier instance (about 50 s to wake) left the reader
+ * on a skeleton with no way to tell "loading" from "never coming back". 75 s clears a cold start
+ * with room to spare, and anything past it is answered in the reader's language with a retry.
+ */
+const REQUEST_TIMEOUT_MS = 75_000;
+
 let refreshInFlight: Promise<boolean> | null = null;
 
 /** Restore the session once; shared by the API client and the boot path. */
@@ -124,13 +135,28 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     if (csrf) headers["x-csrf-token"] = csrf;
   }
 
-  const resp = await fetch(`${BASE}${path}`, {
-    method,
-    headers,
-    credentials: "include",
-    body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
-    signal,
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  if (signal) signal.addEventListener("abort", () => controller.abort(), { once: true });
+  let resp: Response;
+  try {
+    resp = await fetch(`${BASE}${path}`, {
+      method,
+      headers,
+      credentials: "include",
+      body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    // Our own deadline, not the reader's network: say so, and let the caller retry.
+    if (controller.signal.aborted && !signal?.aborted) {
+      throw new ApiError(0, { status: 0, code: "timeout", title: "Timeout",
+                              detail: "The server did not answer in time." } as ApiErrorPayload);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (resp.status === 401 && retryOn401 && !skipAuth && (await refreshSession())) {
     return request<T>(path, { ...options, retryOn401: false });
@@ -176,7 +202,7 @@ export const api = {
 };
 
 /** A translator, registered once by the i18n bootstrap so this module stays free of it. */
-type Translator = (key: string) => string;
+type Translator = (key: string, options?: Record<string, unknown>) => string;
 let translate: Translator | null = null;
 
 export function setErrorTranslator(fn: Translator | null): void {
@@ -200,8 +226,6 @@ const CODE_KEYS: Record<string, string> = {
   unprocessable_entity: "errors.codes.validation",
   rate_limited: "errors.codes.rateLimited",
   internal_error: "errors.codes.server",
-  // Award refusals: the API's `detail` is written for a developer, and the manager reading it is
-  // deciding about money. Each refusal code carries its own sentence in the reader's language.
   approval_already_open: "errors.codes.approvalAlreadyOpen",
   approval_self_approval: "errors.codes.approvalSelfApproval",
   approval_award_exceeds_approved_amount: "errors.codes.approvalExceeds",
@@ -213,34 +237,189 @@ const CODE_KEYS: Record<string, string> = {
   approval_limit_not_configured: "errors.codes.approvalLimit",
   approval_above_limit: "errors.codes.approvalAboveLimit",
   approval_wrong_role: "errors.codes.approvalWrongRole",
+  approval_delegate_not_eligible: "errors.codes.approvalDelegate",
+  rfq_already_open: "errors.codes.rfqAlreadyOpen",
+  rfq_not_offering: "errors.codes.rfqNotOffering",
+  rfq_stage_transition_refused: "errors.codes.rfqStageRefused",
+  rfq_line_duplicate: "errors.codes.rfqLineDuplicate",
+  rfq_line_not_on_rfq: "errors.codes.rfqLineNotOnRfq",
+  offer_already_recorded: "errors.codes.offerAlreadyRecorded",
+  supplier_not_invited: "errors.codes.supplierNotInvited",
+  supplier_blacklisted: "errors.codes.supplierBlacklisted",
+  duplicate_supplier: "errors.codes.duplicateSupplier",
+  duplicate_receipt: "errors.codes.duplicateReceipt",
+  invalid_email: "errors.codes.invalidEmail",
+  invalid_phone: "errors.codes.invalidPhone",
+  invalid_country: "errors.codes.invalidCountry",
+  invalid_vat: "errors.codes.invalidVat",
+  user_email_taken: "errors.codes.userEmailTaken",
+  role_not_assignable: "errors.codes.roleNotAssignable",
+  budget_negative_amount: "errors.codes.budgetNegative",
+  budget_invalid_period: "errors.codes.budgetPeriod",
+  budget_overlap: "errors.codes.budgetOverlap",
+  budget_exceeded: "errors.codes.budgetExceeded",
+  budget_no_envelope: "errors.codes.budgetNoEnvelope",
+  budget_amount_missing: "errors.codes.budgetAmountMissing",
+  requisition_already_committed: "errors.codes.requisitionCommitted",
+  reason_required: "errors.codes.reasonRequired",
+  negative_amount: "errors.codes.negativeAmount",
+  payment_exceeds_recorded: "errors.codes.paymentExceeds",
+  invoice_not_approved: "errors.codes.invoiceNotApproved",
+  no_confirmed_receipt: "errors.codes.noConfirmedReceipt",
+  segregation_of_duties: "errors.codes.segregation",
+  timeout: "errors.codes.timeout",
 };
 
-function translated(key: string): string | null {
+function translated(key: string, options?: Record<string, unknown>): string | null {
   if (!translate) return null;
-  const text = translate(key);
+  const text = translate(key, options);
   return text && text !== key ? text : null;
+}
+
+const FIELD_KEYS: Record<string, string> = {
+  name: "errors.fields.name",
+  name_ar: "errors.fields.nameAr",
+  legal_name: "errors.fields.legalName",
+  email: "errors.fields.email",
+  phone: "errors.fields.phone",
+  country: "errors.fields.country",
+  city: "errors.fields.city",
+  address: "errors.fields.address",
+  vat_id: "errors.fields.vat",
+  website: "errors.fields.website",
+  amount: "errors.fields.amount",
+  currency: "errors.fields.currency",
+  quantity: "errors.fields.quantity",
+  unit_price: "errors.fields.unitPrice",
+  period_start: "errors.fields.periodStart",
+  period_end: "errors.fields.periodEnd",
+  code: "errors.fields.code",
+  notes: "errors.fields.notes",
+  comment: "errors.fields.comment",
+  reason: "errors.fields.reason",
+  title: "errors.fields.title",
+  text: "errors.fields.text",
+  deadline_days: "errors.fields.deadlineDays",
+  deadline: "errors.fields.deadline",
+  supplier_ids: "errors.fields.suppliers",
+  pr_id: "errors.fields.requisition",
+  lines: "errors.fields.lines",
+  roles: "errors.fields.roles",
+  full_name: "errors.fields.fullName",
+  password: "errors.fields.password",
+  decision: "errors.fields.decision",
+  received_qty: "errors.fields.receivedQty",
+  accepted_qty: "errors.fields.acceptedQty",
+  rejected_qty: "errors.fields.rejectedQty",
+  line_no: "errors.fields.lineNo",
+  delivery_note_ref: "errors.fields.deliveryNote",
+  carrier: "errors.fields.carrier",
+  warehouse: "errors.fields.warehouse",
+  tax_registration_no: "errors.fields.taxNumber",
+  validity_days: "errors.fields.validityDays",
+  lead_time_days: "errors.fields.leadTime",
+  incoterm: "errors.fields.incoterm",
+  payment_terms: "errors.fields.paymentTerms",
+  channel: "errors.fields.channel",
+  mode: "errors.fields.mode",
+  body: "errors.fields.body",
+  subject: "errors.fields.subject",
+};
+
+function validationText(message?: string): string | null {
+  const text = message ?? "";
+  const minLength = /String should have at least (\d+) characters?/.exec(text);
+  if (minLength) return translated("errors.validation.minLength", { count: minLength[1] });
+  const maxLength = /String should have at most (\d+) characters?/.exec(text);
+  if (maxLength) return translated("errors.validation.maxLength", { count: maxLength[1] });
+  if (/Field required/i.test(text)) return translated("errors.validation.required");
+  if (/valid decimal|valid number/i.test(text)) return translated("errors.validation.decimal");
+  if (/valid integer/i.test(text)) return translated("errors.validation.integer");
+  if (/valid email address/i.test(text)) return translated("errors.validation.email");
+  if (/valid date|valid datetime/i.test(text)) return translated("errors.validation.date");
+  if (/should match pattern/i.test(text)) return translated("errors.validation.pattern");
+  if (/List should have at least \d+ items?/i.test(text)) return translated("errors.validation.listMin");
+  const min = /should be greater than or equal to ([-\d.]+)/i.exec(text);
+  if (min) return translated("errors.validation.min", { value: min[1] });
+  const max = /should be less than or equal to ([-\d.]+)/i.exec(text);
+  if (max) return translated("errors.validation.max", { value: max[1] });
+  if (/valid string/i.test(text)) return translated("errors.validation.string");
+  return null;
+}
+
+type Issue = { code?: string; line_no?: number; message?: string; params?: Record<string, unknown> };
+
+function issueText(issue: Issue): string | null {
+  const key = issue.code ? `errors.issues.${issue.code}` : "";
+  const params: Record<string, unknown> = { line: issue.line_no ?? "", ...(issue.params ?? {}) };
+  if (key) {
+    const text = translated(key, params);
+    if (text) return text;
+  }
+  return issue.message ?? null;
+}
+
+function fieldLabel(path?: string): string {
+  if (!path) return "";
+  const leaf = path
+    .replace(/^(body|query|path)\./, "")
+    .replace(/\.\d+\./g, ".")
+    .split(".")
+    .pop() ?? "";
+  const key = FIELD_KEYS[leaf];
+  const text = key ? translated(key) : null;
+  return text ?? leaf;
+}
+
+function fieldMessages(errors: { field?: string; message?: string }[]): string | null {
+  const parts = errors
+    .map((entry) => {
+      const label = fieldLabel(entry.field);
+      const text = validationText(entry.message) ?? entry.message ?? "";
+      if (!text) return "";
+      return label ? translated("errors.fieldLine", { field: label, message: text }) ?? `${label}: ${text}` : text;
+    })
+    .filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
 }
 
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    const known = CODE_KEYS[String(error.code).toLowerCase()];
-    if (known) {
-      const text = translated(known);
+    const code = String(error.code).toLowerCase();
+    const issues = (error.details as { issues?: Issue[] }).issues;
+    if (Array.isArray(issues) && issues.length) {
+      const first = issues[0];
+      const text = first ? issueText(first) : null;
       if (text) return text;
     }
+    if ((code.startsWith("validation") || code === "unprocessable_entity") && error.details.errors?.length) {
+      const text = fieldMessages(error.details.errors);
+      if (text) return text;
+    }
+    const known = CODE_KEYS[code];
+    if (known) {
+      const text = translated(known);
+      if (text) {
+        const label = fieldLabel((error.details as { field?: string }).field);
+        return label
+          ? translated("errors.fieldLine", { field: label, message: text }) ?? `${label}: ${text}`
+          : text;
+      }
+    }
     if (error.details.errors?.length) {
-      const fields = error.details.errors.map((e) => e.field ?? "").filter(Boolean).join(" · ");
-      const text = translated("errors.codes.validation");
-      if (text) return fields ? `${text} (${fields})` : text;
-      return error.details.errors.map((e) => e.message ?? e.field ?? "").filter(Boolean).join(" · ");
+      const text = fieldMessages(error.details.errors);
+      if (text) return text;
     }
     return error.message;
   }
   if (error instanceof Error) {
-    // A failed fetch never reaches the server, so there is no code to translate.
+    if (/abort|timeout/i.test(error.name) || /aborted|timeout/i.test(error.message)) {
+      return translated("errors.codes.timeout") ?? error.message;
+    }
     const network = translated("errors.codes.network");
     if (network && /fetch|network|load failed|connection/i.test(error.message)) return network;
     return error.message;
   }
   return translated("errors.codes.unexpected") ?? "Unexpected error";
 }
+

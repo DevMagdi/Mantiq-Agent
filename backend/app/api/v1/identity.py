@@ -323,12 +323,14 @@ async def list_users(ctx: Context = Depends(require("admin:users"))):
 async def create_user(payload: UserIn, ctx: Context = Depends(require("admin:users"))):
     for role in payload.roles:
         if role not in ROLES or role == "superadmin":
-            raise Conflict(f"Role '{role}' cannot be assigned.")
+            raise Conflict(f"Role '{role}' cannot be assigned.", code="role_not_assignable",
+                           extra={"field": "roles", "role": role})
     existing = (await ctx.session.execute(
         select(User).where(User.tenant_id == ctx.tenant_id, User.email == payload.email.lower())
     )).scalar_one_or_none()
     if existing:
-        raise Conflict("A user with this email already exists in the tenant.")
+        raise Conflict("A user with this email already exists in the tenant.", code="user_email_taken",
+                       extra={"field": "email", "existing_id": existing.id})
     if payload.password:
         errors = password_policy_errors(payload.password, payload.email)
         if errors:

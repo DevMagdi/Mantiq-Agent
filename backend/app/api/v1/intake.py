@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import UTC, date, datetime, time
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
@@ -492,10 +493,53 @@ class SupplierIn(BaseModel):
     source_url: str = ""
 
 
+_EMAIL_SHAPE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_COUNTRY_SHAPE = re.compile(r"^[A-Za-z]{2}$")
+_VAT_SHAPE = re.compile(r"^\d{3}-?\d{3}-?\d{3}$")
+
+
+def _supplier_field_checks(payload: "SupplierIn") -> None:
+    """Refuse master data that cannot be true.
+
+    A supplier record is copied onto every RFQ, offer and purchase order that follows, so an address
+    with no @ or a country of "XYZ" was stored as typed and repeated down the chain. Each refusal
+    names the field it is about, so the screen can point at it.
+    """
+    email = (payload.email or "").strip()
+    if email and not _EMAIL_SHAPE.match(email):
+        raise ValidationFailed("Enter a valid email address, for example sales@supplier.com.",
+                               code="invalid_email", extra={"field": "email"})
+    country = (payload.country or "").strip()
+    if country and not _COUNTRY_SHAPE.match(country):
+        raise ValidationFailed("The country is a two-letter code, for example EG.",
+                               code="invalid_country", extra={"field": "country"})
+    vat = (payload.vat_id or "").strip()
+    if vat and not _VAT_SHAPE.match(vat):
+        raise ValidationFailed("The tax registration number is nine digits, for example 214-583-901.",
+                               code="invalid_vat", extra={"field": "vat_id"})
+    phone = (payload.phone or "").strip()
+    if phone and len(re.sub(r"\D", "", phone)) < 7:
+        raise ValidationFailed("Enter a phone number with at least seven digits.",
+                               code="invalid_phone", extra={"field": "phone"})
+
+
 @router.post("/suppliers", status_code=201, summary="Create a supplier")
 async def create_supplier_endpoint(payload: SupplierIn, ctx: Context = Depends(require("supplier:create"))):
+    _supplier_field_checks(payload)
+    # Two rows with one name split the supplier's history, price list and score in half, and the
+    # second one looks identical in every picker. The list already carries a dedupe check for
+    # discovered candidates; the manual form went straight past it.
+    wanted = " ".join(payload.name.split()).casefold()
+    existing = (await ctx.session.execute(
+        select(Supplier).where(Supplier.tenant_id == ctx.tenant_id)
+    )).scalars().all()
+    for row in existing:
+        if " ".join((row.name or "").split()).casefold() == wanted:
+            raise Conflict(f"{row.name} is already in the supplier list.", code="duplicate_supplier",
+                           extra={"existing_id": row.id, "existing_name": row.name})
     supplier = await create_supplier(ctx.session, ctx.tenant, name=payload.name, name_ar=payload.name_ar,
-                                     country=payload.country, city=payload.city, website=payload.website,
+                                     country=(payload.country or "EG").strip().upper(),
+                                     city=payload.city, website=payload.website,
                                      categories=payload.categories, email=payload.email, phone=payload.phone,
                                      language=payload.language, source_url=payload.source_url,
                                      legal_name=payload.legal_name, vat_id=(payload.vat_id or None),

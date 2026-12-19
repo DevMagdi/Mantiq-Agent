@@ -186,3 +186,32 @@ async def test_a_portal_link_is_only_minted_for_your_own_supplier(client, buyer,
     assert refused.status_code == 404, refused.text
     ghost = await client.post("/api/v1/suppliers/00000000-0000-0000-0000-000000000000/portal-link", headers=manager["headers"])
     assert ghost.status_code == 404
+
+
+async def test_a_supplier_cannot_be_created_twice_or_with_impossible_contact_details(client, manager):
+    first = await client.post("/api/v1/suppliers", headers=manager["headers"],
+                              json={"name": unique("Dup Supplier"), "country": "EG"})
+    assert first.status_code == 201, first.text
+    again = await client.post("/api/v1/suppliers", headers=manager["headers"],
+                              json={"name": first.json()["name"].upper(), "country": "EG"})
+    assert again.status_code == 409, again.text
+    assert again.json()["code"] == "duplicate_supplier"
+
+    bad_email = await client.post("/api/v1/suppliers", headers=manager["headers"],
+                                  json={"name": unique("Mail Supplier"), "email": "not-an-email"})
+    assert bad_email.status_code == 422, bad_email.text
+    assert bad_email.json()["code"] == "invalid_email" and bad_email.json()["field"] == "email"
+
+    bad_country = await client.post("/api/v1/suppliers", headers=manager["headers"],
+                                    json={"name": unique("Country Supplier"), "country": "XYZ"})
+    assert bad_country.status_code == 422 and bad_country.json()["code"] == "invalid_country"
+
+    bad_vat = await client.post("/api/v1/suppliers", headers=manager["headers"],
+                                json={"name": unique("Vat Supplier"), "vat_id": "abc"})
+    assert bad_vat.status_code == 422 and bad_vat.json()["code"] == "invalid_vat"
+
+    arabic = await client.post("/api/v1/suppliers", headers=manager["headers"],
+                               json={"name": unique("شركة النيل للصلب"), "country": "eg",
+                                     "email": "sales@nile-steel.example.com", "vat_id": "214-583-901"})
+    assert arabic.status_code == 201, arabic.text
+    assert arabic.json()["country"] == "EG", "the country code is stored in one shape"

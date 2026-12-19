@@ -11,6 +11,7 @@ import type { AppLang } from "@/i18n";
 import type { NotificationFeed } from "@/lib/types";
 import { Avatar, cn, EmptyState, useToast } from "./ui";
 import { Sidebar } from "./Sidebar";
+import { SlowConnectionNotice } from "./SlowConnectionNotice";
 import { NAV_GROUPS, useSidebarCollapsed } from "@/lib/nav";
 
 export function Shell() {
@@ -267,6 +268,7 @@ export function Shell() {
           </div>
         </header>
 
+        <SlowConnectionNotice />
         <main className="min-h-0 flex-1 overflow-y-auto px-3 py-5 lg:px-6 lg:py-7">
           <div className="mx-auto w-full max-w-[1440px]">
             <Outlet />

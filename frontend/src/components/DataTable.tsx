@@ -25,6 +25,8 @@ export type DataTableProps<T> = {
   /** Extra DOM attributes for a rendered row, so a caller can expose the row's own identity. */
   rowAttributes?: (row: T) => Record<string, string>;
   searchable?: boolean;
+  /** Rows per page. A list longer than this gets a pager instead of one endless scroll. */
+  pageSize?: number;
 };
 
 /**
@@ -43,10 +45,12 @@ export function DataTable<T>({
   getRowId,
   rowAttributes,
   searchable = true,
+  pageSize = 10,
 }: DataTableProps<T>) {
   const { t } = useTranslation();
   const [sorting, setSorting] = useState<SortingState>(initialSorting);
   const [filter, setFilter] = useState("");
+  const [page, setPage] = useState(1);
 
   const table = useReactTable({
     data,
@@ -65,6 +69,12 @@ export function DataTable<T>({
   // first render's rows: sorting and the search box moved the state and the table never moved with
   // it. Ask for the row model on each render instead.
   const rows = table.getRowModel().rows;
+  // The suppliers screen holds all 25 rows and showed no pager at all: one long scroll with no way
+  // to tell where you are. Every list longer than a page gets numbered pages here, in the table
+  // itself, so the fix covers every screen that uses it.
+  const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
+  const current = Math.min(Math.max(page, 1), pageCount);
+  const visible = rows.length > pageSize ? rows.slice((current - 1) * pageSize, current * pageSize) : rows;
 
   return (
     <div className="flex min-h-0 flex-col">
@@ -75,7 +85,10 @@ export function DataTable<T>({
               <Search className="size-4 text-ink-subtle" aria-hidden />
               <input
                 value={filter}
-                onChange={(event) => setFilter(event.target.value)}
+                onChange={(event) => {
+                  setFilter(event.target.value);
+                  setPage(1);
+                }}
                 placeholder={searchPlaceholder ?? t("common.search")}
                 /* The label around this input holds only an icon, so the placeholder was the sole
                    name a screen reader had, and a placeholder is not a label. */
@@ -129,14 +142,14 @@ export function DataTable<T>({
             ))}
           </thead>
           <tbody>
-            {rows.length === 0 ? (
+            {visible.length === 0 ? (
               <tr>
                 <td colSpan={columns.length} className="p-0">
                   {empty ?? <p className="px-4 py-10 text-center text-sm text-ink-muted">{t("common.empty")}</p>}
                 </td>
               </tr>
             ) : (
-              rows.map((row) => (
+              visible.map((row) => (
                 <tr
                   key={row.id}
                   {...(rowAttributes ? rowAttributes(row.original) : {})}
@@ -166,9 +179,28 @@ export function DataTable<T>({
         </table>
       </div>
       <div className="flex items-center justify-between border-t border-line px-3 py-2 text-xs text-ink-muted">
-        <span>
-          {rows.length} / {data.length}
-        </span>
+        <span className="tabular">{`${rows.length} / ${data.length}`}</span>
+        {pageCount > 1 ? (
+          <span className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => setPage(current - 1)}
+              disabled={current <= 1}
+            >
+              {t("common.previous")}
+            </button>
+            <span className="tabular">{t("common.pageOf", { page: current, pages: pageCount })}</span>
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => setPage(current + 1)}
+              disabled={current >= pageCount}
+            >
+              {t("common.next")}
+            </button>
+          </span>
+        ) : null}
       </div>
     </div>
   );

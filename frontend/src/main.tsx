@@ -12,7 +12,7 @@ import { ToastProvider } from "./components/ui";
 import "./styles/index.css";
 
 // Errors raised anywhere in the app are answered in the language the reader is in.
-setErrorTranslator((key) => i18n.t(key));
+setErrorTranslator((key, options) => i18n.t(key, options));
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

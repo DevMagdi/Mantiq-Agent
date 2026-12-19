@@ -462,3 +462,34 @@ async def test_an_over_receipt_is_refused_against_what_is_still_outstanding():
         assert over["ok"] is False
         assert over["issues"][0]["code"] == "OVER_RECEIPT", over["issues"]
         await session.rollback()
+
+
+async def test_the_same_delivery_note_cannot_be_booked_twice():
+    """One note is one delivery: a double submit used to book the truck twice and pay for it twice."""
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        buyer, _requester = await _users(session, tenant)
+        po = await _fresh_po(session, tenant)
+        first = receiving.po_lines(po)[0]
+        lines = [{"line_no": first["line_no"], "received_qty": "5", "accepted_qty": "5"}]
+        ok = await receiving.create_receipt(session, tenant, po, received_by=buyer.id,
+                                            lines=lines, delivery_note_ref="DN-9001")
+        assert ok["ok"] is True, ok
+        repeat = await receiving.create_receipt(session, tenant, po, received_by=buyer.id,
+                                                lines=lines, delivery_note_ref=" dn-9001 ")
+        assert repeat["ok"] is False, repeat
+        assert repeat["issues"][0]["code"] == "DUPLICATE_DELIVERY_NOTE", repeat["issues"]
+        await session.rollback()
+
+
+async def test_a_quantity_that_is_not_a_number_says_so():
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        buyer, _requester = await _users(session, tenant)
+        po = await _fresh_po(session, tenant)
+        result = await receiving.create_receipt(
+            session, tenant, po, received_by=buyer.id,
+            lines=[{"line_no": 1, "received_qty": "abc", "accepted_qty": "abc"}])
+        assert result["ok"] is False, result
+        assert result["issues"][0]["code"] == "QUANTITY_NOT_A_NUMBER", result["issues"]
+        await session.rollback()
