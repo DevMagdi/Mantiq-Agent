@@ -10,9 +10,8 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
-
 from conftest import DEMO_PASSWORD
+from sqlalchemy import select
 from tenant_db import bound_session
 
 from app.core.config import settings

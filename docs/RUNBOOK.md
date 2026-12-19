@@ -28,7 +28,8 @@ docker run -d --name procureai-db -p 5432:5432 \
 cd backend
 export DATABASE_URL="postgresql+asyncpg://procureai:change-me@localhost:5432/procureai"
 export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
-alembic upgrade head               # 0001 → 0014: extensions, 60 RLS policies, trgm + HNSW indexes
+alembic upgrade head               # 0001 → 0046: extensions, forced RLS on every tenant-scoped
+                                   # table (91 today), trgm + HNSW indexes
 alembic check                      # must print "No new upgrade operations detected."
 python -m app.cli doctor           # connectivity, extensions, migration head, adapter status
 uvicorn app.main:app --reload      # seeds reference data + the demo dataset on first boot
@@ -45,7 +46,7 @@ documents each one, and `python -m app.cli doctor` prints what the process actua
 
 ```bash
 procureai doctor                        # env, adapters, migration head
-python scripts/e2e_journeys.py          # 13 real journeys: two replicas + Redis + vendor-shaped servers
+python scripts/e2e_journeys.py          # 8 real journeys: two replicas + Redis + vendor-shaped servers
 ```
 
 Verify the guarantees the application relies on:
@@ -99,8 +100,15 @@ first sign-in for the superadmin):
 | Platform superadmin | `admin@pilot.procureai` |
 | Procurement manager | `manager@nile.example.com` |
 | Buyer | `buyer@nile.example.com` |
-| Requester | `requester@nile.example.com` |
+| Requester (buyer / requester role) | `requester@nile.example.com` |
 | Finance approver | `finance@nile.example.com` |
+| Warehouse / stores | `storekeeper@nile.example.com` |
+| Financial controller & internal audit | `controller@nile.example.com` |
+| Auditor (same merged role as the controller) | `auditor@nile.example.com` |
+
+`bootstrap --demo` seeds every one of these with `Demo!Pilot2026`. A plain `bootstrap` (no `--demo`)
+creates the platform superadmin with a random password it prints once instead - the printed value is
+the one to use there, not the demo password.
 
 ## 3. Daily operations
 
@@ -180,12 +188,59 @@ failed`, Celery queue depth, DB connection saturation, p95 latency > 800 ms.
 
 ## 6. Backup & restore
 
-* **PostgreSQL**: `pg_dump -Fc procureai > procureai_$(date +%F).dump` nightly; retain 30 days.
+**What to back up, and what a backup is not**
+
+* **PostgreSQL**: `pg_dump -Fc -h HOST -U procureai procureai > procureai_$(date +%F).dump` nightly;
+  retain 30 days. The dump holds the schema, the policies, the data *and* the grants.
+* **Roles are not in the dump.** `procureai_app`, `procureai_login`, `procureai_auth`,
+  `procureai_ops` are cluster objects. A restore into a fresh cluster must create them first
+  (`deploy/initdb/10-app-role.sh`), or the application role has nothing to connect as.
 * **Encryption keys**: `ENCRYPTION_MASTER_KEY` is *not* in the database. Losing it makes every
-  `supplier_contact` record unreadable — store it in the secret manager, not only in `.env`.
-* **Object storage**: replicate the bucket holding quotations and PO artefacts.
-* **Restore drill**: `pg_restore -d procureai_restore procureai_YYYY-MM-DD.dump`, then run
-  `procureai doctor` and a smoke `GET /ready`.
+  `supplier_contact` record unreadable - store it in the secret manager, not only in `.env`.
+  A restored database without the matching key restores rows nobody can read.
+* **Object storage**: replicate the bucket holding quotations and PO artefacts; the database holds
+  references, not the files.
+* **Secrets**: rotating `SECRET_KEY` signs every session out; that is expected, not an outage.
+
+**Restore procedure (drilled, not assumed)**
+
+```bash
+# 1. the roles exist in the target cluster (fresh cluster only)
+psql -h TARGET -U postgres -f deploy/initdb/10-app-role.sh
+
+# 2. restore WITH privileges: --no-privileges leaves procureai_login without CONNECT on the
+#    database and without USAGE on public, and the API then fails to start for a reason that looks
+#    nothing like "the grants are missing"
+createdb -h TARGET -U procureai -O procureai procureai
+pg_restore -h TARGET -U procureai -d procureai procureai_2026-12-19.dump
+
+# 3. prove the data and the protection both came back
+psql -h TARGET -U procureai -d procureai -c "
+  select (select count(*) from tenant) tenants,
+         (select count(*) from purchase_order) pos,
+         (select count(*) from supplier) suppliers,
+         (select count(*) from audit_log) audit_rows,
+         (select count(*) from pg_class c join pg_attribute a
+            on a.attrelid = c.oid and a.attname = 'tenant_id' and not a.attisdropped
+          where c.relkind = 'r' and c.relrowsecurity and c.relforcerowsecurity) forced_rls"
+
+# 4. the application answers as the least-privilege role
+DATABASE_URL=postgresql+asyncpg://procureai_login:...@TARGET:5432/procureai procureai doctor
+curl -fsS http://api/ready && curl -fsS http://api/health
+# then sign in and read one order end to end: login, GET /purchase-orders, GET .../{id}/pdf
+```
+
+**Drill of 2026-12-19 (the numbers this procedure is written from).** Dump of the live-shaped
+database: 458,559 bytes. Restored into a fresh database on the same cluster: 99 tables, 2 tenants,
+2 purchase orders, 25 suppliers, 87 audit rows, 91 forced RLS policies, alembic head present -
+every count identical to the source. The API then started against the restored database as
+`procureai_login`, `/ready` and `/health` answered 200, sign-in worked, the purchase-order list
+returned both orders, and the PO PDF rendered (38,063 bytes).
+
+**Recovery point and time.** The dump above restores in under a second at this size; measure the real
+one on the customer's volume. A nightly dump means up to 24 hours of loss: if that is too much, add
+WAL archiving (`archive_mode=on` plus a weekly `pg_basebackup`) and put the recovery point in the
+contract.
 
 ## 7. Incident playbooks
 

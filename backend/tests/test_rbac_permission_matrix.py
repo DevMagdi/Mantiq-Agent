@@ -32,7 +32,7 @@ SCREEN_PERMISSION = {
 
 #: role -> screen -> Y/N
 GRID: dict[str, dict[str, str]] = {
-    "admin": {screen: "Y" for screen in SCREEN_PERMISSION},
+    "admin": dict.fromkeys(SCREEN_PERMISSION, "Y"),
     "procurement_manager": {
         "dashboard": "Y", "requests": "Y", "rfqs": "Y", "approvals": "Y", "budgets": "Y",
         "purchase-orders": "Y", "suppliers": "Y", "accounting": "Y", "analytics": "Y",

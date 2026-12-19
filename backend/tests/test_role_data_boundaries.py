@@ -7,6 +7,7 @@ response, not in the React component.
 from __future__ import annotations
 
 import json
+
 import pytest
 
 #: Roles that must never receive supplier identity: no names, no addresses, no quotes.

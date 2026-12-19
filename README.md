@@ -9,7 +9,7 @@ order.
 > No autonomous acceptance, signing or payment. Human approval is mandatory before any award.
 
 ```
-backend/   FastAPI + SQLAlchemy 2 (async) + Alembic + Celery  — 208 API operations
+backend/   FastAPI + SQLAlchemy 2 (async) + Alembic + Celery  — 230 API operations
 frontend/  React 18 + Vite + TypeScript (strict) + Tailwind  — bilingual AR (RTL) / EN
 deploy/    Dockerfiles, compose stack (Postgres 16, Redis, VersityGW object store, OTel), Helm chart
 docs/      Architecture, decisions, traceability, security, runbook, API, design system, agent design
@@ -71,13 +71,14 @@ Docker stack instead: `cd deploy && cp .env.example .env && docker compose up -d
 
 ```bash
 # from the repository root
-(cd backend && pytest tests -q --cov=app)       # 813 tests
+(cd backend && pytest tests -q --cov=app)       # the whole suite: 1862 tests on PostgreSQL
+                                                # 16 as the least-privilege role (see docs/E2E.md)
 (cd backend && ruff check app tests)
 (cd backend && alembic upgrade head && alembic check)
 (cd frontend && npm run typecheck && npm run lint && npm run test && npm run build)
-python scripts/e2e_journeys.py                  # 15 journeys: two replicas, real Redis, vendor-shaped
+python scripts/e2e_journeys.py                  # 8 journeys: two replicas, real Redis, vendor-shaped
                                                 # Twilio + Anthropic servers, WebSocket fan-out
-(cd frontend && npm run e2e)                   # 28 browser specs pass (Chromium; see docs/E2E.md)
+(cd frontend && npm run e2e)                   # 23 browser tests in 10 spec files (Chromium; docs/E2E.md)
 ```
 
 In `APP_ENV=staging|production` a fake provider on a critical path is a **startup error** listing the

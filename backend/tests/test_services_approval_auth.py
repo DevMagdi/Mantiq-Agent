@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import select
 from tenant_db import bound_session
 
+from app.core.config import settings
 from app.core.errors import Forbidden, Unauthorized, ValidationFailed
 from app.db.models.entities import (
     RFQ,
@@ -23,7 +24,6 @@ from app.db.models.entities import (
     Tenant,
     User,
 )
-from app.core.config import settings
 from app.services import approval as approval_service
 from app.services import auth
 

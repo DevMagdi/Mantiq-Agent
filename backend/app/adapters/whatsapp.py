@@ -209,7 +209,9 @@ class CloudWhatsAppProvider(_ParsingMixin):
                               provider_message_id=data.get("messages", [{}])[0].get("id", ""),
                               raw=data)
         except Exception as exc:  # pragma: no cover - network dependent
-            return SendResult(ok=False, error=str(exc)[:300])
+            # httpx's timeouts stringify to nothing, so a bare str(exc) recorded a failed send with
+            # no reason at all. The type is the reason: ReadTimeout, ConnectError, ConnectTimeout.
+            return SendResult(ok=False, error=f"{type(exc).__name__}: {exc}"[:300])
 
     async def send_text(self, *, to: str, body: str, template: str = "") -> SendResult:
         return await self._post({"messaging_product": "whatsapp", "to": to,

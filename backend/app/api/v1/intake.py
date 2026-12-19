@@ -498,7 +498,7 @@ _COUNTRY_SHAPE = re.compile(r"^[A-Za-z]{2}$")
 _VAT_SHAPE = re.compile(r"^\d{3}-?\d{3}-?\d{3}$")
 
 
-def _supplier_field_checks(payload: "SupplierIn") -> None:
+def _supplier_field_checks(payload: SupplierIn) -> None:
     """Refuse master data that cannot be true.
 
     A supplier record is copied onto every RFQ, offer and purchase order that follows, so an address

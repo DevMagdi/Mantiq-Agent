@@ -59,8 +59,13 @@ class TwilioResponse:
         """Twilio's human message + numeric code, or the transport error."""
         if self.error:
             return self.error
-        detail = self.body.get("message") or self.body.get("error_message") or ""
-        code = self.body.get("code", "")
+        # Twilio answers a rejection as {"error": {"message": ..., "code": ...}} for the messaging
+        # API and as a flat {"message": ..., "code": ...} for the rest; a 400 used to be recorded as
+        # "HTTP 400: " with the vendor's explanation thrown away.
+        nested = self.body.get("error") if isinstance(self.body.get("error"), dict) else {}
+        detail = (self.body.get("message") or self.body.get("error_message")
+                  or nested.get("message") or "")
+        code = self.body.get("code") or nested.get("code") or ""
         return f"{detail} (code {code})".strip() if code else str(detail)
 
 

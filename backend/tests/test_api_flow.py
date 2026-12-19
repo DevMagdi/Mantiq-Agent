@@ -102,8 +102,9 @@ async def test_full_procurement_flow(client, buyer, manager, finance) -> None:
     # The manager sourced this RFQ, so segregation of duties keeps him out of its award; the
     # administrator approves that step (Mo's decision: the admin approves any step, so a chain never
     # waits on a second procurement approver), and finance approves its own.
-    from app.core.config import settings
     from conftest import DEMO_PASSWORD
+
+    from app.core.config import settings
 
     admin_login = await client.post("/api/v1/auth/login",
                                     json={"email": settings.bootstrap_admin_email, "password": DEMO_PASSWORD})

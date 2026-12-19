@@ -133,7 +133,6 @@ async def test_the_administrator_is_still_bound_by_segregation_of_duties(client,
     rfq_id, rows = await _chain(client, buyer, requester, manager)
     admin = await _admin_headers(client)
     async with bound_session(slug="nile") as session:
-        tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
         from app.db.models.entities import User
 
         me = (await session.execute(
