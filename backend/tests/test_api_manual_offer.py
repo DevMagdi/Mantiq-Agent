@@ -208,7 +208,8 @@ async def test_a_closed_rfq_takes_no_new_offer(client, requester, buyer, manager
     assert response.status_code == 409, response.text
 
 
-async def test_recording_an_offer_needs_the_verification_authority(client, requester, buyer) -> None:
+async def test_recording_an_offer_needs_the_verification_authority(client, requester, buyer,
+                                                                  manager) -> None:
     scene = await _dispatched_rfq(client, manager, requester, buyer, title=f"Authority {unique('rfq')}")
     response = await client.post(f"/api/v1/rfqs/{scene['rfq']['id']}/offers", headers=requester["headers"],
                                  json={"supplier_id": scene["suppliers"][0]["id"],

@@ -88,6 +88,31 @@ async def _fresh_rfq(session, tenant, manager) -> tuple[RFQ, Offer]:
 
 
 # ------------------------------------------------------------------ approvals
+
+async def _clear_open_approvals(session, tenant, rfq) -> None:
+    """Leave the RFQ with no approval open, so a test measures the chain it raises itself.
+
+    The demo tenant carries an open chain on the RFQ this fixture picks; without this the tests read
+    the seeded steps and call them their own.
+    """
+    rows = list((await session.execute(
+        select(Approval).where(Approval.tenant_id == tenant.id, Approval.rfq_id == rfq.id,
+                               Approval.status.in_(["pending", "queued", "awaiting_next",
+                                                    "revision_requested"]))
+    )).scalars().all())
+    for row in rows:
+        row.status = "cancelled"
+    await session.flush()
+
+
+async def _chain_steps(session, tenant, rfq) -> list[Approval]:
+    """Every step of the chain open on the RFQ, in order."""
+    return list((await session.execute(
+        select(Approval).where(Approval.tenant_id == tenant.id, Approval.rfq_id == rfq.id,
+                               Approval.status.in_(["pending", "queued"]))
+        .order_by(Approval.step_no)
+    )).scalars().all())
+
 async def test_chain_falls_back_to_approval_limits_when_no_chain_matches(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
@@ -121,15 +146,20 @@ async def test_request_approval_is_idempotent_while_a_request_is_open(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant, manager)
+        await _clear_open_approvals(session, tenant, rfq)
         first = await approval_service.request_approval(
             session, tenant, rfq, offer_ids=[offer.id], amount=offer.total_base or 0)
         second = await approval_service.request_approval(
             session, tenant, rfq, offer_ids=[offer.id], amount=offer.total_base or 0)
-        assert {row.id for row in second} <= {row.id for row in first}
+        assert len(first) >= 2, "the first request raises the whole chain"
         assert len(second) == 1, "only the actionable step is returned on a repeat request"
+        assert second[0].id == first[0].id, "the repeat did not raise a second approval"
+        assert second[0].step_no == 1
         assert second[0].status == "pending"
-        assert first[0].status == "pending"
-        assert all(row.due_at for row in first)
+        assert first[0].due_at, "the waiting step carries its service level"
+        # And the steps behind it wait their turn instead of sitting actionable in another inbox.
+        steps = await _chain_steps(session, tenant, rfq)
+        assert [row.status for row in steps] == ["pending", "queued"], [row.status for row in steps]
         await session.rollback()
 
 
@@ -137,8 +167,11 @@ async def test_chain_advances_step_by_step_then_awards_and_issues_a_purchase_ord
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant, manager)
-        rows = await approval_service.request_approval(
+        await _clear_open_approvals(session, tenant, rfq)
+        waiting = await approval_service.request_approval(
             session, tenant, rfq, offer_ids=[offer.id], amount=offer.total_base or 0)
+        assert waiting and waiting[0].step_no == 1, "the first step is the one that is waiting"
+        rows = await _chain_steps(session, tenant, rfq)
         assert len(rows) >= 2, "the demo tenant's chain has multiple levels"
 
         manager = await _user(session, "manager@nile.example.com")
@@ -181,12 +214,14 @@ async def test_a_split_award_issues_one_purchase_order_per_supplier(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant, manager)
+        await _clear_open_approvals(session, tenant, rfq)
         offers = list((await session.execute(select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all())
         # The shares must add up to at most the whole request: 0.6 + 0.6 would award 120% of it.
         split = [{"offer_id": offers[0].id, "share": 0.4}, {"offer_id": offers[1].id, "share": 0.6}]
-        rows = await approval_service.request_approval(
+        await approval_service.request_approval(
             session, tenant, rfq, offer_ids=[row.id for row in offers[:2]],
             amount=sum((row.total_base or 0) for row in offers[:2]), split=split)
+        rows = await _chain_steps(session, tenant, rfq)
         for row in rows[:-1]:
             actor = (await _user(session, settings.bootstrap_admin_email)
                      if row.approver_role == "procurement_manager"

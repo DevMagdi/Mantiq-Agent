@@ -498,9 +498,13 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
         leader.status = "selected"
         submitted = _ago(hours=18)
         for step, role in ((1, "procurement_manager"), (2, "finance_approver")):
+            # Only the step that is actually waiting is `pending`; the one behind it is `queued`
+            # until the step before it is decided. Two pending steps on one award put the same
+            # decision in two inboxes at once and let the second approver skip the first.
             session.add(Approval(tenant_id=tenant.id, rfq_id=rfq3.id, offer_id=leader.id,
                                  chain_id=chain.id if chain else None, step_no=step,
-                                 approver_role=role, approver_id=users[role].id, status="pending",
+                                 approver_role=role, approver_id=users[role].id,
+                                 status="pending" if step == 1 else "queued",
                                  amount=leader.subtotal, currency="EGP", created_at=submitted))
         await session.flush()
 

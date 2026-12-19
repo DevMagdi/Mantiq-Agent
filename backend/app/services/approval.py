@@ -372,7 +372,22 @@ async def request_approval(session: AsyncSession, tenant: Tenant, rfq: RFQ, *, o
                                Approval.status.in_(["pending", "awaiting_next", "revision_requested"]))
     )).scalars().all())
     if existing:
-        return existing
+        # A chain has one step waiting at a time. Returning the whole chain made a repeat request
+        # look like a second approval to grant, and the steps behind the first were served as
+        # actionable before their turn.
+        actionable = [row for row in existing if row.status in {"pending", "revision_requested"}]
+        current = min(actionable or existing, key=lambda row: row.step_no)
+        requested = {str(entry.get("offer_id")) for entry in (split or []) if entry}
+        open_award = {str(entry.get("offer_id")) for entry in (current.split_award or []) if entry}
+        if requested and open_award and requested != open_award:
+            raise Conflict(
+                f"An approval is already open on {rfq.code} for a different award: "
+                + ", ".join(sorted(open_award))
+                + ". Decide or withdraw it before raising another.",
+                code="APPROVAL_ALREADY_OPEN",
+                extra={"open_approval_id": current.id, "offer_ids": sorted(open_award)},
+            )
+        return [current]
     category_code = None
     if offer_ids:
         from app.db.models.entities import OfferLine, RFQLine

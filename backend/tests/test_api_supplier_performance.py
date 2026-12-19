@@ -154,14 +154,20 @@ async def test_a_typed_quality_figure_without_a_reason_is_refused(client, db, bu
     await supplier_performance.recompute_quality(db, tenant, supplier, reason="api test fixture")
     await db.commit()
 
-    refused = await client.post(f"/api/v1/suppliers/{supplier.id}/quality-override",
-                                json={"quality": 95, "reason": "ok"}, headers=manager["headers"])
-    assert refused.status_code == 422, refused.text
+    no_reason = await client.post(f"/api/v1/suppliers/{supplier.id}/quality-override",
+                                  json={"quality": 95, "reason": "ok"}, headers=manager["headers"])
+    assert no_reason.status_code == 422, no_reason.text
 
-    accepted = await client.post(
+    # The quality record is the sourcing role's: the buyer / requester is refused, the manager is not.
+    refused = await client.post(
         f"/api/v1/suppliers/{supplier.id}/quality-override",
         json={"quality": 95, "reason": "Certified mill restart; inspection report attached."},
         headers=buyer["headers"])
+    assert refused.status_code == 403, refused.text
+    accepted = await client.post(
+        f"/api/v1/suppliers/{supplier.id}/quality-override",
+        json={"quality": 95, "reason": "Certified mill restart; inspection report attached."},
+        headers=manager["headers"])
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["quality_in_force"]["source"] == "override"
     assert accepted.json()["quality_in_force"]["derived"] == 90.0
@@ -175,7 +181,7 @@ async def test_a_typed_quality_figure_without_a_reason_is_refused(client, db, bu
         select(AuditLog).where(AuditLog.action == "supplier.quality.overridden",
                                AuditLog.entity_id == supplier.id)
     )).scalar_one()
-    assert row.actor_id == buyer["user"]["id"]
+    assert row.actor_id == manager["user"]["id"], "the audit names who overrode the figure"
     assert row.after["quality"]["override"] == 95.0
 
     cleared = await client.post(f"/api/v1/suppliers/{supplier.id}/quality-override/clear",

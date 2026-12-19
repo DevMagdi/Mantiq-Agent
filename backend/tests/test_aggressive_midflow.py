@@ -160,7 +160,7 @@ async def test_the_same_create_fired_twice_at_once_does_not_corrupt_anything(cli
         response = await client.post("/api/v1/suppliers", headers=manager["headers"], json=payload)
         return response.status_code
 
-    statuses = await asyncio.gather(create(), create())
+    statuses = await asyncio.gather(create(manager), create(manager))
     assert all(code < 500 for code in statuses), f"a simultaneous duplicate produced a server error: {statuses}"
     assert 201 in statuses, f"neither create was accepted, so this proves nothing: {statuses}"
 

@@ -64,9 +64,9 @@ def _voice_phone() -> str:
             return candidate
 
 
-async def _supplier(client, buyer, *, name: str, phone: str = "", email: str = "",
+async def _supplier(client, manager, *, name: str, phone: str = "", email: str = "",
                     country: str = "EG") -> str:
-    response = await client.post("/api/v1/suppliers", headers=buyer["headers"], json={
+    response = await client.post("/api/v1/suppliers", headers=manager["headers"], json={
         "name": name, "name_ar": f"{name} عربي", "country": country, "city": "Cairo",
         "email": email, "phone": phone, "categories": ["STEEL"],
     })
@@ -74,15 +74,15 @@ async def _supplier(client, buyer, *, name: str, phone: str = "", email: str = "
     return response.json()["id"]
 
 
-async def _prefer(client, buyer, supplier_id: str, *, channel: str, language: str = "ar") -> None:
+async def _prefer(client, manager, supplier_id: str, *, channel: str, language: str = "ar") -> None:
     response = await client.patch(f"/api/v1/suppliers/{supplier_id}/channels",
-                                  headers=buyer["headers"],
+                                  headers=manager["headers"],
                                   json={"preferred_channel": channel, "preferred_language": language})
     assert response.status_code == 200, response.text
 
 
-async def _opt_in(client, buyer, supplier_id: str, channel: str) -> None:
-    response = await client.post(f"/api/v1/suppliers/{supplier_id}/opt-in", headers=buyer["headers"],
+async def _opt_in(client, manager, supplier_id: str, channel: str) -> None:
+    response = await client.post(f"/api/v1/suppliers/{supplier_id}/opt-in", headers=manager["headers"],
                                  json={"channel": channel, "status": "opted_in",
                                        "source": "signed_form", "evidence": "supplier consent form"})
     assert response.status_code == 200, response.text
@@ -117,12 +117,16 @@ async def _approve_chain(client, rfq_id: str, personas: dict) -> int:
             inbox = await client.get("/api/v1/approvals", headers=persona["headers"],
                                      params={"status": "pending"})
             pending = [row for row in inbox.json()["items"]
-                       if row["rfq_id"] == rfq_id and row["approver_role"] == role]
+                       if row["rfq_id"] == rfq_id
+                       and (row["approver_role"] == role or role == "admin")]
             if not pending:
                 continue
             response = await client.post(f"/api/v1/approvals/{pending[0]['id']}/decide",
                                          headers=persona["headers"],
                                          json={"decision": "approve", "comment": "Approved"})
+            if response.status_code == 422 and "APPROVAL_SELF_APPROVAL" in response.text:
+                # The person who sourced the award cannot approve it; the administrator decides.
+                continue
             assert response.status_code == 200, response.text
             decided += 1
             progressed = True
@@ -163,20 +167,20 @@ async def test_the_cycle_runs_on_whatsapp_email_and_voice_up_to_posted_accounts(
     # 2. Three suppliers, three preferred channels: WhatsApp first, then email, then voice.
     suffix = uuid.uuid4().hex[:6]
     wa_phone, voice_phone = _phone(), _voice_phone()
-    wa_id = await _supplier(client, buyer, name=f"WhatsApp Metals {suffix}", phone=wa_phone,
+    wa_id = await _supplier(client, manager, name=f"WhatsApp Metals {suffix}", phone=wa_phone,
                             email=f"wa.{suffix}@example.com")
-    email_id = await _supplier(client, buyer, name=f"Email Steel {suffix}",
+    email_id = await _supplier(client, manager, name=f"Email Steel {suffix}",
                                email=f"mail.{suffix}@example.com", phone=_phone())
-    voice_id = await _supplier(client, buyer, name=f"Voice Trading {suffix}", phone=voice_phone,
+    voice_id = await _supplier(client, manager, name=f"Voice Trading {suffix}", phone=voice_phone,
                                email=f"voice.{suffix}@example.com", country="ZY")
-    await _prefer(client, buyer, wa_id, channel="whatsapp")
-    await _prefer(client, buyer, email_id, channel="email", language="en")
-    await _prefer(client, buyer, voice_id, channel="voice")
+    await _prefer(client, manager, wa_id, channel="whatsapp")
+    await _prefer(client, manager, email_id, channel="email", language="en")
+    await _prefer(client, manager, voice_id, channel="voice")
     for supplier_id, channel in ((wa_id, "whatsapp"), (voice_id, "voice")):
-        await _opt_in(client, buyer, supplier_id, channel)
+        await _opt_in(client, manager, supplier_id, channel)
 
     # 3. One RFQ, mixed channels: each supplier resolves to the channel it asked for.
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr["id"], "supplier_ids": [wa_id, email_id, voice_id], "deadline_days": 10,
         "mode": "semi_auto", "incoterm": "DAP", "payment_terms": "Net 30",
         "channel": "whatsapp",
@@ -185,13 +189,13 @@ async def test_the_cycle_runs_on_whatsapp_email_and_voice_up_to_posted_accounts(
     rfq_id, rfq_code = rfq.json()["id"], rfq.json()["code"]
     # Per-supplier channels: the RFQ's own channel is WhatsApp, and this deployment has no WhatsApp
     # account, so the email and voice suppliers are dispatched on the channels they can be reached on.
-    dispatched = await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"],
+    dispatched = await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"],
                                    json={"channels": {email_id: "email", voice_id: "voice"}})
     assert dispatched.status_code == 200, dispatched.text
 
     channel_rows = {row["supplier_id"]: row for row in
                     (await client.get(f"/api/v1/rfqs/{rfq_id}/channels",
-                                      headers=buyer["headers"])).json()["items"]}
+                                      headers=manager["headers"])).json()["items"]}
     assert channel_rows[wa_id]["channel"] == "whatsapp"
     assert channel_rows[email_id]["channel"] == "email"
     assert channel_rows[voice_id]["channel"] == "voice"
@@ -211,13 +215,13 @@ async def test_the_cycle_runs_on_whatsapp_email_and_voice_up_to_posted_accounts(
     assert inbound["results"][0]["extractions"], "an inbound WhatsApp reply must become an extraction"
 
     # 4b. The email supplier replies through the supplier reply pipe.
-    email_reply = await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    email_reply = await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                                     json={"supplier_id": email_id, "kind": "text",
                                           "unit_price": "21100", "lead_time_days": 21})
     assert email_reply.status_code in {200, 201}, email_reply.text
 
     # 4c. The voice supplier is called by the AI agent; the transcript feeds the same pipeline.
-    call = await client.post("/api/v1/voice/calls", headers=buyer["headers"],
+    call = await client.post("/api/v1/voice/calls", headers=manager["headers"],
                              json={"rfq_id": rfq_id, "supplier_id": voice_id, "language": "ar-EG",
                                    "mode": "ai"})
     assert call.status_code == 201, call.text
@@ -226,19 +230,19 @@ async def test_the_cycle_runs_on_whatsapp_email_and_voice_up_to_posted_accounts(
     assert call_body["disclosure_played"] is True and call_body["consent_given"] is True
 
     # 5. A human verifies every extracted offer before the comparison may rank it.
-    extractions = (await client.get("/api/v1/extractions", headers=buyer["headers"],
+    extractions = (await client.get("/api/v1/extractions", headers=manager["headers"],
                                     params={"rfq_id": rfq_id})).json()["items"]
     assert len({row["supplier_id"] for row in extractions}) >= 2
     unverified = [row for row in extractions if row["status"] != "verified"]
     assert unverified, "the extraction pipeline is expected to leave human work behind"
     for row in unverified:
         verified = await client.post(f"/api/v1/extractions/{row['id']}/verify",
-                                     headers=buyer["headers"])
+                                     headers=manager["headers"])
         assert verified.status_code == 200, verified.text
 
     # 6. Comparison and a policy-bound negotiation round.
     matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison",
-                               headers=buyer["headers"])).json()
+                               headers=manager["headers"])).json()
     assert matrix.get("blocked_for_low_confidence") in (None, False), matrix.get("blocking_reason")
     best = min(matrix["columns"], key=lambda column: Decimal(str(column["tco_total"])))
     # A negotiation policy is a managerial control: the manager sets it, the buyer drafts under it.
@@ -248,7 +252,7 @@ async def test_the_cycle_runs_on_whatsapp_email_and_voice_up_to_posted_accounts(
         "mode": "draft_only", "currency": "EGP",
     })
     assert policy.status_code in {200, 201}, policy.text
-    drafted = await client.post(f"/api/v1/rfqs/{rfq_id}/negotiate", headers=buyer["headers"], json={
+    drafted = await client.post(f"/api/v1/rfqs/{rfq_id}/negotiate", headers=manager["headers"], json={
         "supplier_id": best["supplier_id"], "offer_id": best["offer_id"], "round_no": 1,
         "send": False,
     })
@@ -264,11 +268,11 @@ async def test_the_cycle_runs_on_whatsapp_email_and_voice_up_to_posted_accounts(
     assert await _approve_chain(client, rfq_id, personas) >= 2
 
     # 8. The purchase order exists only after that last approval.
-    orders = (await client.get("/api/v1/purchase-orders", headers=buyer["headers"],
+    orders = (await client.get("/api/v1/purchase-orders", headers=manager["headers"],
                                params={"rfq_id": rfq_id})).json()["items"]
     assert len(orders) == 1, orders
     po_id = orders[0]["id"]
-    po = (await client.get(f"/api/v1/purchase-orders/{po_id}", headers=buyer["headers"])).json()
+    po = (await client.get(f"/api/v1/purchase-orders/{po_id}", headers=manager["headers"])).json()
     line = po["lines"][0]
     ordered = Decimal(str(line["quantity"]))
     assert po["status"] in {"issued", "in_transit"}
@@ -417,7 +421,7 @@ async def test_the_cycle_runs_on_whatsapp_email_and_voice_up_to_posted_accounts(
     # 15. Channel evidence survived the whole cycle: replies are counted per supplier.
     final_channels = {row["supplier_id"]: row for row in
                       (await client.get(f"/api/v1/rfqs/{rfq_id}/channels",
-                                        headers=buyer["headers"])).json()["items"]}
+                                        headers=manager["headers"])).json()["items"]}
     assert final_channels[wa_id]["reply_count"] >= 1
     assert final_channels[wa_id]["comm_status"] == "replied"
 
@@ -454,49 +458,49 @@ async def test_an_unverified_offer_blocks_the_comparison_and_a_mismatch_blocks_t
     await client.post(f"/api/v1/requests/{pr['id']}/assign", headers=manager["headers"],
                       json={"department": "Maintenance"})
     suffix = uuid.uuid4().hex[:6]
-    supplier_id = await _supplier(client, buyer, name=f"Mismatch Steel {suffix}",
+    supplier_id = await _supplier(client, manager, name=f"Mismatch Steel {suffix}",
                                   email=f"mm.{suffix}@example.com", phone=_phone())
-    await _prefer(client, buyer, supplier_id, channel="email", language="en")
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    await _prefer(client, manager, supplier_id, channel="email", language="en")
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr["id"], "supplier_ids": [supplier_id], "deadline_days": 5, "mode": "semi_auto",
         "payment_terms": "Net 30",
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "kind": "text", "unit_price": "22000",
                             "lead_time_days": 25})
 
     # The comparison refuses to rank a low-confidence offer until a human confirms it.
-    blocked = await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])
+    blocked = await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=manager["headers"])
     body = blocked.json()
     assert blocked.status_code == 200, blocked.text
     if body.get("blocked_for_low_confidence"):
         assert body.get("blocking_reason")
-        extractions = (await client.get("/api/v1/extractions", headers=buyer["headers"],
+        extractions = (await client.get("/api/v1/extractions", headers=manager["headers"],
                                         params={"rfq_id": rfq_id})).json()["items"]
         for row in extractions:
-            await client.post(f"/api/v1/extractions/{row['id']}/verify", headers=buyer["headers"])
+            await client.post(f"/api/v1/extractions/{row['id']}/verify", headers=manager["headers"])
         refreshed = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison",
-                                      headers=buyer["headers"])).json()
+                                      headers=manager["headers"])).json()
         assert not refreshed.get("blocked_for_low_confidence")
 
     # A receipt for a tenth, then an invoice for the whole order: the match must refuse it.
-    extractions = (await client.get("/api/v1/extractions", headers=buyer["headers"],
+    extractions = (await client.get("/api/v1/extractions", headers=manager["headers"],
                                     params={"rfq_id": rfq_id})).json()["items"]
     offer_id = next(row["offer_id"] for row in extractions if row.get("offer_id"))
     for row in extractions:
-        await client.post(f"/api/v1/extractions/{row['id']}/verify", headers=buyer["headers"])
+        await client.post(f"/api/v1/extractions/{row['id']}/verify", headers=manager["headers"])
     await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                       json={"offer_ids": [offer_id]})
     await _approve_chain(client, rfq_id, {"procurement_manager": manager,
                                           "finance_approver": finance, "auditor": auditor,
                                           "admin": admin})
-    orders = (await client.get("/api/v1/purchase-orders", headers=buyer["headers"],
+    orders = (await client.get("/api/v1/purchase-orders", headers=manager["headers"],
                                params={"rfq_id": rfq_id})).json()["items"]
     assert orders, "the approved award must issue an order"
     po_id = orders[0]["id"]
-    po = (await client.get(f"/api/v1/purchase-orders/{po_id}", headers=buyer["headers"])).json()
+    po = (await client.get(f"/api/v1/purchase-orders/{po_id}", headers=manager["headers"])).json()
     line = po["lines"][0]
     tenth = (Decimal(str(line["quantity"])) / 10).quantize(Decimal("0.01"))
     receipt = await client.post(f"/api/v1/purchase-orders/{po_id}/receipts",
@@ -534,12 +538,12 @@ async def test_consent_and_permissions_hold_across_every_persona(client, admin, 
                                                                  requester, finance, warehouse,
                                                                  controller, auditor):
     """A sweep of the phase-3/4 surface: allowed calls succeed, denied calls name the permission."""
-    supplier_id = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    supplier_id = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                     params={"page_size": 1})).json()["items"][0]["id"]
     allowed = {
-        "buyer": [("get", "/api/v1/inbox", None), ("get", "/api/v1/channels/capabilities", None),
-                  ("get", "/api/v1/templates/library", None), ("get", "/api/v1/voice/calls", None),
-                  ("get", "/api/v1/assistant/sessions", None)],
+        # The buyer is the requester: his need, its status, and the order he signs for.
+        "buyer": [("get", "/api/v1/requests", None), ("get", "/api/v1/purchase-orders", None),
+                  ("post", "/api/v1/assistant/ask", {"text": "Where is my request?"})],
         "manager": [("get", "/api/v1/inbox", None), ("get", "/api/v1/approvals", None)],
         "requester": [("get", "/api/v1/requests", None), ("post", "/api/v1/assistant/ask",
                                                           {"text": "What can you do?"})],
@@ -564,8 +568,11 @@ async def test_consent_and_permissions_hold_across_every_persona(client, admin, 
         ("requester", "get", "/api/v1/accounting/trial-balance", "accounting:read"),
         ("warehouse", "get", "/api/v1/accounting/journal-entries", "accounting:read"),
         ("finance", "post", "/api/v1/voice/calls", "voice:call"),
-        ("auditor", "post", "/api/v1/invoices/any/approve", "invoice:approve"),
+        # The controller keeps the books and the audit gate, not the supplier record.
+        ("auditor", "get", "/api/v1/suppliers", "supplier:read"),
         ("buyer", "patch", "/api/v1/settings/features", "settings:update"),
+        ("buyer", "get", "/api/v1/inbox", "inbox:read"),
+        ("buyer", "get", "/api/v1/suppliers", "supplier:read"),
     ]
     for role, method, path, permission in denied:
         response = await getattr(client, method)(path, headers=personas[role]["headers"],
@@ -587,10 +594,10 @@ async def test_turning_the_voice_flags_off_removes_the_capability_cleanly(client
                                                                           manager):
     await _open_call_window()
     suffix = uuid.uuid4().hex[:6]
-    supplier_id = await _supplier(client, buyer, name=f"Flag Voice {suffix}", phone=_phone(),
+    supplier_id = await _supplier(client, manager, name=f"Flag Voice {suffix}", phone=_phone(),
                                   email=f"flag.{suffix}@example.com", country="ZY")
-    await _prefer(client, buyer, supplier_id, channel="voice")
-    await _opt_in(client, buyer, supplier_id, "voice")
+    await _prefer(client, manager, supplier_id, channel="voice")
+    await _opt_in(client, manager, supplier_id, "voice")
 
     async def _flags(**patch):
         response = await client.patch("/api/v1/settings/features", headers=admin["headers"],
@@ -602,7 +609,7 @@ async def test_turning_the_voice_flags_off_removes_the_capability_cleanly(client
         off = await _flags(voice_ai_calls=False, voice_assistant=False)
         assert off["voice_ai_calls"] is False and off["voice_assistant"] is False
         capabilities = (await client.get("/api/v1/channels/capabilities",
-                                         headers=buyer["headers"])).json()
+                                         headers=manager["headers"])).json()
         flags = {row["key"]: row["enabled"] for row in capabilities["features"]}
         assert flags["voice_ai_calls"] is False and flags["voice_assistant"] is False
 
@@ -617,7 +624,7 @@ async def test_turning_the_voice_flags_off_removes_the_capability_cleanly(client
     assert resumed.json()["ok"] is True
 
 
-async def test_another_tenant_sees_none_of_these_conversations(client, buyer, second_tenant):
+async def test_another_tenant_sees_none_of_these_conversations(client, manager, second_tenant):
     """Cross-tenant isolation of the communication layer, at the service boundary.
 
     RLS covers PostgreSQL (`scripts/verify_rls.py`); this proves the *service* also filters by
@@ -625,7 +632,7 @@ async def test_another_tenant_sees_none_of_these_conversations(client, buyer, se
     """
     from app.services import inbox as inbox_service
 
-    mine = (await client.get("/api/v1/inbox", headers=buyer["headers"])).json()
+    mine = (await client.get("/api/v1/inbox", headers=manager["headers"])).json()
     assert mine["total"] >= 1, "the demo tenant has conversations to leak"
     async with bound_session(second_tenant.id) as session:
         theirs = await inbox_service.conversations(session, second_tenant)

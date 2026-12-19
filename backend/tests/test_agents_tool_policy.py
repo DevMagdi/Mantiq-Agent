@@ -34,9 +34,9 @@ async def _tenant(session) -> Tenant:
     return (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
 
 
-async def _buyer(session, tenant) -> User:
+async def _sourcer(session, tenant) -> User:
     return (await session.execute(
-        select(User).where(User.tenant_id == tenant.id, User.email == "buyer@nile.example.com")
+        select(User).where(User.tenant_id == tenant.id, User.email == "manager@nile.example.com")
     )).scalar_one()
 
 
@@ -76,7 +76,7 @@ async def test_a_message_above_the_walkaway_price_never_leaves_the_building():
         tenant = await _tenant(session)
         rfq, supplier = await _rfq_and_supplier(session, tenant)
         await _policy(session, tenant, rfq, walkaway="21000")
-        buyer = await _buyer(session, tenant)
+        buyer = await _sourcer(session, tenant)
         before = await _outbound_count(session, tenant.id, supplier.id)
 
         result = await invoke_tool(
@@ -104,7 +104,7 @@ async def test_a_clean_question_is_allowed_and_sent(monkeypatch):
         # semi_auto lets the policy engine itself authorise the send; draft_only would keep it for a
         # human, which is a different (and also correct) outcome tested separately.
         await _policy(session, tenant, rfq, walkaway="21000", mode="semi_auto")
-        buyer = await _buyer(session, tenant)
+        buyer = await _sourcer(session, tenant)
         before = await _outbound_count(session, tenant.id, supplier.id)
 
         result = await invoke_tool(
@@ -127,7 +127,7 @@ async def test_a_message_that_reads_as_an_acceptance_is_blocked():
         tenant = await _tenant(session)
         rfq, supplier = await _rfq_and_supplier(session, tenant)
         await _policy(session, tenant, rfq)
-        buyer = await _buyer(session, tenant)
+        buyer = await _sourcer(session, tenant)
         before = await _outbound_count(session, tenant.id, supplier.id)
 
         result = await invoke_tool(
@@ -149,7 +149,7 @@ async def test_a_competitor_name_in_the_text_is_blocked():
         tenant = await _tenant(session)
         rfq, supplier = await _rfq_and_supplier(session, tenant)
         await _policy(session, tenant, rfq)
-        buyer = await _buyer(session, tenant)
+        buyer = await _sourcer(session, tenant)
         # A real competitor on the same RFQ, so the confidentiality scan has a name to find.
         other = (await session.execute(
             select(Supplier).join(RFQSupplier, RFQSupplier.supplier_id == Supplier.id)
@@ -179,7 +179,7 @@ async def test_no_negotiation_policy_means_no_message():
         )).scalars().all():
             row.is_active = False
         await session.flush()
-        buyer = await _buyer(session, tenant)
+        buyer = await _sourcer(session, tenant)
 
         result = await invoke_tool(
             session, tenant,
@@ -208,7 +208,7 @@ async def test_a_policy_tool_that_returns_no_decision_is_refused():
         async with bound_session(slug="nile") as session:
             tenant = await _tenant(session)
             rfq, _supplier = await _rfq_and_supplier(session, tenant)
-            buyer = await _buyer(session, tenant)
+            buyer = await _sourcer(session, tenant)
             result = await invoke_tool(
                 session, tenant, ToolContext(tenant_id=tenant.id, user_id=buyer.id, task="rfq"),
                 "__test_forgetful_send", {"rfq_id": rfq.id},
@@ -225,7 +225,7 @@ async def test_a_refused_tool_call_is_audited_as_blocked():
         tenant = await _tenant(session)
         rfq, supplier = await _rfq_and_supplier(session, tenant)
         await _policy(session, tenant, rfq, walkaway="21000")
-        buyer = await _buyer(session, tenant)
+        buyer = await _sourcer(session, tenant)
 
         await invoke_tool(
             session, tenant,

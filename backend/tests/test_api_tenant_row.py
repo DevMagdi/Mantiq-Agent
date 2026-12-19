@@ -108,7 +108,7 @@ async def test_a_second_tenants_admin_reads_the_first_tenants_po_as_404(client, 
 
 async def test_the_owner_still_reads_its_own_po(client, buyer, manager):
     po_id = await _seed_po()
-    resp = await client.get(f"/api/v1/purchase-orders/{po_id}", headers=buyer["headers"])
+    resp = await client.get(f"/api/v1/purchase-orders/{po_id}", headers=manager["headers"])
     assert resp.status_code == 200, resp.text
     assert resp.json()["id"] == po_id
 
@@ -120,7 +120,7 @@ async def test_the_owner_still_reads_its_own_po(client, buyer, manager):
     "/api/v1/rfqs/{id}",
 ])
 async def test_a_malformed_id_on_a_tenant_scoped_route_is_404(client, buyer, manager, route):
-    resp = await client.get(route.format(id="not-a-uuid"), headers=buyer["headers"])
+    resp = await client.get(route.format(id="not-a-uuid"), headers=manager["headers"])
     assert resp.status_code == 404, resp.text
 
 
@@ -139,7 +139,7 @@ async def test_a_role_taken_away_mid_flow_stops_the_read(client, buyer, manager)
     """The permission is re-read per request; a revoked role must not still reach the row."""
     po_id = await _seed_po()
     assert (await client.get(f"/api/v1/purchase-orders/{po_id}",
-                             headers=buyer["headers"])).status_code == 200
+                             headers=manager["headers"])).status_code == 200
     async with bound_session(slug="nile") as session:
         user = (await session.execute(
             select(User).where(User.email == "buyer@nile.example.com")
@@ -148,6 +148,7 @@ async def test_a_role_taken_away_mid_flow_stops_the_read(client, buyer, manager)
         user.roles = []
         await session.commit()
     try:
+        # The row is read by the account whose role was just taken away, not by someone else.
         resp = await client.get(f"/api/v1/purchase-orders/{po_id}", headers=buyer["headers"])
         assert resp.status_code == 403, resp.text
     finally:

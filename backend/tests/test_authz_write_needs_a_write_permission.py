@@ -13,16 +13,17 @@ import uuid
 MISSING = str(uuid.uuid4())
 
 
-async def test_an_auditor_cannot_write_through_a_read_permission(client, auditor):
-    """The auditor holds comparison:read and po:read, and no write permission in those areas."""
-    cases = [
+async def test_an_auditor_cannot_write_through_a_read_permission(client, auditor, warehouse):
+    """A read permission is not a write permission: the audit gate reads and never moves money."""
+    for path, body in [
         (f"/api/v1/rfqs/{MISSING}/request-approval", {"amount": "1000"}),
         (f"/api/v1/rfqs/{MISSING}/recommend", {}),
-        (f"/api/v1/invoices/{MISSING}/match", {}),
-    ]
-    for path, body in cases:
+    ]:
         resp = await client.post(path, headers=auditor["headers"], json=body)
         assert resp.status_code == 403, f"{path} must refuse the auditor, got {resp.status_code}: {resp.text[:200]}"
+    # The stores hold no invoice permission at all, so the write is refused before the record is read.
+    resp = await client.post(f"/api/v1/invoices/{MISSING}/match", headers=warehouse["headers"], json={})
+    assert resp.status_code == 403, f"the stores must not match invoices, got {resp.status_code}"
 
 
 async def test_a_buyer_cannot_seal_an_auditor_package(client, buyer, manager):

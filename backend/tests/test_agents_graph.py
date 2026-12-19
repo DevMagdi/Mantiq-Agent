@@ -199,7 +199,7 @@ async def test_graph_defers_dispatch_without_an_explicit_human_send():
         await session.rollback()
 
 
-async def test_agent_endpoints_expose_the_registry_and_run_the_graph(client, buyer):
+async def test_agent_endpoints_expose_the_registry_and_run_the_graph(client, buyer, manager):
     tools = await client.get("/api/v1/agent/tools", headers=buyer["headers"])
     assert tools.status_code in {200, 403}
     if tools.status_code == 200:
@@ -208,11 +208,11 @@ async def test_agent_endpoints_expose_the_registry_and_run_the_graph(client, buy
         assert "accept_offer" in payload["forbidden"]
         assert "policy engine" in payload["policy"]
 
-    rfqs = (await client.get("/api/v1/rfqs", headers=buyer["headers"],
+    rfqs = (await client.get("/api/v1/rfqs", headers=manager["headers"],
                              params={"page_size": 50})).json()["items"]
     closed = [rfq for rfq in rfqs if rfq["status"] == "closed"]
     assert closed, "the demo dataset must contain a closed RFQ"
-    run = await client.post("/api/v1/agent/run", headers=buyer["headers"],
+    run = await client.post("/api/v1/agent/run", headers=manager["headers"],
                             json={"rfq_id": closed[0]["id"], "stop_before": "await_replies"})
     assert run.status_code == 200, run.text
     body = run.json()
