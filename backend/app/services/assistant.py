@@ -98,7 +98,7 @@ def _cite(kind: str, entity_id: str, code: str, label: str, link: str) -> dict:
 def _ownership_ok(user: User, *, requested_by: str | None = None, buyer_id: str | None = None) -> bool:
     """A requester sees their own documents; buyers see what they own; managers see all."""
     roles = set(user.roles or [])
-    if roles & {"admin", "procurement_manager", "auditor", "finance_approver", "controller"}:
+    if roles & {"admin", "procurement_manager", "finance_approver", "controller"}:
         return True
     if requested_by and requested_by == user.id:
         return True

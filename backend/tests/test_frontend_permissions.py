@@ -26,13 +26,13 @@ def test_every_ui_permission_exists_in_the_backend_matrix():
     assert not unknown, f"UI references permissions the backend does not define: {unknown}"
 
 
-def test_requester_cannot_reach_governance_screens():
-    allowed = rbac.permissions_for(["requester"])
+def test_the_buyer_cannot_reach_governance_screens():
+    allowed = rbac.permissions_for(["buyer"])
     # The UI hides /approvals and /activity for this role, so no request may be fired at them.
     for permission in ("approval:read", "audit:read"):
-        assert permission not in allowed, f"requester must not hold {permission}"
-    for permission in ("pr:read", "rfq:read", "po:read", "report:read"):
-        assert permission in allowed, f"requester needs {permission} to use the app at all"
+        assert permission not in allowed, f"the buyer / requester must not hold {permission}"
+    for permission in ("pr:read", "rfq:read", "po:read"):
+        assert permission in allowed, f"the buyer / requester needs {permission} to use the app"
 
 
 def test_reviewer_personas_hold_the_post_award_permissions():
@@ -42,6 +42,6 @@ def test_reviewer_personas_hold_the_post_award_permissions():
     warehouse = rbac.permissions_for(["warehouse"])
     assert {"po:read", "receipt:create"} <= warehouse
     assert "receipt:confirm" not in warehouse
-    assert "receipt:confirm" in rbac.permissions_for(["requester"])
+    assert "receipt:confirm" in rbac.permissions_for(["buyer"])
     manager = rbac.permissions_for(["procurement_manager"])
     assert {"approval:read", "approval:decide", "report:read"} <= manager

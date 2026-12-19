@@ -1512,9 +1512,9 @@ const en: typeof ar = {
       source: "Permission codes are shown as the API compares them; the area above each line is the part of the product they belong to.",
       codes: {
         superadmin: "Platform SuperAdmin", admin: "Administrator",
-        procurement_manager: "Procurement Manager", buyer: "Buyer",
-        requester: "Plant / Department Requester", finance_approver: "Finance Approver",
-        warehouse: "Warehouse / Stores", controller: "Financial Controller", auditor: "Internal Auditor",
+        procurement_manager: "Procurement Manager", buyer: "Buyer / Requester",
+        finance_approver: "Finance Approver",
+        warehouse: "Warehouse / Stores", controller: "Financial Controller & Internal Audit",
       },
     },
     areas: {

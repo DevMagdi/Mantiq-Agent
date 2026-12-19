@@ -4,6 +4,7 @@ import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Shell } from "./components/Shell";
 import { RequirePermission } from "./components/Guard";
 import { PERM } from "./lib/permissions";
+import { NAV_GROUPS } from "./lib/nav";
 import i18n from "./i18n";
 import { useAuth } from "./lib/session";
 import { ErrorState } from "./components/ui";
@@ -65,6 +66,24 @@ function CapabilityRoute({ permission, children }: { permission: string; childre
   return <>{children}</>;
 }
 
+/**
+ * Where a role lands when it opens the app.
+ *
+ * The dashboard is a spend screen, and it belongs to the roles that read spend. A role without it
+ * used to arrive at "/" and be told it had no permission - the first thing a warehouse keeper saw
+ * was a refusal. Each role now opens the first screen it actually owns, in the order the rail shows
+ * them, so the layers are visible from the first click.
+ */
+function Home() {
+  const { can } = useAuth();
+  if (can(PERM.reportRead)) return <DashboardPage />;
+  const first = NAV_GROUPS
+    .flatMap((group) => group.items)
+    .find((item) => item.to !== "/" && can(item.permission));
+  if (!first) return <NotFoundPage />;
+  return <Navigate to={first.to} replace />;
+}
+
 function Protected({ children }: { children: ReactNode }) {
   const { status, refreshUser } = useAuth();
   // Subscribed rather than read from the singleton: this panel is shown while the API is
@@ -110,11 +129,7 @@ export default function App() {
           </Protected>
         }
       >
-        <Route index element={
-            <RequirePermission permission={PERM.reportRead}>
-              <DashboardPage />
-            </RequirePermission>
-          } />
+        <Route index element={<Home />} />
         <Route path="/requests" element={
             <RequirePermission permission={PERM.prRead}>
               <RequestsPage />

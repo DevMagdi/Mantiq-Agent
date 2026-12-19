@@ -57,22 +57,27 @@ async def _tenant_receipt(ctx: Context, receipt_id: str) -> GoodsReceipt:
                             message="Goods receipt not found.")
 
 
-def _line_view(line: dict) -> dict:
-    """PO lines as decimal strings so the JSON contract stays exact (API.md §Conventions)."""
+def _line_view(line: dict, *, money: bool = True) -> dict:
+    """PO lines as decimal strings so the JSON contract stays exact (API.md §Conventions).
+
+    ``money=False`` for a caller without ``cost:read`` (the warehouse): the line keeps its quantity
+    and its description, and carries no price at all. Null rather than absent, so the shape of the
+    payload does not change under a role.
+    """
     return {
         "line_no": line["line_no"], "description": line.get("description", ""),
         "uom": line.get("uom", ""), "quantity": numbers.plain(line["quantity"]),
-        "unit_price": str(numbers.money(line["unit_price"])),
-        "line_total": str(numbers.money((line["quantity"] or 0) * (line["unit_price"] or 0))),
+        "unit_price": str(numbers.money(line["unit_price"])) if money else None,
+        "line_total": str(numbers.money((line["quantity"] or 0) * (line["unit_price"] or 0))) if money else None,
         "rfq_line_id": line.get("rfq_line_id"),
     }
 
 
-def _po_summary(po: PurchaseOrder) -> dict:
+def _po_summary(po: PurchaseOrder, *, money: bool = True) -> dict:
     label_en, label_ar = PO_STATUS_LABELS.get(po.status, (po.status, po.status))
     return {
         "id": po.id, "code": po.code, "rfq_id": po.rfq_id, "supplier_id": po.supplier_id,
-        "amount": str(po.amount), "currency": po.currency, "status": po.status,
+        "amount": str(po.amount) if money else None, "currency": po.currency, "status": po.status,
         "status_label": label_en, "status_label_ar": label_ar,
         "issued_at": po.issued_at, "closed_at": po.closed_at, "erp_status": po.erp_status,
         "lines": len(po.lines or []),
@@ -172,10 +177,12 @@ async def list_pos(ctx: Context = Depends(require("po:read")), status: str | Non
                 select(Supplier).where(Supplier.id.in_([row.supplier_id for row in rows]))
             )).scalars().all()
         }
+    money = "cost:read" in ctx.permissions
+    named = "supplier:read" in ctx.permissions
     items = []
     for po in rows:
-        summary = _po_summary(po)
-        supplier = suppliers.get(po.supplier_id)
+        summary = _po_summary(po, money=money)
+        supplier = suppliers.get(po.supplier_id) if named else None
         summary["supplier_name"] = supplier.name if supplier else ""
         summary["supplier_name_ar"] = (supplier.name_ar if supplier else "") or ""
         items.append(summary)
@@ -208,18 +215,24 @@ async def get_po(po_id: str, ctx: Context = Depends(require("po:read"))):
             gate = await po_cancel.cancel_authority(ctx.session, ctx.tenant, po, ctx.user)
             can_cancel = bool(gate["ok"])
             cancel_blocked_reason = "" if can_cancel else "; ".join(gate.get("reasons") or [])
+    # Who we buy from and for how much is not every role's business: the warehouse receives goods
+    # and the requester follows a need. The gate is here, in the payload, so a hidden element is
+    # never the only thing standing between a role and a supplier's price.
+    money = "cost:read" in ctx.permissions
+    named = "supplier:read" in ctx.permissions
     return {
-        **_po_summary(po),
-        "amount": str(po.amount), "currency": po.currency,
-        "lines": [_line_view(line) for line in receiving.po_lines(po)],
+        **_po_summary(po, money=money),
+        "amount": str(po.amount) if money else None, "currency": po.currency,
+        "lines": [_line_view(line, money=money) for line in receiving.po_lines(po)],
         "supplier": {"id": supplier.id, "name": supplier.name, "name_ar": supplier.name_ar,
-                     "status": supplier.status} if supplier else None,
+                     "status": supplier.status} if supplier and named else None,
         "rfq": {"id": rfq.id, "code": rfq.code, "title": rfq.title,
                 "payment_terms": rfq.payment_terms, "incoterm": rfq.incoterm} if rfq else None,
         "document_html": po.document_html,
         "timeline": await _timeline(ctx, po, receipts, invoices),
         "receipts": [receiving.receipt_view(row) for row in receipts],
-        "invoices": [invoicing.invoice_view(row) for row in invoices],
+        "invoices": ([invoicing.invoice_view(row) for row in invoices]
+                     if "ledger:read" in ctx.permissions else []),
         "discrepancy": discrepancy,
         "supplier_balance": balance,
         "can_cancel": can_cancel,

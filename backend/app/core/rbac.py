@@ -10,14 +10,19 @@ from dataclasses import dataclass
 # Role codes are stable API values (never translated).
 ROLES: dict[str, dict[str, str]] = {
     "superadmin": {"name": "Platform SuperAdmin", "name_ar": "مدير المنصة"},
+    # The administrator sits above every layer: full permission, approvals included, so a chain never
+    # stalls waiting for a second person.
     "admin": {"name": "Administrator", "name_ar": "مدير النظام"},
     "procurement_manager": {"name": "Procurement Manager", "name_ar": "مدير المشتريات"},
-    "buyer": {"name": "Buyer", "name_ar": "مسؤول شراء"},
-    "requester": {"name": "Plant / Department Requester", "name_ar": "طالب من المصنع أو القسم"},
+    # Buying and requesting are one job here: the person who raises the need is the person who buys
+    # it. One role, one screen.
+    "buyer": {"name": "Buyer / Requester", "name_ar": "المشتري / طالب الشراء"},
     "finance_approver": {"name": "Finance Approver", "name_ar": "معتمد مالي"},
     "warehouse": {"name": "Warehouse / Stores", "name_ar": "أمين المخزن"},
-    "controller": {"name": "Financial Controller", "name_ar": "مدير الحسابات"},
-    "auditor": {"name": "Internal Auditor", "name_ar": "المراجع الداخلي"},
+    # The books and the audit gate are one job too: the controller posts, reconciles and reviews the
+    # evidence for the same transactions.
+    "controller": {"name": "Financial Controller & Internal Audit",
+                   "name_ar": "مدير الحسابات والمراجعة الداخلية"},
 }
 
 ALL_PERMISSIONS: dict[str, str] = {
@@ -93,11 +98,13 @@ ALL_PERMISSIONS: dict[str, str] = {
     "platform:impersonate": "Impersonate tenant users (audited, time-boxed)",
 }
 
-READ_ONLY_REQUESTER = {
-    "pr:read", "pr:create", "pr:update", "rfq:read", "supplier:read", "offer:read",
-    "comparison:read", "comment:create", "report:read", "settings:read",
-    # The requesting team signs off on what the warehouse physically received.
-    "po:read", "receipt:confirm",
+#: What the merged buyer / requester holds: the need, its status, and the delivery he signs for.
+#: Deliberately absent: `supplier:read`, `offer:read`, `comparison:read`, `cost:read` and
+#: `ledger:read`. Who we buy from, and for how much, is not this role's business — and the API is
+#: what enforces that, not the screen.
+BUYER_REQUESTER = {
+    "pr:read", "pr:create", "pr:update", "pr:verify", "rfq:read", "po:read", "receipt:confirm",
+    "comment:create", "settings:read",
     # The assistant answers "where is my request?" without exposing anything else.
     "assistant:use",
 }
@@ -122,6 +129,8 @@ def visible_permissions(permissions: set[str] | frozenset[str]) -> set[str]:
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "superadmin": set(ALL_PERMISSIONS),
+    # Everything the tenant has, approvals included: the administrator can act on any document, so no
+    # process waits on a second approver. Only the platform operator permissions stay out.
     "admin": set(ALL_PERMISSIONS) - {"platform:tenants", "platform:impersonate"},
     "procurement_manager": {
         "pr:read", "pr:create", "pr:update", "pr:verify", "rfq:read", "rfq:create", "rfq:update",
@@ -136,16 +145,9 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "report:read", "comment:create", "audit:read", "admin:templates", "settings:read",
         "channel:read", "channel:write", "inbox:read", "inbox:reply", "assistant:use", "voice:call",
     },
-    "buyer": {
-        "pr:read", "pr:create", "pr:update", "pr:verify", "rfq:read", "rfq:create", "rfq:update",
-        "rfq:send", "supplier:read", "supplier:create", "supplier:update", "supplier:discovery",
-        "offer:read", "offer:verify", "negotiation:read", "negotiation:draft", "negotiation:send",
-        "comparison:read", "approval:read", "po:read", "invoice:create",
-        "ledger:read", "budget:read", "accounting:read", "cost:read", "audit_package:read",
-        "report:read", "comment:create", "settings:read",
-        "channel:read", "channel:write", "inbox:read", "inbox:reply", "assistant:use", "voice:call",
-    },
-    "requester": READ_ONLY_REQUESTER,
+    # The buyer is the requester: he raises the need, follows it and signs for the delivery. He does
+    # not see suppliers, offers, comparisons or prices.
+    "buyer": BUYER_REQUESTER,
     "finance_approver": {
         "pr:read", "rfq:read", "offer:read", "comparison:read", "approval:read", "approval:decide",
         "approval:delegate", "po:read", "po:cancel", "supplier:read", "invoice:create", "invoice:approve",
@@ -153,25 +155,21 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "budget:read", "audit_package:read", "report:read", "comment:create", "audit:read",
         "settings:read", "assistant:use",
     },
-    # The controller owns the books: drafts, posts and reverses, but never approves a purchase.
+    # The books and the audit gate in one role: drafts, posts, reverses, records payments and reviews
+    # the document package. No supplier directory, and never the authority to award a purchase.
     "controller": {
-        "pr:read", "rfq:read", "po:read", "supplier:read", "invoice:create", "invoice:approve",
+        "pr:read", "rfq:read", "po:read", "po:cancel", "invoice:create", "invoice:approve",
         "payment:record", "ledger:read", "accounting:read", "accounting:write", "accounting:post",
         "accounting:reverse", "budget:read", "budget:write", "budget:override",
-        "cost:read", "cost:write", "audit_package:read", "report:read",
-        "comment:create", "audit:read", "settings:read", "assistant:use",
+        "cost:read", "cost:write", "audit_package:read", "audit_package:review",
+        "approval:read", "approval:decide",
+        "report:read", "comment:create", "audit:read", "settings:read", "assistant:use",
+        "inbox:read", "channel:read",
     },
-    # Read-only on money, plus the audit gate: an auditor reviews packages, never posts or pays.
-    "auditor": {
-        "pr:read", "rfq:read", "offer:read", "comparison:read", "po:read", "supplier:read",
-        "ledger:read", "accounting:read", "cost:read", "budget:read",
-        "audit_package:read", "audit_package:review",
-        "approval:read", "approval:decide", "po:cancel", "report:read", "comment:create", "audit:read",
-        "settings:read", "assistant:use", "inbox:read", "channel:read",
-    },
+    # Receiving is the whole job: what arrived, in what condition, against which order. No prices, no
+    # supplier directory, no spend report.
     "warehouse": {
-        "po:read", "receipt:create", "supplier:read", "comment:create", "report:read",
-        "settings:read", "assistant:use",
+        "po:read", "receipt:create", "comment:create", "settings:read", "assistant:use",
     },
 }
 

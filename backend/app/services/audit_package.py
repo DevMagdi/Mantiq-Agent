@@ -210,7 +210,7 @@ async def assemble(session: AsyncSession, tenant: Tenant, po: PurchaseOrder, *,
         )
         session.add(package)
     await session.flush()
-    await notify_role(session, tenant_id=tenant.id, role_code="auditor", kind="audit_package_ready",
+    await notify_role(session, tenant_id=tenant.id, role_code="controller", kind="audit_package_ready",
                       title=f"Audit package ready: {po.code}", title_ar=f"حزمة مراجعة جاهزة: {po.code}",
                       body=f"{len(components)} documents, sealed {manifest[:12]}…",
                       link=f"/purchase-orders/{po.id}", severity="warning")

@@ -1508,9 +1508,9 @@ const ar = {
       source: "أكواد الصلاحيات تظهر كما يقارنها الـAPI، والعنوان فوق كل سطر هو الجزء الذي تنتمي إليه في المنتج.",
       codes: {
         superadmin: "مدير المنصة", admin: "مدير النظام",
-        procurement_manager: "مدير المشتريات", buyer: "مسؤول شراء",
-        requester: "طالب من المصنع أو القسم", finance_approver: "معتمد مالي",
-        warehouse: "أمين المخزن", controller: "مدير الحسابات", auditor: "المراجع الداخلي",
+        procurement_manager: "مدير المشتريات", buyer: "المشتري / طالب الشراء",
+        finance_approver: "معتمد مالي",
+        warehouse: "أمين المخزن", controller: "مدير الحسابات والمراجعة الداخلية",
       },
     },
     areas: {

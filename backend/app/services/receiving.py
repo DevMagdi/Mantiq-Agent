@@ -235,7 +235,7 @@ async def create_receipt(session: AsyncSession, tenant: Tenant, po: PurchaseOrde
 
     po.status = await recompute_po_status(session, tenant.id, po)
     supplier = (await session.execute(select(Supplier).where(Supplier.id == po.supplier_id))).scalar_one_or_none()
-    await notify_role(session, tenant_id=tenant.id, role_code="requester", kind="goods_receipt_pending",
+    await notify_role(session, tenant_id=tenant.id, role_code="buyer", kind="goods_receipt_pending",
                       title=f"Goods received for {po.code} - confirmation needed",
                       title_ar=f"تم استلام بضاعة لأمر الشراء {po.code} - مطلوب التأكيد",
                       body=f"Warehouse recorded {receipt.code}. Confirm the items match the request.",

@@ -227,15 +227,17 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
     # tenant a person lands in. Deriving the domain from the slug keeps nile's addresses exactly as
     # they were and gives every other tenant its own.
     domain = f"{tenant.slug}.example.com"
+    # One account per role. The two addresses that used to hold a role of their own keep working and
+    # now land in the merged role: `requester@` signs in as the buyer / requester, `auditor@` as the
+    # controller, so an old link or a saved password is never a dead end.
     for mailbox, name, name_ar, role in [
         ("manager", "Hala Mansour", "هالة منصور", "procurement_manager"),
         ("buyer", "Omar Khaled", "عمر خالد", "buyer"),
-        ("requester", "Mariam Adel", "مريم عادل", "requester"),
+        ("requester", "Mariam Adel", "مريم عادل", "buyer"),
         ("finance", "Tarek Nabil", "طارق نبيل", "finance_approver"),
         ("storekeeper", "Youssef Samir", "يوسف سمير", "warehouse"),
-        # Phase 2: the two roles that close the loop — the books and the audit gate.
         ("controller", "Nour El-Sayed", "نور السيد", "controller"),
-        ("auditor", "Rania Fouad", "رانيا فؤاد", "auditor"),
+        ("auditor", "Rania Fouad", "رانيا فؤاد", "controller"),
     ]:
         email = f"{mailbox}@{domain}"
         user = (await session.execute(
@@ -247,7 +249,10 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
                         must_change_password=False, job_title=role.replace("_", " ").title(),
                         locale="ar")
             session.add(user)
-        users[role] = user
+        # Two keys per account: the role (what the demo data asks for) and the mailbox (the address
+        # that used to hold a role of its own and now lands in the merged one).
+        users.setdefault(role, user)
+        users.setdefault(mailbox, user)
     await session.flush()
 
     # The master data a client recognises: firms named the way this market names them, a governorate

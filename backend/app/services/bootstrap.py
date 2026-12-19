@@ -179,12 +179,12 @@ async def seed_tenant_defaults(session: AsyncSession, tenant: Tenant) -> dict:
             ApprovalStep(tenant_id=tenant.id, chain_id=audit_chain.id, step_no=2,
                          role_code="finance_approver", threshold_amount=Decimal("250000"), sla_hours=48),
             ApprovalStep(tenant_id=tenant.id, chain_id=audit_chain.id, step_no=3,
-                         role_code="auditor", threshold_amount=Decimal("1000000"), sla_hours=48),
+                         role_code="controller", threshold_amount=Decimal("1000000"), sla_hours=48),
         ])
         created["chains"] += 1
 
     for role_code, amount in [("procurement_manager", "250000"), ("finance_approver", "5000000"),
-                              ("controller", "5000000"), ("auditor", "25000000"),
+                              ("controller", "25000000"),
                               ("admin", "50000000")]:
         exists = (await session.execute(
             select(ApprovalLimit).where(ApprovalLimit.tenant_id == tenant.id,
@@ -291,7 +291,7 @@ async def ensure_user(session: AsyncSession, *, tenant: Tenant, email: str, pass
         user = User(
             tenant_id=tenant.id, email=email, hashed_password=hash_password(password),
             full_name=full_name, full_name_ar=full_name_ar, roles=roles,
-            primary_role=roles[0] if roles else "requester",
+            primary_role=roles[0] if roles else "buyer",
             is_superadmin=is_superadmin, must_change_password=must_change_password, locale=tenant.locale,
             job_title=("Platform Owner" if is_superadmin else "Procurement Administrator"),
         )

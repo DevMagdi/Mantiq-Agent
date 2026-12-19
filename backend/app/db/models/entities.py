@@ -70,7 +70,7 @@ class User(Base, UUIDMixin, TimestampMixin):
     full_name: Mapped[str] = mapped_column(String(160), default="")
     full_name_ar: Mapped[str] = mapped_column(String(160), default="")
     job_title: Mapped[str] = mapped_column(String(120), default="")
-    primary_role: Mapped[str] = mapped_column(String(40), default="requester")
+    primary_role: Mapped[str] = mapped_column(String(40), default="buyer")
     roles: Mapped[list] = mapped_column(JSONVariant, default=list)
     is_superadmin: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
