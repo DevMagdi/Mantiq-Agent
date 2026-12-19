@@ -18,6 +18,11 @@ export function RequirePermission({ permission, children }: { permission: string
 }
 
 export function NoAccess({ permission }: { permission: string }) {
+  // The permission decides the refusal; it is not printed. A code such as `budget:read` reads to the
+  // person holding the screen as a system fault, and names nothing they can act on.
+  void permission;
+  // The permission is what decides the refusal; it is not printed. A code such as `budget:read`
+  // reads to the person holding the screen as a system fault, and names nothing they can act on.
   const { t } = useTranslation();
   return (
     <Card className="mx-auto mt-6 max-w-lg px-6 py-10 text-center">
