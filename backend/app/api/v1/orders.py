@@ -60,9 +60,11 @@ async def _tenant_receipt(ctx: Context, receipt_id: str) -> GoodsReceipt:
 def _line_view(line: dict, *, money: bool = True) -> dict:
     """PO lines as decimal strings so the JSON contract stays exact (API.md §Conventions).
 
-    ``money=False`` for a caller without ``cost:read`` (the warehouse): the line keeps its quantity
-    and its description, and carries no price at all. Null rather than absent, so the shape of the
-    payload does not change under a role.
+    ``money=False`` for a caller without ``po:amounts`` (the warehouse, the requester): the line
+    keeps its quantity and its description, and carries no price at all. Null rather than absent, so
+    the shape of the payload does not change under a role. The permission is its own, not
+    ``cost:read``: that one belongs to the accounting module and is stripped from every caller when
+    the module is off, which hid the figures from the manager and the approvers too.
     """
     return {
         "line_no": line["line_no"], "description": line.get("description", ""),
@@ -177,7 +179,7 @@ async def list_pos(ctx: Context = Depends(require("po:read")), status: str | Non
                 select(Supplier).where(Supplier.id.in_([row.supplier_id for row in rows]))
             )).scalars().all()
         }
-    money = "cost:read" in ctx.permissions
+    money = "po:amounts" in ctx.permissions
     named = "supplier:read" in ctx.permissions
     items = []
     for po in rows:
@@ -218,7 +220,7 @@ async def get_po(po_id: str, ctx: Context = Depends(require("po:read"))):
     # Who we buy from and for how much is not every role's business: the warehouse receives goods
     # and the requester follows a need. The gate is here, in the payload, so a hidden element is
     # never the only thing standing between a role and a supplier's price.
-    money = "cost:read" in ctx.permissions
+    money = "po:amounts" in ctx.permissions
     named = "supplier:read" in ctx.permissions
     return {
         **_po_summary(po, money=money),

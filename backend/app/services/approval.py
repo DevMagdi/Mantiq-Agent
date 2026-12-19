@@ -393,15 +393,32 @@ async def request_approval(session: AsyncSession, tenant: Tenant, rfq: RFQ, *, o
         # actionable before their turn.
         actionable = [row for row in existing if row.status in {"pending", "revision_requested"}]
         current = min(actionable or existing, key=lambda row: row.step_no)
-        requested = {str(entry.get("offer_id")) for entry in (split or []) if entry}
-        open_award = {str(entry.get("offer_id")) for entry in (current.split_award or []) if entry}
-        if requested and open_award and requested != open_award:
+        # The award this request names, in a shape that can be compared with the open one: the split
+        # with its shares, or the single offer with no share at all. Comparing only the offer ids
+        # made a split request and a single-winner request look alike (both name offers), and
+        # comparing only when *both* sides carried a split let a split request fall through to an
+        # open single-winner approval. The screen then reported success for an award nobody asked
+        # for, and the approval that decided it issued one order to one supplier at 100%.
+        requested = {
+            str(entry.get("offer_id")): str(numbers.parse_decimal(entry.get("share")))
+            for entry in (split or []) if entry and entry.get("offer_id")
+        }
+        if not requested:
+            requested = {str(offer_id): "" for offer_id in offer_ids if offer_id}
+        open_award = {
+            str(entry.get("offer_id")): str(numbers.parse_decimal(entry.get("share")))
+            for entry in (current.split_award or []) if entry and entry.get("offer_id")
+        }
+        if not open_award and current.offer_id:
+            open_award = {str(current.offer_id): ""}
+        if requested != open_award:
             raise Conflict(
                 f"An approval is already open on {rfq.code} for a different award: "
                 + ", ".join(sorted(open_award))
                 + ". Decide or withdraw it before raising another.",
-                code="APPROVAL_ALREADY_OPEN",
-                extra={"open_approval_id": current.id, "offer_ids": sorted(open_award)},
+                code="approval_already_open",
+                extra={"open_approval_id": current.id, "offer_ids": sorted(open_award),
+                       "requested_offer_ids": sorted(requested)},
             )
         return [current]
     category_code = None

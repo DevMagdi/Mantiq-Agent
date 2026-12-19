@@ -56,6 +56,11 @@ ALL_PERMISSIONS: dict[str, str] = {
     "po:cancel": "Cancel an issued purchase order (the authority that approved the award, or above)",
     "po:export": "Export / push purchase orders",
     "po:read": "View purchase orders, receipts and invoices",
+    #: The money on a purchase order. Separate from `cost:read` on purpose: that one belongs to the
+    #: accounting module and is stripped from every caller when the module is switched off, so
+    #: gating the order's amount on it hid the figures from the manager and the approvers on every
+    #: pilot deployment. Who may see money is a permission decision, not a side effect of a module.
+    "po:amounts": "See the amount, unit price and line total on purchase orders",
     "receipt:create": "Record the physical goods receipt at the warehouse",
     "receipt:confirm": "Confirm received items match the original need",
     "invoice:create": "Record a supplier invoice against a purchase order",
@@ -138,7 +143,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "supplier:import", "supplier:discovery", "supplier:approve", "offer:read", "offer:verify",
         "negotiation:read", "negotiation:policy", "negotiation:draft", "negotiation:send",
         "negotiation:auto", "comparison:read", "approval:read", "approval:decide",
-        "approval:delegate", "po:update", "po:cancel", "po:read", "po:export",
+        "approval:delegate", "po:update", "po:cancel", "po:read", "po:export", "po:amounts",
         "receipt:create", "receipt:confirm", "invoice:create", "invoice:approve", "ledger:read",
         "budget:read", "budget:write", "budget:override",
         "accounting:read", "accounting:write", "cost:read", "cost:write", "audit_package:read",
@@ -150,7 +155,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     "buyer": BUYER_REQUESTER,
     "finance_approver": {
         "pr:read", "rfq:read", "offer:read", "comparison:read", "approval:read", "approval:decide",
-        "approval:delegate", "po:read", "po:cancel", "supplier:read", "invoice:create", "invoice:approve",
+        "approval:delegate", "po:read", "po:amounts", "po:cancel", "supplier:read", "invoice:create", "invoice:approve",
         "payment:record", "ledger:read", "accounting:read", "accounting:write", "cost:read",
         "budget:read", "audit_package:read", "report:read", "comment:create", "audit:read",
         "settings:read", "assistant:use",
@@ -158,7 +163,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     # The books and the audit gate in one role: drafts, posts, reverses, records payments and reviews
     # the document package. No supplier directory, and never the authority to award a purchase.
     "controller": {
-        "pr:read", "rfq:read", "po:read", "po:cancel", "invoice:create", "invoice:approve",
+        "pr:read", "rfq:read", "po:read", "po:amounts", "po:cancel", "invoice:create", "invoice:approve",
         "payment:record", "ledger:read", "accounting:read", "accounting:write", "accounting:post",
         "accounting:reverse", "budget:read", "budget:write", "budget:override",
         "cost:read", "cost:write", "audit_package:read", "audit_package:review",

@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { ShieldCheck, SplitSquareHorizontal } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { Card, Spinner, useToast } from "@/components/ui";
@@ -22,9 +22,25 @@ export function ApprovalBar({ rfq, offers, onDone }: { rfq: RFQDetail; offers: C
   const lang = (i18n.language === "ar" ? "ar" : "en") as AppLang;
   const toast = useToast();
   const navigate = useNavigate();
-  const [split, setSplit] = useState(false);
+  // The method and the shares survive a tab switch: coming back to the comparison reset the bar to
+  // "single winner", so a manager who had just filled in a split saw a different award from the one
+  // they were about to raise. Keyed by RFQ, because two requests open in two tabs are two decisions.
+  const splitKey = `procureai.award.${rfq.id}`;
+  const [split, setSplit] = useState(() => sessionStorage.getItem(`${splitKey}.mode`) === "split");
   const [offerId, setOfferId] = useState(offers[0]?.offer_id ?? "");
-  const [shares, setShares] = useState<Record<string, string>>({});
+  const [shares, setShares] = useState<Record<string, string>>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(`${splitKey}.shares`) ?? "{}") as Record<string, string>;
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    sessionStorage.setItem(`${splitKey}.mode`, split ? "split" : "single");
+  }, [split, splitKey]);
+  useEffect(() => {
+    sessionStorage.setItem(`${splitKey}.shares`, JSON.stringify(shares));
+  }, [shares, splitKey]);
   const selected = offers.find((offer) => offer.offer_id === offerId);
   const amount = selected ? Number(selected.tco_total) : 0;
 
@@ -46,6 +62,9 @@ export function ApprovalBar({ rfq, offers, onDone }: { rfq: RFQDetail; offers: C
         })
       : api.post(`/api/v1/rfqs/${rfq.id}/request-approval`, { amount: String(amount), offer_ids: [offerId] }),
     onSuccess: () => {
+      // The decision is with the approvers now, so the next visit starts from a clean bar.
+      sessionStorage.removeItem(`${splitKey}.mode`);
+      sessionStorage.removeItem(`${splitKey}.shares`);
       toast.push(t("approvals.title"), "ok");
       onDone();
       navigate("/approvals");

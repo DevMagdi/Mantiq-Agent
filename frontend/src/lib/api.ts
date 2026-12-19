@@ -200,6 +200,19 @@ const CODE_KEYS: Record<string, string> = {
   unprocessable_entity: "errors.codes.validation",
   rate_limited: "errors.codes.rateLimited",
   internal_error: "errors.codes.server",
+  // Award refusals: the API's `detail` is written for a developer, and the manager reading it is
+  // deciding about money. Each refusal code carries its own sentence in the reader's language.
+  approval_already_open: "errors.codes.approvalAlreadyOpen",
+  approval_self_approval: "errors.codes.approvalSelfApproval",
+  approval_award_exceeds_approved_amount: "errors.codes.approvalExceeds",
+  approval_split_share_invalid: "errors.codes.approvalSplitShare",
+  approval_offer_rejected: "errors.codes.approvalOfferRejected",
+  approval_rfq_not_open: "errors.codes.approvalRfqNotOpen",
+  approval_rfq_has_no_awardable_offer: "errors.codes.approvalNoOffer",
+  approval_offer_selection_required: "errors.codes.approvalOfferRequired",
+  approval_limit_not_configured: "errors.codes.approvalLimit",
+  approval_above_limit: "errors.codes.approvalAboveLimit",
+  approval_wrong_role: "errors.codes.approvalWrongRole",
 };
 
 function translated(key: string): string | null {

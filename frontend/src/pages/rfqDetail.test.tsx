@@ -153,6 +153,9 @@ function tabAt(index: number) {
 
 describe("rfq detail", () => {
   beforeEach(() => {
+    // The award bar remembers the method and the shares per RFQ in sessionStorage, so one test's
+    // split award would otherwise decide what the next test sees.
+    sessionStorage.clear();
     apiMock.get.mockReset();
     apiMock.post.mockReset();
     apiMock.put.mockReset();
