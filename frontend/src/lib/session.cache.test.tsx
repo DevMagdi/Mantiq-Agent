@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { AuthProvider, useAuth } from "./session";
@@ -10,20 +10,24 @@ const apiMock = vi.hoisted(() => ({
   post: vi.fn(),
   put: vi.fn(),
   del: vi.fn(),
+  clearCsrf: vi.fn(),
+  setToken: vi.fn(),
 }));
 vi.mock("./api", () => ({
   api: apiMock,
   ApiError: class ApiError extends Error {},
-  session: { get: () => "token", set: vi.fn(), subscribe: vi.fn() },
+  session: { get: () => "token", set: apiMock.setToken, subscribe: vi.fn() },
   hasCsrfCookie: () => false,
+  clearCsrfCookie: apiMock.clearCsrf,
   refreshSession: vi.fn(),
 }));
 
 /** A handle on the auth context so the test can call login and logout. */
 let auth: ReturnType<typeof useAuth> | null = null;
 function Probe() {
-  auth = useAuth();
-  return null;
+  const context = useAuth();
+  auth = context;
+  return <p>{`status:${context.status}`}</p>;
 }
 
 function renderProvider() {
@@ -51,6 +55,26 @@ describe("the query cache across a session boundary", () => {
     });
 
     expect(cached(), "the cache outlived the session that filled it").not.toContainEqual(["board"]);
+  });
+
+  it("signs out without waiting for the revoke request to answer", async () => {
+    apiMock.get.mockResolvedValue({ id: "u1", permissions: ["*"] });
+    renderProvider();
+    // Let the boot settle first: this test is about the sign-out, not the restore.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // A revoke request that never settles. Sign-out used to await it, so a cold or hanging backend
+    // left the user looking at the dashboard with a button that did nothing.
+    apiMock.post.mockReturnValue(new Promise(() => {}));
+
+    await act(async () => {
+      await auth?.logout();
+    });
+
+    expect(screen.getByText("status:anonymous")).toBeTruthy();
+    expect(apiMock.setToken, "the stored token survived the sign-out").toHaveBeenCalledWith(null);
+    expect(apiMock.clearCsrf, "a reload could still restore the session").toHaveBeenCalled();
   });
 
   it("clears the cache when a sign-in completes through MFA", async () => {

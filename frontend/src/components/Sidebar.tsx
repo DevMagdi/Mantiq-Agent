@@ -53,7 +53,7 @@ export function Sidebar({
   );
 
   return (
-    <aside className={cn("sidebar min-h-0", collapsed ? "w-sidebar-collapsed" : "w-sidebar")}>
+    <aside className={cn("sidebar h-full min-h-0", collapsed ? "w-sidebar-collapsed" : "w-sidebar")}>
       {/* ---------------------------------------------------------------- brand */}
       <div className={cn("sidebar-brand justify-between", collapsed && "justify-center px-0")}>
         <NavLink to="/" onClick={onNavigate} className="rounded-md" aria-label={t("app.name")}>

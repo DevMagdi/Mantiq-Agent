@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, api, session as tokenStore, hasCsrfCookie, refreshSession } from "./api";
+import { ApiError, api, session as tokenStore, clearCsrfCookie, hasCsrfCookie, refreshSession } from "./api";
 import { queryClient } from "./query";
 import type { LoginResult, User } from "./types";
 
@@ -121,16 +121,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
-    try {
-      await api.post("/api/v1/auth/logout");
-    } finally {
-      tokenStore.set(null);
-      // Signing out ends the session that filled the cache, so the cache goes with it. Keys carry no
-      // tenant, and the next sign-in on this browser is not necessarily the same tenant.
-      queryClient.clear();
-      setUser(null);
-      setStatus("anonymous");
-    }
+    // The API call revokes the refresh token on the server; it is not what signs the user out.
+    // Awaiting it made sign-out depend on the network: on a free-tier host the request can sit for a
+    // minute behind a cold start, or hang, and the button looked dead while the dashboard stayed.
+    // Send it, then end the session locally either way.
+    void api.post("/api/v1/auth/logout").catch(() => undefined);
+    tokenStore.set(null);
+    // The refresh cookie is httpOnly, so the browser cannot delete it here. Deleting the CSRF
+    // cookie is enough: a refresh without it is refused, so a reload cannot resurrect the session
+    // even if the request above never arrived.
+    clearCsrfCookie();
+    // Signing out ends the session that filled the cache, so the cache goes with it. Keys carry no
+    // tenant, and the next sign-in on this browser is not necessarily the same tenant.
+    queryClient.clear();
+    setUser(null);
+    setStatus("anonymous");
   }, []);
 
   const can = useCallback(

@@ -58,6 +58,18 @@ export function hasCsrfCookie(): boolean {
   return readCookie(CSRF_COOKIE) !== "";
 }
 
+/**
+ * Delete the double-submit cookie.
+ *
+ * The refresh token is httpOnly, so the page cannot delete it; but the API refuses a refresh unless
+ * this cookie's value comes back in a header, and this cookie is ours to delete. Sign-out uses it as
+ * a local kill switch: even when the revoke request never reaches the server, a reload has nothing
+ * to restore the session with.
+ */
+export function clearCsrfCookie(): void {
+  document.cookie = `${CSRF_COOKIE}=; path=/; max-age=0; samesite=lax`;
+}
+
 export type RequestOptions = {
   method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   body?: unknown;
