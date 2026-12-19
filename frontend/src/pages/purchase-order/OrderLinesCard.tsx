@@ -12,9 +12,11 @@ export function OrderLinesCard({ po }: { po: PurchaseOrderDetail }) {
       <Card className="overflow-hidden">
         <CardHeader
           title={t("purchaseOrders.lines")}
-          subtitle={`${t("purchaseOrders.match.ordered")} ${money(po.discrepancy.ordered_total, po.currency, lang)} · ${t(
+          // `ordered_total` and `received_total` are quantities, not money: printing them through
+          // `money()` put a currency on a count ("700.00 EGP") and read as a spend figure.
+          subtitle={`${t("purchaseOrders.match.ordered")} ${num(po.discrepancy.ordered_total, lang, 2)} · ${t(
             "purchaseOrders.match.received",
-          )} ${money(po.discrepancy.received_total, po.currency, lang)}`}
+          )} ${num(po.discrepancy.received_total, lang, 2)}`}
           action={po.discrepancy.short_delivery ? <Badge tone="warn">{t("purchaseOrders.statuses.partially_received")}</Badge> : <Badge tone="ok">{t("purchaseOrders.match.state.ok")}</Badge>}
         />
         <table className="table-dense">

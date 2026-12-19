@@ -6,6 +6,7 @@ response, not in the React component.
 """
 from __future__ import annotations
 
+import json
 import pytest
 
 #: Roles that must never receive supplier identity: no names, no addresses, no quotes.
@@ -31,6 +32,12 @@ async def test_a_purchase_order_carries_no_money_and_no_supplier_for_the_warehou
         pytest.skip("no purchase order seeded")
     po_id = items[0]["id"]
 
+    # The same order, to the role whose job it is: the numbers are all there.
+    full = (await client.get(f"/api/v1/purchase-orders/{po_id}", headers=manager["headers"])).json()
+    assert full["amount"] is not None
+    assert full["supplier"] and full["supplier"]["name"]
+    assert any(line["unit_price"] is not None for line in full["lines"])
+
     seen = await client.get(f"/api/v1/purchase-orders/{po_id}", headers=warehouse["headers"])
     assert seen.status_code == 200, "the warehouse needs the order to receive against"
     body = seen.json()
@@ -39,12 +46,17 @@ async def test_a_purchase_order_carries_no_money_and_no_supplier_for_the_warehou
     assert body["invoices"] == [], "the warehouse was served the supplier's invoices"
     for line in body["lines"]:
         assert line["unit_price"] is None and line["line_total"] is None, line
+    # The printable copy is the same document as the prices, so it leaves with them. It used to stay
+    # in the payload for every role: the fields were null and the whole order, priced, sat in an
+    # HTML string beside them.
+    assert body["document_html"] is None, "the printable order still carries the prices"
 
-    # The same order, to the role whose job it is: the numbers are all there.
-    full = (await client.get(f"/api/v1/purchase-orders/{po_id}", headers=manager["headers"])).json()
-    assert full["amount"] is not None
-    assert full["supplier"] and full["supplier"]["name"]
-    assert any(line["unit_price"] is not None for line in full["lines"])
+    # And nothing nested anywhere else in the payload carries the figure either.
+    blob = json.dumps(body, ensure_ascii=False)
+    assert full["amount"] not in blob, "a nested field still served the order's amount"
+    for line in full["lines"]:
+        if line["unit_price"] and line["unit_price"] not in ("0.0000",):
+            assert line["unit_price"] not in blob, f"a nested field still served a unit price: {line}"
 
 
 async def test_an_rfq_names_no_supplier_to_the_controller(client, controller, manager):

@@ -230,7 +230,10 @@ async def get_po(po_id: str, ctx: Context = Depends(require("po:read"))):
                      "status": supplier.status} if supplier and named else None,
         "rfq": {"id": rfq.id, "code": rfq.code, "title": rfq.title,
                 "payment_terms": rfq.payment_terms, "incoterm": rfq.incoterm} if rfq else None,
-        "document_html": po.document_html,
+        # The printable copy is the priced document itself: unit prices, line totals and the order
+        # total, written out. A null in `amount` beside a priced HTML string is not a boundary, so it
+        # leaves with the same permission as the figures it repeats.
+        "document_html": po.document_html if money else None,
         "timeline": await _timeline(ctx, po, receipts, invoices),
         "receipts": [receiving.receipt_view(row) for row in receipts],
         "invoices": ([invoicing.invoice_view(row) for row in invoices]
@@ -244,8 +247,12 @@ async def get_po(po_id: str, ctx: Context = Depends(require("po:read"))):
         # button has to see the returns and the credits it will create *before* confirming, not learn
         # about them afterwards. A credit note or a return recorded later closes its line without
         # anybody editing the cancellation.
-        "cancellation_obligations": await po_cancel.obligations(
-            ctx.session, ctx.tenant, po, receipts=receipts, invoices=invoices),
+        # Only for the caller who can actually cancel and may read money: the object is a statement
+        # of value (returns, credits, the commitment it hands back), so a role that is not allowed to
+        # cancel has no use for it and a role that cannot see prices must not receive it priced.
+        "cancellation_obligations": (
+            await po_cancel.obligations(ctx.session, ctx.tenant, po, receipts=receipts, invoices=invoices)
+            if can_cancel or ("po:cancel" in ctx.permissions and money) else None),
         "next_status": {"issued": "in_transit", "in_transit": "partially_received",
                         "partially_received": "received", "received": "confirmed",
                         "confirmed": "closed", "closed": None,

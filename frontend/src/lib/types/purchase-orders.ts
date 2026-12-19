@@ -244,7 +244,8 @@ export type PurchaseOrderDetail = Omit<PurchaseOrderSummary, "lines"> & {
   lines: PurchaseOrderLine[];
   supplier: { id: string; name: string; name_ar: string; status: string } | null;
   rfq: { id: string; code: string; title: string; payment_terms: string; incoterm: string } | null;
-  document_html: string;
+  /** The printable order, prices included: null for a caller without `po:amounts`. */
+  document_html: string | null;
   timeline: {
     kind: string;
     at: string | null;
@@ -278,8 +279,11 @@ export type PurchaseOrderDetail = Omit<PurchaseOrderSummary, "lines"> & {
   /** Whether this caller may cancel, and why not when they may not. */
   can_cancel: boolean;
   cancel_blocked_reason: string;
-  /** What cancelling means, before the fact as well as after it: returns and credits it will create. */
-  cancellation_obligations: CancellationObligations;
+  /**
+   * What cancelling means, before the fact as well as after it: returns and credits it will create.
+   * Null unless the caller may cancel and may read money, because the object states values.
+   */
+  cancellation_obligations?: CancellationObligations | null;
   next_status: PoStatus | null;
   can_close: boolean;
 };
