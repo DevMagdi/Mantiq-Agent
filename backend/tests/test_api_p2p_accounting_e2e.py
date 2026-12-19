@@ -68,7 +68,7 @@ async def _accept_chain(client, rfq_id: str, personas: dict) -> int:
 
 async def test_request_to_posted_invoice_end_to_end(client, manager, buyer, requester, finance, warehouse,
                                                     controller, auditor, admin):
-    personas = {"procurement_manager": manager, "finance_approver": finance, "auditor": auditor,
+    personas = {"procurement_manager": admin, "finance_approver": finance, "auditor": auditor,
                 "admin": admin}
 
     # 1. The requesting department states the need; procurement takes ownership of it.
@@ -80,9 +80,9 @@ async def test_request_to_posted_invoice_end_to_end(client, manager, buyer, requ
     assert routed.json()["assigned_to"]
 
     # 2. The RFQ goes out; two suppliers answer; the offers are compared.
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 5, "status": "approved"})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr["id"], "supplier_ids": [row["id"] for row in suppliers[:2]],
         "deadline_days": 10, "mode": "semi_auto", "incoterm": "DAP", "payment_terms": "Net 30",
     })
@@ -91,15 +91,15 @@ async def test_request_to_posted_invoice_end_to_end(client, manager, buyer, requ
     assert (await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"],
                               json={})).status_code == 200
 
-    rfq_detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    rfq_detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     for index, link in enumerate(rfq_detail["suppliers"][:2]):
-        reply = await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"], json={
+        reply = await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"], json={
             "supplier_id": link["supplier_id"], "kind": "text",
             "unit_price": str(20000 + index * 900), "lead_time_days": 14 + index * 3,
         })
         assert reply.status_code in {200, 201}, reply.text
 
-    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
+    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=manager["headers"])).json()
     best = min(matrix["columns"], key=lambda column: Decimal(str(column["tco_total"])))
 
     # 3. Amount-banded approval chain, including the auditor.

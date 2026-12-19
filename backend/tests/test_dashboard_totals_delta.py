@@ -45,10 +45,10 @@ def _supplier_spend(spend: dict, supplier_name: str) -> Decimal:
 
 
 async def test_one_order_moves_the_total_by_exactly_its_amount(
-        client, requester, buyer, manager, finance) -> None:
+        client, requester, buyer, manager, finance, admin) -> None:
     # The chain has a step per role; each step is decided by the person who holds it.
-    deciders = {"procurement_manager": manager, "finance_approver": finance}
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    deciders = {"procurement_manager": admin, "finance_approver": finance}
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
     assert suppliers, "the demo tenant needs a supplier for this to run"
     supplier = suppliers[0]
@@ -73,18 +73,18 @@ async def test_one_order_moves_the_total_by_exactly_its_amount(
     assert submitted.status_code in {200, 201}, submitted.text
 
     # 2. An RFQ goes out and a supplier answers.
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [supplier["id"]], "deadline_days": 7})
     assert rfq.status_code in {200, 201}, rfq.text
     rfq_id = rfq.json()["id"]
     assert (await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch",
-                              headers=buyer["headers"], json={})).status_code in {200, 201}
-    assert (await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"], json={
+                              headers=manager["headers"], json={})).status_code in {200, 201}
+    assert (await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"], json={
         "supplier_id": supplier["id"], "unit_price": str(UNIT_PRICE), "lead_time_days": 14,
     })).status_code in {200, 201}
 
     # 3. The award goes through the approval chain, which is what creates the order.
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     offer_ids = [row["id"] for row in detail.get("offers", [])] or [
         row.get("offer_id") for row in detail.get("suppliers", []) if row.get("offer_id")]
     started = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval",

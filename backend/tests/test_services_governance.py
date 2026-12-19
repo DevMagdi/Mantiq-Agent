@@ -33,7 +33,7 @@ async def test_resolve_chain_is_amount_thresholded():
         assert len(large.steps if hasattr(large, "steps") else large) >= len(small.steps if hasattr(small, "steps") else small)
 
 
-async def test_chain_requires_each_role_in_order(client, manager, buyer, finance, auditor, requester):
+async def test_chain_requires_each_role_in_order(client, manager, buyer, finance, auditor, requester, admin):
     pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": "Need 60 t rebar 12mm for the Sadat plant, target 21000 EGP per ton.",
         "title": unique("Chain"),
@@ -47,19 +47,19 @@ async def test_chain_requires_each_role_in_order(client, manager, buyer, finance
                                   headers=requester["headers"], json={"answer": "ASTM A615 grade 60"})
         await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
 
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"], params={"page_size": 2})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"], params={"page_size": 2})).json()["items"]
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [s["id"] for s in suppliers[:1]], "deadline_days": 5,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     supplier_id = detail["suppliers"][0]["supplier_id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": "20500"})
-    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
+    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=manager["headers"])).json()
 
-    requested = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"], json={
+    requested = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"], json={
         "offer_ids": [matrix["columns"][0]["offer_id"]],
     })
     assert requested.status_code in {200, 201}, requested.text
@@ -86,7 +86,7 @@ async def test_chain_requires_each_role_in_order(client, manager, buyer, finance
     # A later step (if any) must now be pending, and each step is decided by the role that owns it.
     chain = (await client.get("/api/v1/approvals", headers=finance["headers"])).json()["items"]
     next_steps = [row for row in chain if row["rfq_id"] == rfq_id and row["status"] == "pending"]
-    approvers = {"procurement_manager": manager, "finance_approver": finance, "auditor": auditor}
+    approvers = {"procurement_manager": admin, "finance_approver": finance, "auditor": auditor}
     for step in next_steps:
         actor = approvers.get(step["approver_role"], manager)
         done = await client.post(f"/api/v1/approvals/{step['id']}/decide", headers=actor["headers"],
@@ -106,17 +106,17 @@ async def test_rejection_blocks_award_and_records_reason(client, manager, buyer,
                               headers=requester["headers"], json={"answer": "ASTM A615"})
     await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
 
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"], params={"page_size": 1})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"], params={"page_size": 1})).json()["items"]
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 3,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    rfq_detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    rfq_detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": rfq_detail["suppliers"][0]["supplier_id"], "unit_price": "23000"})
-    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
-    await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"], json={
+    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=manager["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"], json={
         "offer_ids": [matrix["columns"][0]["offer_id"]],
     })
     pending = [row for row in (await client.get("/api/v1/approvals", headers=manager["headers"])).json()["items"]
@@ -140,17 +140,17 @@ async def test_request_revision_then_resubmission(client, manager, buyer, reques
                               headers=requester["headers"], json={"answer": "SKF only"})
     await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
 
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"], params={"page_size": 1})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"], params={"page_size": 1})).json()["items"]
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 3,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    rfq_detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    rfq_detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": rfq_detail["suppliers"][0]["supplier_id"], "unit_price": "430"})
-    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
-    await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"], json={
+    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=manager["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"], json={
         "offer_ids": [matrix["columns"][0]["offer_id"]],
     })
     pending = [row for row in (await client.get("/api/v1/approvals", headers=manager["headers"])).json()["items"]

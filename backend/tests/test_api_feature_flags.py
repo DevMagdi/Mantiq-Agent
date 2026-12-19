@@ -19,7 +19,7 @@ async def _set_flags(client, headers, **values):
     return response.json()
 
 
-async def _open_rfq(client, buyer, requester):
+async def _open_rfq(client, buyer, requester, manager):
     pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": "Need 25 t cement bags, target 1200 EGP per ton.", "title": "Feature-flag fixture",
     })
@@ -30,14 +30,14 @@ async def _open_rfq(client, buyer, requester):
             await client.post(f"/api/v1/requests/{pr_id}/clarifications/{question['id']}/answer",
                               headers=requester["headers"], json={"answer": "OPC 42.5"})
     await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     return rfq_id, detail["suppliers"][0]["supplier_id"]
 
 
@@ -73,11 +73,11 @@ async def test_a_non_boolean_flag_is_rejected(client, admin):
     assert response.status_code == 422
 
 
-async def test_a_disabled_whatsapp_flag_stops_the_server_sending(client, buyer, requester, admin):
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+async def test_a_disabled_whatsapp_flag_stops_the_server_sending(client, buyer, manager, requester, admin):
+    rfq_id, supplier_id = await _open_rfq(client, buyer, requester, manager=manager)
     try:
         await _set_flags(client, admin["headers"], whatsapp=False)
-        response = await client.post(f"/api/v1/rfqs/{rfq_id}/whatsapp", headers=buyer["headers"],
+        response = await client.post(f"/api/v1/rfqs/{rfq_id}/whatsapp", headers=manager["headers"],
                                      json={"supplier_id": supplier_id, "kind": "quote_request"})
         body = response.json()
         assert body["ok"] is False
@@ -86,11 +86,11 @@ async def test_a_disabled_whatsapp_flag_stops_the_server_sending(client, buyer, 
         await _set_flags(client, admin["headers"], whatsapp=True)
 
 
-async def test_a_disabled_voice_flag_stops_an_ai_call(client, buyer, requester, admin):
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+async def test_a_disabled_voice_flag_stops_an_ai_call(client, buyer, manager, requester, admin):
+    rfq_id, supplier_id = await _open_rfq(client, buyer, requester, manager=manager)
     try:
         await _set_flags(client, admin["headers"], voice_ai_calls=False)
-        response = await client.post("/api/v1/voice/calls", headers=buyer["headers"], json={
+        response = await client.post("/api/v1/voice/calls", headers=manager["headers"], json={
             "rfq_id": rfq_id, "supplier_id": supplier_id, "language": "ar-EG", "mode": "ai",
         })
         # A refused call is a 422 now, not a 201 carrying ok:false.

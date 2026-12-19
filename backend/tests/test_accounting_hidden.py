@@ -133,7 +133,7 @@ async def test_no_role_receives_an_accounting_permission(hidden_app):
 
 
 # ---------------------------------------------------------------- 3. the flow still works, quietly
-async def test_the_whole_cycle_works_and_writes_no_accounting_rows(hidden_app):
+async def test_the_whole_cycle_works_and_writes_no_accounting_rows(hidden_app, manager, admin):
     before = await _counts()
     requester = await _login(hidden_app, "requester@nile.example.com")
     manager = await _login(hidden_app, "manager@nile.example.com")
@@ -164,9 +164,9 @@ async def test_the_whole_cycle_works_and_writes_no_accounting_rows(hidden_app):
     assert routed.status_code == 200, routed.text
 
     # 2. RFQ → dispatch → replies → comparison
-    suppliers = (await hidden_app.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await hidden_app.get("/api/v1/suppliers", headers=manager["headers"],
                                       params={"page_size": 5, "status": "approved"})).json()["items"]
-    rfq = await hidden_app.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await hidden_app.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [row["id"] for row in suppliers[:2]],
         "deadline_days": 10, "mode": "semi_auto", "incoterm": "DAP", "payment_terms": "Net 30",
     })
@@ -174,14 +174,14 @@ async def test_the_whole_cycle_works_and_writes_no_accounting_rows(hidden_app):
     rfq_id = rfq.json()["id"]
     assert (await hidden_app.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"],
                                   json={})).status_code == 200
-    detail = (await hidden_app.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    detail = (await hidden_app.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     for index, link in enumerate(detail["suppliers"][:2]):
-        reply = await hidden_app.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+        reply = await hidden_app.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                                       json={"supplier_id": link["supplier_id"], "kind": "text",
                                             "unit_price": str(20000 + index * 500),
                                             "lead_time_days": 14 + index})
         assert reply.status_code in {200, 201}, reply.text
-    matrix = (await hidden_app.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
+    matrix = (await hidden_app.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=manager["headers"])).json()
     best = min(matrix["columns"], key=lambda column: Decimal(str(column["tco_total"])))
 
     # 3. approval chain (no accounting permission in the loop)
@@ -189,7 +189,7 @@ async def test_the_whole_cycle_works_and_writes_no_accounting_rows(hidden_app):
                                       headers=manager["headers"],
                                       json={"offer_ids": [best["offer_id"]]})
     assert requested.status_code in {200, 201}, requested.text
-    persona_by_role = {"procurement_manager": manager, "finance_approver": finance, "auditor": auditor,
+    persona_by_role = {"procurement_manager": admin, "finance_approver": finance, "auditor": auditor,
                        "admin": admin}
     for _ in range(8):
         decided = False

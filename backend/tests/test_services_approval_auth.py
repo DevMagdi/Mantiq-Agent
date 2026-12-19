@@ -153,7 +153,7 @@ async def test_chain_advances_step_by_step_then_awards_and_issues_a_purchase_ord
         assert not first.get("purchase_orders"), "no PO before the final level"
 
         # Above the high-value band the auditor joins the chain: every step is decided in order.
-        approvers = {"procurement_manager": manager, "finance_approver": finance, "auditor": auditor}
+        approvers = {"procurement_manager": admin, "finance_approver": finance, "auditor": auditor}
         for row in rows[1:-1]:
             row.status = "pending"
             step = await approval_service.decide(session, tenant, row, decision="approve",

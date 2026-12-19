@@ -31,68 +31,68 @@ async def _ready_pr(client, requester) -> dict:
     return (await client.get(f"/api/v1/requests/{pr_id}", headers=requester["headers"])).json()
 
 
-async def _supplier_ids(client, buyer, limit: int = 2) -> list[str]:
-    resp = await client.get("/api/v1/suppliers", headers=buyer["headers"], params={"page_size": 5, "status": "approved"})
+async def _supplier_ids(client, manager, limit: int = 2) -> list[str]:
+    resp = await client.get("/api/v1/suppliers", headers=manager["headers"], params={"page_size": 5, "status": "approved"})
     return [row["id"] for row in resp.json()["items"]][:limit]
 
 
-async def test_full_lifecycle_to_purchase_order(client, manager, buyer, requester, finance):
+async def test_full_lifecycle_to_purchase_order(client, manager, buyer, requester, finance, admin):
     pr = await _ready_pr(client, requester)
     assert pr["status"] in {"ready", "clarifying"}
 
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
-        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, buyer),
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
+        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, manager),
         "deadline_days": 10, "mode": "semi_auto", "incoterm": "DAP", "payment_terms": "Net 30",
     })
     assert rfq.status_code in {200, 201}, rfq.text
     rfq_id = rfq.json()["id"]
 
-    preview = await client.get(f"/api/v1/rfqs/{rfq_id}/preview", headers=buyer["headers"], params={"locale": "ar"})
+    preview = await client.get(f"/api/v1/rfqs/{rfq_id}/preview", headers=manager["headers"], params={"locale": "ar"})
     assert preview.status_code == 200 and preview.json()["body"]
 
     dispatch = await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
     assert dispatch.status_code == 200, dispatch.text
-    board = await client.get("/api/v1/rfqs/board", headers=buyer["headers"])
+    board = await client.get("/api/v1/rfqs/board", headers=manager["headers"])
     assert "sent" in board.json()["columns"]
 
-    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])
+    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])
     suppliers = detail.json()["suppliers"]
     assert suppliers
 
     for index, link in enumerate(suppliers[:2]):
-        reply = await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"], json={
+        reply = await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"], json={
             "supplier_id": link["supplier_id"], "kind": "text",
             "unit_price": str(20000 + index * 900), "lead_time_days": 14 + index * 3,
         })
         assert reply.status_code in {200, 201}, reply.text
 
-    extractions = await client.get("/api/v1/extractions", headers=buyer["headers"], params={"rfq_id": rfq_id})
+    extractions = await client.get("/api/v1/extractions", headers=manager["headers"], params={"rfq_id": rfq_id})
     assert extractions.json()["items"], "supplier replies must create extraction records"
     extraction_id = extractions.json()["items"][0]["id"]
 
-    detail = await client.get(f"/api/v1/extractions/{extraction_id}", headers=buyer["headers"])
+    detail = await client.get(f"/api/v1/extractions/{extraction_id}", headers=manager["headers"])
     fields = detail.json()["fields"]
     assert fields
     field = fields[0]
     verified = await client.post(
         f"/api/v1/extractions/{extraction_id}/fields/{field['id']}/verify",
-        headers=buyer["headers"], json={"value": field["value"]},
+        headers=manager["headers"], json={"value": field["value"]},
     )
     assert verified.status_code == 200
-    verified_all = await client.post(f"/api/v1/extractions/{extraction_id}/verify", headers=buyer["headers"])
+    verified_all = await client.post(f"/api/v1/extractions/{extraction_id}/verify", headers=manager["headers"])
     assert verified_all.status_code == 200
 
-    comparison = await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])
+    comparison = await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=manager["headers"])
     assert comparison.status_code == 200
     matrix = comparison.json()
     assert matrix["columns"] and matrix["rows"]
     assert all("weighted_score" in column for column in matrix["columns"])
 
-    weights = await client.put(f"/api/v1/rfqs/{rfq_id}/weights", headers=buyer["headers"],
+    weights = await client.put(f"/api/v1/rfqs/{rfq_id}/weights", headers=manager["headers"],
                                json={"price": 0.5, "lead_time": 0.2, "quality": 0.15, "terms": 0.1, "risk": 0.05})
     assert weights.status_code in {200, 204}
 
-    recommendation = await client.post(f"/api/v1/rfqs/{rfq_id}/recommend", headers=buyer["headers"])
+    recommendation = await client.post(f"/api/v1/rfqs/{rfq_id}/recommend", headers=manager["headers"])
     assert recommendation.status_code == 200
     payload = recommendation.json()
     assert payload["recommended"] and payload["justification_en"]
@@ -128,7 +128,7 @@ async def test_full_lifecycle_to_purchase_order(client, manager, buyer, requeste
     assert demand.status_code in {200, 201}, demand.text
 
     # The approval chain is sequential: each step must be signed by its own role.
-    actors = {"procurement_manager": manager, "finance_approver": finance, "admin": manager}
+    actors = {"procurement_manager": admin, "finance_approver": finance, "admin": manager}
     decisions = 0
     for _ in range(4):
         inbox = await client.get("/api/v1/approvals", headers=finance["headers"], params={"status": "pending"})
@@ -146,7 +146,7 @@ async def test_full_lifecycle_to_purchase_order(client, manager, buyer, requeste
     closed = await client.post(f"/api/v1/rfqs/{rfq_id}/close", headers=manager["headers"])
     assert closed.status_code == 200
 
-    orders = await client.get("/api/v1/purchase-orders", headers=buyer["headers"])
+    orders = await client.get("/api/v1/purchase-orders", headers=manager["headers"])
     assert orders.status_code == 200
     mine = [po for po in orders.json()["items"] if po.get("rfq_id") == rfq_id]
     if mine:
@@ -165,20 +165,20 @@ async def test_full_lifecycle_to_purchase_order(client, manager, buyer, requeste
         assert denied.status_code == 403
 
 
-async def test_negotiation_is_blocked_without_a_policy(client, buyer, requester):
+async def test_negotiation_is_blocked_without_a_policy(client, buyer, manager, requester):
     pr = await _ready_pr(client, requester)
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
-        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, buyer, 1), "deadline_days": 5,
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
+        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, manager, 1), "deadline_days": 5,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])
     supplier_id = detail.json()["suppliers"][0]["supplier_id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": "24000"})
-    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
+    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=manager["headers"])).json()
 
-    blocked = await client.post(f"/api/v1/rfqs/{rfq_id}/negotiate", headers=buyer["headers"], json={
+    blocked = await client.post(f"/api/v1/rfqs/{rfq_id}/negotiate", headers=manager["headers"], json={
         "supplier_id": supplier_id, "offer_id": matrix["columns"][0]["offer_id"],
     })
     assert blocked.status_code == 409
@@ -186,16 +186,16 @@ async def test_negotiation_is_blocked_without_a_policy(client, buyer, requester)
 
 async def test_walkaway_policy_blocks_greedy_counter_offer(client, buyer, manager, requester):
     pr = await _ready_pr(client, requester)
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
-        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, buyer, 1), "deadline_days": 5,
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
+        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, manager, 1), "deadline_days": 5,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])
     supplier_id = detail.json()["suppliers"][0]["supplier_id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": "30000"})
-    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=buyer["headers"])).json()
+    matrix = (await client.get(f"/api/v1/rfqs/{rfq_id}/comparison", headers=manager["headers"])).json()
 
     too_low = await client.put(f"/api/v1/rfqs/{rfq_id}/policy", headers=manager["headers"], json={
         "supplier_id": supplier_id, "target_price": "5000", "walkaway_price": "4000",
@@ -217,30 +217,30 @@ async def test_walkaway_policy_blocks_greedy_counter_offer(client, buyer, manage
 
 async def test_messages_reminders_and_manual_script(client, buyer, manager, requester):
     pr = await _ready_pr(client, requester)
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
-        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, buyer, 1), "deadline_days": 5,
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
+        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, manager, 1), "deadline_days": 5,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])
     supplier_id = detail.json()["suppliers"][0]["supplier_id"]
 
-    posted = await client.post(f"/api/v1/rfqs/{rfq_id}/messages", headers=buyer["headers"], json={
+    posted = await client.post(f"/api/v1/rfqs/{rfq_id}/messages", headers=manager["headers"], json={
         "supplier_id": supplier_id, "subject": "Clarification", "body": "Can you confirm the lead time?",
     })
     assert posted.status_code in {200, 201}
-    thread = await client.get(f"/api/v1/rfqs/{rfq_id}/messages", headers=buyer["headers"])
+    thread = await client.get(f"/api/v1/rfqs/{rfq_id}/messages", headers=manager["headers"])
     assert any(message["subject"] == "Clarification" for message in thread.json()["items"])
 
     reminders = await client.post(f"/api/v1/rfqs/{rfq_id}/reminders", headers=manager["headers"])
     assert reminders.status_code in {200, 201, 409}
 
-    script = await client.get(f"/api/v1/rfqs/{rfq_id}/manual-script", headers=buyer["headers"],
+    script = await client.get(f"/api/v1/rfqs/{rfq_id}/manual-script", headers=manager["headers"],
                               params={"supplier_id": supplier_id})
     assert script.status_code == 200
     assert script.json()
 
-    call = await client.post(f"/api/v1/rfqs/{rfq_id}/voice-calls", headers=buyer["headers"],
+    call = await client.post(f"/api/v1/rfqs/{rfq_id}/voice-calls", headers=manager["headers"],
                              json={"supplier_id": supplier_id, "language": "ar"})
     assert call.status_code in {200, 201}
     call_id = call.json().get("id") or call.json().get("call_id")
@@ -249,14 +249,14 @@ async def test_messages_reminders_and_manual_script(client, buyer, manager, requ
         assert fetched.status_code == 200
 
 
-async def test_inbound_email_webhook_creates_extraction(client, admin, buyer, requester):
+async def test_inbound_email_webhook_creates_extraction(client, admin, buyer, requester, manager):
     pr = await _ready_pr(client, requester)
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
-        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, buyer, 1), "deadline_days": 5,
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
+        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, manager, 1), "deadline_days": 5,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])
     contact_email = detail.json()["suppliers"][0].get("contact_email") or "sales@supplier.example"
 
     inbound = await client.post("/api/v1/inbound/email", json={
@@ -265,10 +265,10 @@ async def test_inbound_email_webhook_creates_extraction(client, admin, buyer, re
     })
     assert inbound.status_code in {200, 202, 404}
 
-    benchmark = await client.get("/api/v1/benchmark", headers=buyer["headers"], params={"item_key": "30102400"})
+    benchmark = await client.get("/api/v1/benchmark", headers=manager["headers"], params={"item_key": "30102400"})
     assert benchmark.status_code == 200
 
-    templates = await client.get("/api/v1/templates", headers=buyer["headers"], params={"channel": "email"})
+    templates = await client.get("/api/v1/templates", headers=manager["headers"], params={"channel": "email"})
     assert templates.status_code == 200
     created = await client.post("/api/v1/templates", headers=admin["headers"], json={
         "code": unique("tpl"), "channel": "email", "name": "Custom invitation", "body": "Hello {{supplier_name}}",
@@ -276,50 +276,50 @@ async def test_inbound_email_webhook_creates_extraction(client, admin, buyer, re
     assert created.status_code in {200, 201}
 
 
-async def test_rfq_list_filters_and_pagination(client, buyer):
-    listed = await client.get("/api/v1/rfqs", headers=buyer["headers"], params={"page_size": 2})
+async def test_rfq_list_filters_and_pagination(client, buyer, manager):
+    listed = await client.get("/api/v1/rfqs", headers=manager["headers"], params={"page_size": 2})
     assert listed.status_code == 200
     assert listed.json()["page_size"] == 2
-    closed = await client.get("/api/v1/rfqs", headers=buyer["headers"], params={"status": "closed"})
+    closed = await client.get("/api/v1/rfqs", headers=manager["headers"], params={"status": "closed"})
     assert all(row["status"] == "closed" for row in closed.json()["items"])
-    search = await client.get("/api/v1/rfqs", headers=buyer["headers"], params={"q": "steel"})
+    search = await client.get("/api/v1/rfqs", headers=manager["headers"], params={"q": "steel"})
     assert search.status_code == 200
 
 
-async def test_agent_graph_runs_and_stops_for_human(client, buyer):
-    listed = await client.get("/api/v1/rfqs", headers=buyer["headers"])
+async def test_agent_graph_runs_and_stops_for_human(client, buyer, manager):
+    listed = await client.get("/api/v1/rfqs", headers=manager["headers"])
     rfq_id = listed.json()["items"][0]["id"]
-    run = await client.post("/api/v1/agent/run", headers=buyer["headers"], json={"rfq_id": rfq_id})
+    run = await client.post("/api/v1/agent/run", headers=manager["headers"], json={"rfq_id": rfq_id})
     assert run.status_code == 200, run.text
     body = run.json()
     assert "completed" in body or "waiting_for_human" in body
 
 
-async def test_extraction_request_missing_info(client, buyer, requester):
+async def test_extraction_request_missing_info(client, buyer, manager, requester):
     pr = await _ready_pr(client, requester)
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
-        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, buyer, 1), "deadline_days": 5,
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
+        "pr_id": pr["id"], "supplier_ids": await _supplier_ids(client, manager, 1), "deadline_days": 5,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])
     supplier_id = detail.json()["suppliers"][0]["supplier_id"]
     # A bare price with no lead time or validity forces the extractor to flag gaps.
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": "19900"})
-    extractions = await client.get("/api/v1/extractions", headers=buyer["headers"],
+    extractions = await client.get("/api/v1/extractions", headers=manager["headers"],
                                    params={"rfq_id": rfq_id})
     row = extractions.json()["items"][0]
     assert row["confidence"] > 0
     asked = await client.post(f"/api/v1/extractions/{row['id']}/request-missing-info",
-                              headers=buyer["headers"])
+                              headers=manager["headers"])
     assert asked.status_code in {200, 201, 409}
     # The extractor must never silently invent the fields the supplier omitted.
-    detail = (await client.get(f"/api/v1/extractions/{row['id']}", headers=buyer["headers"])).json()
+    detail = (await client.get(f"/api/v1/extractions/{row['id']}", headers=manager["headers"])).json()
     assert isinstance(detail["fields"], list)
 
 
-async def test_editing_the_arabic_invitation_does_not_change_the_english_one(client, requester, buyer):
+async def test_editing_the_arabic_invitation_does_not_change_the_english_one(client, requester, buyer, manager):
     """The failure mode: an English body built in code would silently diverge from the Arabic template.
 
     So the test edits the Arabic template and asserts the English body is still the seeded English
@@ -351,11 +351,11 @@ async def test_editing_the_arabic_invitation_does_not_change_the_english_one(cli
             await client.post(f"/api/v1/requests/{pr_id}/clarifications/{question['id']}/answer",
                               headers=requester["headers"], json={"answer": "ASTM A615"})
     await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    rfq_id = (await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq_id = (await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7})).json()["id"]
-    dispatched = await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
+    dispatched = await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
     assert dispatched.status_code == 200, dispatched.text
 
     async with bound_session(slug="nile") as session:

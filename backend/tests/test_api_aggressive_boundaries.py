@@ -24,17 +24,17 @@ async def _approval_count(rfq_id: str) -> int:
             select(func.count()).select_from(Approval).where(Approval.rfq_id == rfq_id))).scalar_one())
 
 
-async def test_two_approval_requests_at_once_create_one_chain(client, buyer, requester):
+async def test_two_approval_requests_at_once_create_one_chain(client, buyer, manager, requester):
     """The same operation fired twice concurrently must not open two chains for one RFQ."""
     rfq_id, _supplier, _name = await rfq_fixture(client, buyer, requester, title="Race")
-    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])
+    detail = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])
     assert detail.status_code == 200
     # The RFQ fixture has no verified offer, so both calls fail the same way: what matters is that the
     # second does not leave a second chain behind.
     payload = {"offer_ids": ["00000000-0000-0000-0000-000000000000"]}
     first, second = await asyncio.gather(
-        client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"], json=payload),
-        client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"], json=payload),
+        client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"], json=payload),
+        client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"], json=payload),
     )
     assert first.status_code == second.status_code, (first.text, second.text)
     assert await _approval_count(rfq_id) == 0

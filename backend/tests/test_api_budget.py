@@ -152,7 +152,7 @@ async def test_an_uncoded_requisition_is_refused_when_enforced_and_untouched_whe
 
 
 @pytest.mark.parametrize("enforcement", [True, False])
-async def test_issuing_a_po_hardens_the_commitment(client, requester, buyer, monkeypatch, enforcement):
+async def test_issuing_a_po_hardens_the_commitment(client, requester, buyer, monkeypatch, enforcement, manager):
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "budget_enforcement_enabled", enforcement, raising=False)
@@ -166,18 +166,18 @@ async def test_issuing_a_po_hardens_the_commitment(client, requester, buyer, mon
     assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
                               headers=requester["headers"])).status_code == 200
 
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     supplier_id = detail["suppliers"][0]["supplier_id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": "1000", "lead_time_days": 10})
-    offers = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    offers = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     offer_id = next(o["id"] for o in offers["offers"] if o["supplier_id"] == supplier_id)
 
     # Issuing the order is the hardening step (the approval path calls the same function).
@@ -200,7 +200,7 @@ async def test_issuing_a_po_hardens_the_commitment(client, requester, buyer, mon
     assert released, "the requisition reservation must be released when the order hardens it"
 
 
-async def test_a_goods_receipt_turns_the_commitment_into_actual_spend(client, requester, buyer):
+async def test_a_goods_receipt_turns_the_commitment_into_actual_spend(client, requester, buyer, manager):
     """Receiving is the moment the money is spent: committed falls, consumed rises, available holds."""
     from app.db.models.entities import RFQ, Offer
     from app.services import po as po_service
@@ -217,19 +217,19 @@ async def test_a_goods_receipt_turns_the_commitment_into_actual_spend(client, re
     assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
                               headers=requester["headers"])).status_code == 200
 
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     supplier_id = detail["suppliers"][0]["supplier_id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": "1000", "lead_time_days": 10})
     offer_id = next(o["id"] for o in (await client.get(f"/api/v1/rfqs/{rfq_id}",
-                                                       headers=buyer["headers"])).json()["offers"]
+                                                       headers=manager["headers"])).json()["offers"]
                     if o["supplier_id"] == supplier_id)
 
     async with bound_session(slug="nile") as session:
@@ -301,7 +301,7 @@ async def test_an_override_without_a_reason_is_refused():
             )
 
 
-async def test_cancelling_the_request_releases_the_reservation(client, requester, buyer, admin):
+async def test_cancelling_the_request_releases_the_reservation(client, requester, buyer, admin, manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         budget = await _budget(session, tenant, amount="10000")
@@ -316,9 +316,9 @@ async def test_cancelling_the_request_releases_the_reservation(client, requester
         state = await budget_service.budget_state(session, (await _tenant(session)).id, budget_id)
     assert state["committed"] > 0
 
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })
     rfq_id = rfq.json()["id"]
@@ -431,7 +431,7 @@ async def test_the_ledger_drill_down_names_the_document_behind_each_movement():
     assert all(row["created_at"] for row in rows)
 
 
-async def test_rejecting_a_delivery_returns_the_consumed_budget(client, requester, buyer):
+async def test_rejecting_a_delivery_returns_the_consumed_budget(client, requester, buyer, manager):
     """Goods can arrive and then be refused at inspection: the spend must go back, not stay spent."""
     from app.db.models.entities import RFQ, GoodsReceipt, Offer
     from app.services import po as po_service
@@ -447,18 +447,18 @@ async def test_rejecting_a_delivery_returns_the_consumed_budget(client, requeste
     await _code_to_budget(pr_id, category=category, total="1000")
     assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
                               headers=requester["headers"])).status_code == 200
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    rfq_id = (await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq_id = (await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })).json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     supplier_id = detail["suppliers"][0]["supplier_id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": "1000", "lead_time_days": 10})
     offer_id = next(o["id"] for o in (await client.get(f"/api/v1/rfqs/{rfq_id}",
-                                                       headers=buyer["headers"])).json()["offers"]
+                                                       headers=manager["headers"])).json()["offers"]
                     if o["supplier_id"] == supplier_id)
 
     async with bound_session(slug="nile") as session:
@@ -514,7 +514,7 @@ async def test_rejecting_a_delivery_returns_the_consumed_budget(client, requeste
     assert any(row.action == "budget.reversed_on_reject" for row in trail), [row.action for row in trail]
 
 
-async def test_a_receipt_line_with_an_unknown_field_is_refused_loudly(client, requester, buyer):
+async def test_a_receipt_line_with_an_unknown_field_is_refused_loudly(client, requester, buyer, manager):
     """`quantity` instead of `received_qty` must not be silently ignored: the numbers must not lie."""
     from app.db.models.entities import RFQ, Offer
     from app.services import po as po_service
@@ -530,18 +530,18 @@ async def test_a_receipt_line_with_an_unknown_field_is_refused_loudly(client, re
     await _code_to_budget(pr_id, category=category, total="1000")
     assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
                               headers=requester["headers"])).status_code == 200
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    rfq_id = (await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq_id = (await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })).json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     supplier_id = detail["suppliers"][0]["supplier_id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": "1000", "lead_time_days": 10})
     offer_id = next(o["id"] for o in (await client.get(f"/api/v1/rfqs/{rfq_id}",
-                                                       headers=buyer["headers"])).json()["offers"]
+                                                       headers=manager["headers"])).json()["offers"]
                     if o["supplier_id"] == supplier_id)
 
     async with bound_session(slug="nile") as session:
@@ -565,7 +565,7 @@ async def test_a_receipt_line_with_an_unknown_field_is_refused_loudly(client, re
     assert "received_qty" in result["error"], result["error"]
 
 
-async def _chain_fixture(client, requester, buyer, monkeypatch, *, budget_amount: str,
+async def _chain_fixture(client, requester, buyer, monkeypatch, manager, *, budget_amount: str,
                          requisition: str, unit_price: str, grant: str | None):
     """A requisition coded to a budget, a dispatched RFQ with one offer, ready to award."""
     from app.core.config import settings
@@ -593,19 +593,19 @@ async def _chain_fixture(client, requester, buyer, monkeypatch, *, budget_amount
     submitted = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
     assert submitted.status_code == 200, submitted.text
 
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    rfq_id = (await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq_id = (await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })).json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     supplier_id = detail["suppliers"][0]["supplier_id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": unit_price,
                             "lead_time_days": 10})
     offer_id = next(o["id"] for o in (await client.get(f"/api/v1/rfqs/{rfq_id}",
-                                                       headers=buyer["headers"])).json()["offers"]
+                                                       headers=manager["headers"])).json()["offers"]
                     if o["supplier_id"] == supplier_id)
     return {"budget_id": budget_id, "pr_id": pr_id, "rfq_id": rfq_id, "offer_id": offer_id,
             "po_service": po_service, "RFQ": RFQ, "Offer": Offer}
@@ -626,10 +626,10 @@ async def _award(fixture):
 
 
 async def test_an_order_inside_the_requisition_grant_is_awarded(client, requester, buyer,
-                                                                  monkeypatch):
+                                                                  monkeypatch, manager):
     """The grant approves a purchase, not a document: an order under its ceiling needs no second grant."""
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="1000",
-                                   requisition="1200", unit_price="800", grant="1200")
+                                   requisition="1200", unit_price="800", grant="1200", manager=manager)
     po_id, amount = await _award(fixture)
     async with bound_session(slug="nile") as session:
         state = await budget_service.budget_state(session, (await _tenant(session)).id,
@@ -642,9 +642,9 @@ async def test_an_order_inside_the_requisition_grant_is_awarded(client, requeste
 
 
 async def test_an_order_exactly_at_the_grant_ceiling_is_awarded(client, requester, buyer,
-                                                                  monkeypatch):
+                                                                  monkeypatch, manager):
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="1000",
-                                   requisition="1200", unit_price="1200", grant="1200")
+                                   requisition="1200", unit_price="1200", grant="1200", manager=manager)
     po_id, amount = await _award(fixture)
     assert amount == Decimal("1200.00"), amount
     async with bound_session(slug="nile") as session:
@@ -654,9 +654,9 @@ async def test_an_order_exactly_at_the_grant_ceiling_is_awarded(client, requeste
 
 
 async def test_an_order_above_the_grant_ceiling_is_refused_with_the_gap(client, requester,
-                                                                      buyer, monkeypatch):
+                                                                      buyer, monkeypatch, manager):
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="1000",
-                                   requisition="1200", unit_price="1500", grant="1200")
+                                   requisition="1200", unit_price="1500", grant="1200", manager=manager)
     with pytest.raises(budget_service.BudgetRefused) as raised:
         await _award(fixture)
     message = str(raised.value)
@@ -674,10 +674,10 @@ async def test_an_order_above_the_grant_ceiling_is_refused_with_the_gap(client, 
 
 
 async def test_an_award_with_no_grant_and_no_room_fails_loudly(client, requester, buyer,
-                                                            monkeypatch):
+                                                            monkeypatch, manager):
     """The silent swallow: the order used to be issued with no commitment at all."""
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="1000",
-                                   requisition="900", unit_price="1000", grant=None)
+                                   requisition="900", unit_price="1000", grant=None, manager=manager)
     with pytest.raises(budget_service.BudgetRefused) as raised:
         await _award(fixture)
     message = str(raised.value)
@@ -690,10 +690,10 @@ async def test_an_award_with_no_grant_and_no_room_fails_loudly(client, requester
 
 
 async def test_cancelling_the_rfq_after_the_order_holds_the_money_releases_nothing(
-        client, requester, buyer, admin, monkeypatch):
+        client, requester, buyer, admin, monkeypatch, manager):
     """The order holds the money; cancelling the request must not quietly free it."""
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
-                                   requisition="1000", unit_price="1000", grant=None)
+                                   requisition="1000", unit_price="1000", grant=None, manager=manager)
     po_id, amount = await _award(fixture)
     async with bound_session(slug="nile") as session:
         before = await budget_service.budget_state(session, (await _tenant(session)).id,
@@ -751,9 +751,9 @@ async def _close_trail(po_id: str) -> list:
 
 
 async def test_closing_after_a_full_receipt_releases_nothing_and_records_no_shortfall(
-        client, requester, buyer, monkeypatch):
+        client, requester, buyer, monkeypatch, manager):
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
-                                   requisition="1000", unit_price="900", grant=None)
+                                   requisition="1000", unit_price="900", grant=None, manager=manager)
     po_id, amount = await _award(fixture)
     await _receive(po_id, fraction="1")
     closed = await _close(po_id)
@@ -769,9 +769,9 @@ async def test_closing_after_a_full_receipt_releases_nothing_and_records_no_shor
 
 
 async def test_closing_after_a_short_delivery_releases_the_remainder_and_records_the_shortfall(
-        client, requester, buyer, monkeypatch):
+        client, requester, buyer, monkeypatch, manager):
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
-                                   requisition="1000", unit_price="900", grant=None)
+                                   requisition="1000", unit_price="900", grant=None, manager=manager)
     po_id, amount = await _award(fixture)
     await _receive(po_id, fraction="0.5")
     closed = await _close(po_id, reason="supplier delivered short")
@@ -793,9 +793,9 @@ async def test_closing_after_a_short_delivery_releases_the_remainder_and_records
 
 
 async def test_closing_with_nothing_received_releases_the_whole_commitment(
-        client, requester, buyer, monkeypatch):
+        client, requester, buyer, monkeypatch, manager):
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
-                                   requisition="1000", unit_price="900", grant=None)
+                                   requisition="1000", unit_price="900", grant=None, manager=manager)
     po_id, amount = await _award(fixture)
     closed = await _close(po_id, reason="supplier never delivered")
     assert closed["ok"] is True, closed
@@ -808,9 +808,9 @@ async def test_closing_with_nothing_received_releases_the_whole_commitment(
     assert state["available"] == state["amount"], state
 
 
-async def test_closing_twice_releases_once(client, requester, buyer, monkeypatch):
+async def test_closing_twice_releases_once(client, requester, buyer, monkeypatch, manager):
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
-                                   requisition="1000", unit_price="900", grant=None)
+                                   requisition="1000", unit_price="900", grant=None, manager=manager)
     po_id, amount = await _award(fixture)
     first = await _close(po_id)
     second = await _close(po_id)
@@ -825,12 +825,12 @@ async def test_closing_twice_releases_once(client, requester, buyer, monkeypatch
 
 
 async def test_an_invoice_line_with_an_unknown_field_is_refused_loudly(client, requester, buyer,
-                                                                      monkeypatch):
+                                                                      monkeypatch, manager):
     """`unitprice` next to `unit_price` used to be silently ignored: the invoice would read wrong."""
     from app.services import invoicing as invoicing_service
 
     fixture = await _chain_fixture(client, requester, buyer, monkeypatch, budget_amount="5000",
-                                   requisition="1000", unit_price="900", grant=None)
+                                   requisition="1000", unit_price="900", grant=None, manager=manager)
     po_id, amount = await _award(fixture)
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
