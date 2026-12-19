@@ -385,7 +385,9 @@ function AddSupplierDrawer({ open, onClose, onCreated }: { open: boolean; onClos
         </div>
       }
     >
-      <form id="add-supplier" className="space-y-3" onSubmit={submit}>
+      {/* The browser's own bubbles are written in the browser's language, so an Arabic screen showed
+          "Please include an '@' in the email address". The API answers the same typos in Arabic. */}
+      <form id="add-supplier" className="space-y-3" onSubmit={submit} noValidate>
         <div>
           <label className="label" htmlFor="supplier-name">Name (EN)</label>
           <input id="supplier-name" className="input" value={name} onChange={(event) => setName(event.target.value)} required />

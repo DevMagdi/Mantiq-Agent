@@ -152,7 +152,7 @@ export default function LoginPage() {
           <p className="mt-1 text-sm text-ink-muted">{t("auth.subtitle")}</p>
 
           {challenge ? (
-            <form className="mt-6 space-y-4" onSubmit={submitMfa}>
+            <form className="mt-6 space-y-4" onSubmit={submitMfa} noValidate>
               <div>
                 <label className="label" htmlFor="code">
                   {t("auth.mfaCode")}
@@ -178,7 +178,7 @@ export default function LoginPage() {
               </button>
             </form>
           ) : (
-            <form className="mt-6 space-y-4" onSubmit={submit}>
+            <form className="mt-6 space-y-4" onSubmit={submit} noValidate>
               <div>
                 <label className="label" htmlFor="email">
                   {t("auth.email")}
