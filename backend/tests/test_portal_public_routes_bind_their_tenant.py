@@ -45,7 +45,7 @@ async def _form_token(rfq_id: str, supplier_id: str) -> str:
         return row.token
 
 
-async def _dispatched_rfq(client, buyer, requester, *, title: str) -> tuple[str, str]:
+async def _dispatched_rfq(client, buyer, manager, requester, *, title: str) -> tuple[str, str]:
     """An RFQ in the state a supplier's link is issued for.
 
     The same walk as `conftest.rfq_fixture`, but every direct write runs on a session bound to the
@@ -67,9 +67,9 @@ async def _dispatched_rfq(client, buyer, requester, *, title: str) -> tuple[str,
     submitted = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
     assert submitted.status_code in {200, 201}, submitted.text
 
-    supplier = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    supplier = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                  params={"page_size": 1})).json()["items"][0]
-    created = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    created = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [supplier["id"]], "deadline_days": 7, "title": title,
     })
     assert created.status_code in {200, 201}, created.text
@@ -151,8 +151,8 @@ async def test_the_lookup_function_answers_the_tenant_and_nothing_else():
 
 
 # ------------------------------------------------------------------ the routes themselves
-async def test_a_valid_form_token_renders_and_accepts_a_quote(client, buyer, requester):
-    rfq_id, supplier_id = await _dispatched_rfq(client, buyer, requester, title="Public form binding")
+async def test_a_valid_form_token_renders_and_accepts_a_quote(client, buyer, manager, requester):
+    rfq_id, supplier_id = await _dispatched_rfq(client, buyer, manager, requester, title="Public form binding")
     token = await _form_token(rfq_id, supplier_id)
 
     view = await client.get(f"/api/v1/public/form/{token}")
@@ -173,13 +173,13 @@ async def test_a_valid_form_token_renders_and_accepts_a_quote(client, buyer, req
     assert submitted.json()["extraction_id"]
 
 
-async def test_unknown_expired_and_closed_tokens_stay_distinguishable(client, buyer, requester):
+async def test_unknown_expired_and_closed_tokens_stay_distinguishable(client, buyer, manager, requester):
     """All three are refused, and a caller who holds the token can tell which one it hit."""
     unknown = await client.get("/api/v1/public/form/not-a-real-token")
     assert unknown.status_code == 404
     assert unknown.json()["code"] == "portal.link_invalid"
 
-    rfq_id, supplier_id = await _dispatched_rfq(client, buyer, requester, title="Portal refusals")
+    rfq_id, supplier_id = await _dispatched_rfq(client, buyer, manager, requester, title="Portal refusals")
     token = await _form_token(rfq_id, supplier_id)
 
     async with tenant_session((await _tenant()).id) as session:

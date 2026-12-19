@@ -213,7 +213,9 @@ async def test_the_whole_cycle_works_and_writes_no_accounting_rows(hidden_app, m
     orders = (await hidden_app.get("/api/v1/purchase-orders", headers=buyer["headers"],
                                    params={"page_size": 50})).json()["items"]
     po_id = [row["id"] for row in orders if row.get("rfq_id") == rfq_id][0]
-    po = (await hidden_app.get(f"/api/v1/purchase-orders/{po_id}", headers=buyer["headers"])).json()
+    # The line price is read by a role that holds `po:amounts`: the buyer deliberately cannot see
+    # money on an order, so its view of `unit_price` is null and the invoice below needs the number.
+    po = (await hidden_app.get(f"/api/v1/purchase-orders/{po_id}", headers=finance["headers"])).json()
     line = po["lines"][0]
     quantity = Decimal(str(line["quantity"]))
 

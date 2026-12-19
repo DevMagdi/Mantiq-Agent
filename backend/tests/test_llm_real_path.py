@@ -256,7 +256,7 @@ async def test_openai_rate_limiting_is_retried(vendor):
 
 
 # ------------------------------------------------------------------ the production path
-async def _open_rfq(client, buyer, requester):
+async def _open_rfq(client, buyer, manager, requester):
     pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": "Need 40 t rebar 16mm, target 21000 EGP per ton.", "title": "Live LLM fixture",
     })
@@ -267,20 +267,20 @@ async def _open_rfq(client, buyer, requester):
             await client.post(f"/api/v1/requests/{pr_id}/clarifications/{question['id']}/answer",
                               headers=requester["headers"], json={"answer": "ASTM A615"})
     await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     return rfq_id, detail["suppliers"][0]["supplier_id"]
 
 
 @pytest.mark.parametrize("provider_name", ["anthropic", "openai_compatible"])
 async def test_a_supplier_reply_is_extracted_by_a_real_llm_over_http(
-    client, buyer, requester, vendor, monkeypatch, provider_name
+    client, buyer, manager, requester, vendor, monkeypatch, provider_name
 ):
     """The whole chain: inbound mail → matching → real HTTP call → persisted extraction + offer."""
     base_url, spy = vendor
@@ -292,7 +292,7 @@ async def test_a_supplier_reply_is_extracted_by_a_real_llm_over_http(
     clear_cache()
 
     try:
-        rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+        rfq_id, supplier_id = await _open_rfq(client, buyer, manager, requester)
         async with bound_session(slug="nile") as session:
             tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
             # A tenant-level override (set by another test or by an admin) outranks the platform

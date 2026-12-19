@@ -109,6 +109,11 @@ async def test_savings_by_buyer_are_computed_not_printed(client, manager) -> Non
         baseline = Decimal(row["baseline"])
         awarded = Decimal(row["amount"])
         assert Decimal(row["savings"]) == baseline - awarded
+        if baseline == 0:
+            # A requisition with no estimate has a zero baseline; a percentage of it does not exist,
+            # and the service says so with null rather than dividing by zero.
+            assert row["savings_pct"] is None, row
+            continue
         expected_pct = round(float((baseline - awarded) / baseline * 100), 2)
         assert row["savings_pct"] == expected_pct, row
 

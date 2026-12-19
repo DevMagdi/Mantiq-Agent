@@ -265,7 +265,7 @@ def render_table_pdf(*, tenant, title_key: str, code: str, meta: list[tuple[str,
     usable = right - left
 
     pdf.setTitle(f"{label(title_key, tenant)} {code}")
-    pdf.setAuthor("MANTIQ Technologies")
+    pdf.setAuthor("Mantiq Technologies")
     pdf.setSubject(label(title_key, tenant))
 
     # The party, the status and the number are not rows in the fact list: the party is its own block,
