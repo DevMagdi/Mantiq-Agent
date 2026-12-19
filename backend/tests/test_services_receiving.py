@@ -114,6 +114,21 @@ async def test_over_receipt_is_rejected_with_the_offending_line():
         await session.rollback()
 
 
+async def test_a_receipt_of_nothing_is_refused():
+    """Zero units is not a delivery: it used to book a receipt number and a buyer notification."""
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        buyer, _requester = await _users(session, tenant)
+        po = await _fresh_po(session, tenant)
+        first = receiving.po_lines(po)[0]
+        result = await receiving.create_receipt(
+            session, tenant, po, received_by=buyer.id,
+            lines=[{"line_no": first["line_no"], "received_qty": "0", "accepted_qty": "0"}])
+        assert result["ok"] is False, result
+        assert result["issues"][0]["code"] == "ZERO_QUANTITY", result["issues"]
+        await session.rollback()
+
+
 async def test_receipt_rejects_unknown_lines_negative_quantities_and_empty_bodies():
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)

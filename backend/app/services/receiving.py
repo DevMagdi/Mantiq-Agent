@@ -159,6 +159,14 @@ def _validate_lines(ordered: list[dict], lines: list[dict],
             issues.append({"code": "NEGATIVE_QUANTITY", "line_no": line_no,
                            "message": f"Line {line_no} has a negative quantity."})
             continue
+        # A delivery of nothing is not a delivery. It used to be booked: a zero line created a
+        # goods-receipt number, moved the order to partially received and put a confirmation request
+        # in the buyer's inbox for goods that never arrived.
+        if received == 0 and accepted == 0 and rejected == 0:
+            issues.append({"code": "ZERO_QUANTITY", "line_no": line_no,
+                           "message": (f"Line {line_no} received nothing: enter the quantity that "
+                                       "actually arrived.")})
+            continue
         if accepted + rejected > received + EPOCH:
             issues.append({"code": "QUANTITY_OVERFLOW", "line_no": line_no,
                            "message": f"Line {line_no}: accepted + rejected exceeds the received quantity."})
