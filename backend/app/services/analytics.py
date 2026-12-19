@@ -435,7 +435,20 @@ async def report_excel(session: AsyncSession, tenant: Tenant) -> bytes:
     return buffer.getvalue()
 
 
-async def dashboard(session: AsyncSession, tenant: Tenant) -> dict:
+def _without_supplier_names(spend: dict, name_suppliers: bool) -> dict:
+    """Drop the per-supplier series for a caller who must not see who we buy from.
+
+    The chart is a spend breakdown, and one of its three cuts names the supplier next to what the
+    tenant spends with it. A role without `supplier:read` (the warehouse, the buyer / requester, the
+    controller) keeps the category and plant cuts and the total; the supplier cut is empty, so the
+    payload cannot tell him who the company buys from even if a screen were to print it.
+    """
+    if name_suppliers:
+        return spend
+    return {**spend, "by_supplier": []}
+
+
+async def dashboard(session: AsyncSession, tenant: Tenant, *, name_suppliers: bool = True) -> dict:
     # One pass over the price history feeds both the chart and the forecast: it used to be queried twice.
     trends = (await price_trends(session, tenant.id))[-12:]
     # The KPIs decide the period the dashboard is about, and the spend card prints that period beside
@@ -443,7 +456,8 @@ async def dashboard(session: AsyncSession, tenant: Tenant) -> dict:
     kpi = await kpis(session, tenant)
     return {
         "kpis": kpi,
-        "spend": await spend_breakdown(session, tenant, days=kpi["period_days"]),
+        "spend": _without_supplier_names(
+            await spend_breakdown(session, tenant, days=kpi["period_days"]), name_suppliers),
         "price_trends": trends,
         "forecast": forecast([row["avg_price"] for row in trends]),
         "savings_by_buyer": await savings_by_buyer(session, tenant),

@@ -53,7 +53,8 @@ router = APIRouter(tags=["admin"])
 # ------------------------------------------------------------------ analytics
 @router.get("/dashboard", summary="Dashboard payload (KPIs, spend, trends, forecast)")
 async def dashboard(ctx: Context = Depends(require("report:read"))):
-    return await analytics.dashboard(ctx.session, ctx.tenant)
+    return await analytics.dashboard(ctx.session, ctx.tenant,
+                                     name_suppliers="supplier:read" in ctx.permissions)
 
 
 @router.get("/analytics/kpis", summary="Savings, cycle time and response-rate KPIs")
@@ -63,7 +64,9 @@ async def kpis(ctx: Context = Depends(require("report:read")), days: int = Query
 
 @router.get("/analytics/spend", summary="Spend by category, plant and supplier")
 async def spend(ctx: Context = Depends(require("report:read"))):
-    return await analytics.spend_breakdown(ctx.session, ctx.tenant)
+    breakdown = await analytics.spend_breakdown(ctx.session, ctx.tenant)
+    return (breakdown if "supplier:read" in ctx.permissions
+            else analytics._without_supplier_names(breakdown, False))
 
 
 @router.get("/analytics/trends", summary="Item price trend series")

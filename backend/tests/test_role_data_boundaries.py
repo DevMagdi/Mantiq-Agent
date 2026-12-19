@@ -76,3 +76,21 @@ async def test_the_buyer_cannot_open_an_rfq_at_all(client, buyer, manager):
         pytest.skip("no RFQ seeded")
     refused = await client.get(f"/api/v1/rfqs/{items[0]['id']}", headers=buyer["headers"])
     assert refused.status_code == 403, "the buyer / requester must not reach the sourcing record"
+
+
+async def test_the_dashboard_names_no_supplier_below_procurement(client, manager, buyer, requester, warehouse, controller):
+    """The dashboard's spend cut names suppliers; the roles below procurement get the totals only."""
+    # The warehouse, the buyer and the requester have no report:read at all: the dashboard is not
+    # their screen, so the request never reaches the payload.
+    for role, session in (("buyer", buyer), ("requester", requester), ("warehouse", warehouse)):
+        refused = await client.get("/api/v1/dashboard", headers=session["headers"])
+        assert refused.status_code == 403, f"{role} was served the dashboard"
+
+    # The controller reads spend - it is his job - and the supplier cut of it is empty.
+    payload = (await client.get("/api/v1/dashboard", headers=controller["headers"])).json()
+    assert payload["spend"]["by_supplier"] == [], "the controller was served the spend-by-supplier cut"
+    assert payload["spend"]["by_category"], "the category cut stays; it names no supplier"
+    assert "by_supplier" in payload["spend"], "the shape of the payload does not change by role"
+
+    full = (await client.get("/api/v1/dashboard", headers=manager["headers"])).json()
+    assert full["spend"]["by_supplier"], "procurement still sees who the spend went to"
