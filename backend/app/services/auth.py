@@ -284,7 +284,7 @@ async def start_mfa_enrollment(session: AsyncSession, user: User) -> dict:
     else:
         secret = decrypt_secret_raw(secret)
     return {"secret": secret, "otpauth_uri": provisioning_uri(secret, user.email),
-            "issuer": "ProcureAI", "digits": 6, "period": 30}
+            "issuer": "Smart Procurement", "digits": 6, "period": 30}
 
 
 async def confirm_mfa_enrollment(session: AsyncSession, user: User, code: str) -> dict:
@@ -335,7 +335,7 @@ async def request_password_reset(session: AsyncSession, email: str, ip: str = ""
     # The tenant's own mailbox, like every other outbound message. The answer says whether the link
     # was handed to a server; the token is stored either way, so a later retry still works.
     attempt = await email_delivery.deliver(
-        session, tenant, to=user.email, subject="Reset your ProcureAI password",
+        session, tenant, to=user.email, subject="Reset your Smart Procurement password",
         body=("Use this link within one hour to reset your password:\n"
               f"{link}\n\nIf you did not request it, ignore this email."),
     )

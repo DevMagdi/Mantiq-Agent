@@ -1,5 +1,5 @@
 const ar = {
-  app: { name: "نظام المشتريات الذكي", tagline: "من الطلب إلى الدفع، بشفافية كاملة", by: "من Mantiq Technologies", loading: "جارٍ تحميل نظام المشتريات الذكي…" },
+  app: { name: "نظام المشتريات الذكي", tagline: "من الطلب إلى الدفع، بشفافية كاملة", by: "من MANTIQ Technologies", loading: "جارٍ تحميل نظام المشتريات الذكي…" },
   nav: {
     primary: "التنقل الرئيسي",
     open: "فتح القائمة",
@@ -145,7 +145,7 @@ const ar = {
     mfaTitle: "التحقق بخطوتين",
     mfaCode: "رمز التحقق",
     mfaVerify: "تحقق",
-    demoHint: "بيئة تجريبية: استخدم بيانات العرض التوضيحي الموضحة في التوثيق.",
+    demoHint: "بيئة تجريبية ببيانات وهمية — كل حسابات العرض بكلمة المرور Mantiq!Demo2026: manager@nile.example.com (مدير المشتريات)، buyer@nile.example.com (مسؤول شراء)، finance@nile.example.com (معتمد مالي)، storekeeper@nile.example.com (أمين المخزن).",
     sso: "الدخول بحساب الشركة",
     ssoSlug: "رمز الشركة",
     unavailable: "السيرفر ما ردّش، فما قدرناش نتأكد من الجلسة. جلستك ما اتقفلتش. جرّب تاني لما الاتصال يرجع.",

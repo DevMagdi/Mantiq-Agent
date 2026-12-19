@@ -262,7 +262,7 @@ export function Shell() {
               <p className="text-xs font-medium text-ink">
                 {lang === "ar" && user?.full_name_ar ? user.full_name_ar : user?.full_name}
               </p>
-              <p className="text-3xs uppercase tracking-[0.12em] text-ink-subtle">{user?.roles.join(" · ")}</p>
+              <p className="text-3xs uppercase tracking-[0.12em] text-ink-subtle">{user?.roles.map((code) => t(`admin.roles.codes.${code}`, { defaultValue: code })).join(" · ")}</p>
             </div>
           </div>
         </header>

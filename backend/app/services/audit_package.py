@@ -44,8 +44,8 @@ STATUS_LABELS = {
     "queried": ("Query raised by the auditor", "استيضاح من المراجع"),
 }
 
-BASIS_EN = "Evidence assembled from the documents recorded in ProcureAI. Hashes are SHA-256 over each component payload; the manifest hash seals the set."
-BASIS_AR = "الأدلة مجمّعة من المستندات المسجلة في ProcureAI. كل مكوّن مُوقّع بـ SHA-256، وتوقيع القائمة يجمعها."
+BASIS_EN = "Evidence assembled from the documents recorded in Smart Procurement. Hashes are SHA-256 over each component payload; the manifest hash seals the set."
+BASIS_AR = "الأدلة مجمّعة من المستندات المسجلة في نظام المشتريات الذكي. كل مكوّن مُوقّع بـ SHA-256، وتوقيع القائمة يجمعها."
 
 
 def _jsonable(value):  # noqa: ANN001, ANN202

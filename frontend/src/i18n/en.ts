@@ -1,7 +1,7 @@
 import type ar from "./ar";
 
 const en: typeof ar = {
-  app: { name: "Smart Procurement", tagline: "Request to payment, fully transparent", by: "by Mantiq Technologies", loading: "Loading Smart Procurement…" },
+  app: { name: "Smart Procurement", tagline: "Request to payment, fully transparent", by: "by MANTIQ Technologies", loading: "Loading Smart Procurement…" },
   nav: {
     primary: "Primary navigation",
     open: "Open navigation",
@@ -147,7 +147,7 @@ const en: typeof ar = {
     mfaTitle: "Two-factor verification",
     mfaCode: "Verification code",
     mfaVerify: "Verify",
-    demoHint: "Demo environment: use the seeded credentials documented in the runbook.",
+    demoHint: "Demo environment with fictional data — every demo account uses the password Mantiq!Demo2026: manager@nile.example.com (Procurement Manager), buyer@nile.example.com (Buyer), finance@nile.example.com (Finance Approver), storekeeper@nile.example.com (Warehouse).",
     sso: "Sign in with your company",
     ssoSlug: "Company code",
     unavailable: "The server did not answer, so your session could not be checked. Nothing was signed out. Retry when the connection is back.",

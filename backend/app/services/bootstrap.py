@@ -401,7 +401,7 @@ async def bootstrap(session: AsyncSession, *, force: bool = False, demo: bool | 
     report: dict = {"created": [], "tenants": [], "generated_passwords": {}}
 
     await seed_reference_data(session)
-    platform = await ensure_tenant(session, name="Mantiq Technologies", slug="mantiq",
+    platform = await ensure_tenant(session, name="MANTIQ Technologies", slug="mantiq",
                                    kind="platform", plan_code="enterprise", locale="en")
     report["tenants"].append({"slug": platform.slug, "name": platform.name, "kind": platform.kind})
 

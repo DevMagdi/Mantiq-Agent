@@ -49,7 +49,7 @@ async def generate_invoice(session: AsyncSession, tenant: Tenant) -> Invoice:
     await session.flush()
     gateway = registry.resolve("payment")
     result = await gateway.create_invoice(amount=str(amount), currency=invoice.currency,
-                                          reference=invoice.number, description="ProcureAI subscription")
+                                          reference=invoice.number, description="Smart Procurement subscription")
     if result.ok and result.status == "paid":
         invoice.status = "paid"
         invoice.paid_at = datetime.now(UTC)

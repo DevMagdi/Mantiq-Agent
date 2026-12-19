@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     argon2_memory_cost: int = 65536
     argon2_parallelism: int = 4
     public_base_url: str = "http://localhost:5173"
-    app_name: str = "ProcureAI"
+    app_name: str = "Smart Procurement"
     app_env: str = "dev"  # dev | staging | prod
     api_prefix: str = "/api/v1"
     secret_key: str = ""

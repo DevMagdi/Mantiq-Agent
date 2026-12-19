@@ -481,6 +481,24 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
                                    user_id=users["requester"].id)
     await session.flush()
 
+    # A decision waiting on someone. The approvals inbox is the screen a procurement manager
+    # opens first, and it opened empty: every seeded approval had already been decided. The best
+    # verified offer on the open RFQ goes forward on the two-step chain the tenant already carries,
+    # one step for the manager and one for finance.
+    offers3 = list((await session.execute(
+        select(Offer).where(Offer.rfq_id == rfq3.id)
+    )).scalars().all())
+    if offers3:
+        leader = min(offers3, key=lambda o: o.subtotal)
+        leader.status = "selected"
+        submitted = _ago(hours=18)
+        for step, role in ((1, "procurement_manager"), (2, "finance_approver")):
+            session.add(Approval(tenant_id=tenant.id, rfq_id=rfq3.id, offer_id=leader.id,
+                                 chain_id=chain.id if chain else None, step_no=step,
+                                 approver_role=role, approver_id=users[role].id, status="pending",
+                                 amount=leader.subtotal, currency="EGP", created_at=submitted))
+        await session.flush()
+
     tenant.settings = {**(tenant.settings or {}), "demo_seeded": True,
                        "demo_seeded_at": datetime.now(UTC).isoformat()}
     session.add(tenant)

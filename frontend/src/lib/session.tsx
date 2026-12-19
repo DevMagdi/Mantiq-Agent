@@ -94,8 +94,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // from the previous identity - the API refuses the data, but the screen can show what the
     // previous user was allowed to see.
     queryClient.clear();
-    setUser(result.user);
-    setStatus("authenticated");
+    // The sign-in payload carries the identity; the route guard reads the permission list,
+    // which only /auth/me returns. Without this fetch the first screen after sign-in refuses
+    // access until the visitor reloads.
+    await refreshUser();
     return { mfa: false };
   }, []);
 
@@ -109,8 +111,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
       tokenStore.set(result.access_token);
       queryClient.clear();
-      setUser(result.user);
-      setStatus("authenticated");
+    // The sign-in payload carries the identity; the route guard reads the permission list,
+    // which only /auth/me returns. Without this fetch the first screen after sign-in refuses
+    // access until the visitor reloads.
+      await refreshUser();
       setChallenge(null);
     },
     [challenge],

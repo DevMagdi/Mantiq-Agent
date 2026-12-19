@@ -276,7 +276,7 @@ def po_pdf(html: str, po: PurchaseOrder, *, tenant=None, rfq=None, supplier=None
     usable = right - left
 
     pdf.setTitle(f"{L('purchase_order')} {po.code}")
-    pdf.setAuthor("Mantiq Technologies")
+    pdf.setAuthor("MANTIQ Technologies")
     pdf.setSubject(L("purchase_order"))
 
     def page_footer() -> None:

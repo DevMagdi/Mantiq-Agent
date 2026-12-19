@@ -1,4 +1,4 @@
-"""ProcureAI API application."""
+"""Smart Procurement API application."""
 from __future__ import annotations
 
 import logging
@@ -53,7 +53,7 @@ def _assert_supported_database() -> None:
 
 
 async def lifespan(app: FastAPI):
-    log.info("starting ProcureAI api env=%s", settings.app_env)
+    log.info("starting Smart Procurement api env=%s", settings.app_env)
     _assert_supported_database()
     # Provider credentials are part of "can this process serve traffic": in staging/production a
     # missing Twilio/LLM/SMTP credential stops the boot with an actionable message instead of
@@ -110,10 +110,10 @@ def create_app(*, accounting_enabled: bool | None = None) -> FastAPI:
     Tests build an isolated instance to prove exactly that.
     """
     application = FastAPI(
-        title="ProcureAI API",
+        title="Smart Procurement API",
         version="1.0.0",
         description=(
-            "AI procurement agent platform by Mantiq Technologies. The system never commits the buyer "
+            "AI procurement agent platform by MANTIQ Technologies. The system never commits the buyer "
             "to a purchase without explicit human approval."
         ),
         lifespan=lifespan,

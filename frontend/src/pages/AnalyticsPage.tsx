@@ -84,7 +84,7 @@ export default function AnalyticsPage() {
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => void api.download("/api/v1/analytics/export", "procureai-analytics.xlsx").catch(() => toast.push("Export failed", "danger"))}
+              onClick={() => void api.download("/api/v1/analytics/export", "smart-procurement-analytics.xlsx").catch(() => toast.push("Export failed", "danger"))}
             >
               <Download className="size-4" aria-hidden /> {t("analytics.export")}
             </button>

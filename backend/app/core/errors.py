@@ -72,7 +72,7 @@ class PolicyViolation(AppError):
 def _problem(request: Request, status_code: int, code: str, detail: str, extra: dict | None = None) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None) or str(uuid.uuid4())
     body = {
-        "type": f"https://procureai.mantiq.tech/errors/{code}",
+        "type": f"https://mantiq.tech/smart-procurement/errors/{code}",
         "title": code.replace("_", " ").title(),
         "status": status_code,
         "detail": detail,

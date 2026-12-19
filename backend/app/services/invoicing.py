@@ -373,8 +373,8 @@ def suggest_payment(*, invoice: SupplierInvoice, po: PurchaseOrder, supplier: Su
 
     terms = (rfq.payment_terms if rfq and rfq.payment_terms else "") or "As per purchase order"
     reasons.append({"code": "HUMAN_APPROVAL",
-                    "text_en": "A human approves and executes the payment; ProcureAI only recommends.",
-                    "text_ar": "الموافقة والتنفيذ بشريان؛ ProcureAI يقدم التوصية فقط."})
+                    "text_en": "A human approves and executes the payment; Smart Procurement only recommends.",
+                    "text_ar": "الموافقة والتنفيذ بشريان؛ نظام المشتريات الذكي يقدم التوصية فقط."})
     return {
         "method": method,
         "method_label_en": method.replace("_", " ").title(),
