@@ -224,7 +224,26 @@ async def refresh(session: AsyncSession, refresh_token: str, *, user_agent: str 
     row = (await session.execute(
         select(RefreshSession).where(RefreshSession.jti == payload.get("jti"))
     )).scalar_one_or_none()
-    if not row or row.revoked_at or row.tenant_id != tenant_id or row.user_id != payload.get("sub"):
+    if row and row.revoked_at:
+        # A token that was already spent has come back. That is the signature of a stolen session
+        # being replayed, so the whole family goes: every live session of this user is revoked, and
+        # the person is asked to sign in again on a new one. Refusing only the spent token would
+        # leave the thief holding a working session of their own.
+        revoked = 0
+        for other in (await session.execute(
+            select(RefreshSession).where(RefreshSession.user_id == row.user_id,
+                                         RefreshSession.revoked_at.is_(None))
+        )).scalars().all():
+            other.revoked_at = datetime.now(UTC)
+            revoked += 1
+        await audit(session, tenant_id=tenant_id, action="auth.refresh_reuse", actor_type="user",
+                    actor_id=row.user_id, actor_label=row.user_id, entity_type="refresh_session",
+                    entity_id=row.id, after={"revoked_sessions": revoked}, ip=ip)
+        # Committed here, not left to the caller: the refusal below raises, and a refusal that rolls
+        # back would revoke nothing while telling the user their session is gone.
+        await session.commit()
+        raise Unauthorized("Session revoked. Please sign in again.")
+    if not row or row.tenant_id != tenant_id or row.user_id != payload.get("sub"):
         raise Unauthorized("Session revoked. Please sign in again.")
     if row.expires_at < datetime.now(UTC).replace(tzinfo=row.expires_at.tzinfo):
         raise Unauthorized("Session expired. Please sign in again.")

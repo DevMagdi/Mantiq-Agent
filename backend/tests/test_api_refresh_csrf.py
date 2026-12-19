@@ -73,8 +73,38 @@ async def test_the_spent_refresh_token_stops_working_after_a_rotation(client):
     assert fresh and fresh != spent, "a rotation must hand back a new refresh token"
 
     # Put the spent token back and try it again, with a valid CSRF pair for the request itself.
+    # The jar is cleared first: a client that keeps the fresh cookie would send that one instead and
+    # the replay would pass on a token that was never spent, which is what this test is not about.
+    client.cookies.clear()
     client.cookies.set(REFRESH_COOKIE, spent, path="/api/v1/auth")
-    replay = await client.post("/api/v1/auth/refresh",
-                               headers={"x-csrf-token": client.cookies.get(CSRF_COOKIE) or csrf})
+    client.cookies.set(CSRF_COOKIE, csrf, path="/")
+    replay = await client.post("/api/v1/auth/refresh", headers={"x-csrf-token": csrf})
     assert replay.status_code == 401, replay.text
     assert "revoked" in replay.json()["detail"].lower()
+
+
+async def test_reusing_a_spent_token_revokes_the_whole_session_family(client):
+    """A replay means someone else may hold this session, so every live session of the user goes.
+
+    Refusing the spent token alone would leave the thief's own session working: the token that was
+    rotated in the first exchange is still valid, and it is the one an attacker would keep using.
+    """
+    await _login(client)
+    csrf = client.cookies.get(CSRF_COOKIE)
+    spent = client.cookies.get(REFRESH_COOKIE)
+    rotated = await client.post("/api/v1/auth/refresh", headers={"x-csrf-token": csrf})
+    assert rotated.status_code == 200, rotated.text
+    fresh = client.cookies.get(REFRESH_COOKIE)
+
+    client.cookies.clear()
+    client.cookies.set(REFRESH_COOKIE, spent, path="/api/v1/auth")
+    client.cookies.set(CSRF_COOKIE, csrf, path="/")
+    assert (await client.post("/api/v1/auth/refresh", headers={"x-csrf-token": csrf})).status_code == 401
+
+    # The token handed out by the rotation is dead too: the family was revoked, not just the replay.
+    client.cookies.clear()
+    client.cookies.set(REFRESH_COOKIE, fresh, path="/api/v1/auth")
+    client.cookies.set(CSRF_COOKIE, csrf, path="/")
+    after = await client.post("/api/v1/auth/refresh", headers={"x-csrf-token": csrf})
+    assert after.status_code == 401, after.text
+    assert "revoked" in after.json()["detail"].lower()
