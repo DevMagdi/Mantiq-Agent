@@ -25,12 +25,14 @@ def test_the_retired_roles_are_gone():
 def test_buyer_is_the_requester():
     buyer = rbac.permissions_for(["buyer"])
     # He raises the need and follows it.
-    assert {"pr:read", "pr:create", "pr:update", "rfq:read", "po:read"} <= buyer
+    assert {"pr:read", "pr:create", "pr:update", "po:read"} <= buyer
     # And he signs for what the warehouse physically received.
     assert "receipt:confirm" in buyer
     # He does not source: no supplier, no offer, no comparison, no negotiation.
     for permission in ("supplier:read", "offer:read", "comparison:read",
-                       "negotiation:read", "negotiation:send", "cost:read", "ledger:read"):
+                       "negotiation:read", "negotiation:send", "cost:read", "ledger:read",
+                       # The RFQ detail names the invited suppliers and their offers.
+                       "rfq:read"):
         assert permission not in buyer, f"the buyer / requester must not hold {permission}"
 
 

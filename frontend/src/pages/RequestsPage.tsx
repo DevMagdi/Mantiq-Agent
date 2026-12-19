@@ -133,8 +133,8 @@ export default function RequestsPage() {
           detail.data ? (
             <div className="flex items-center justify-between gap-2">
               <Badge tone={detail.data.status === "ready" ? "ok" : "warn"}>{t(`requests.statuses.${detail.data.status}`)}</Badge>
-              {/* Sourcing is procurement's job: a requester holds pr:create and rfq:read but not
-                  rfq:create, so offering them this button took them into a drawer that answered 403
+              {/* Sourcing is procurement's job: the buyer / requester holds pr:create and never
+                  rfq:read or rfq:create, so offering them this button took them into a drawer that answered 403
                   on save. The action appears only for someone who can actually create the RFQ. */}
               {detail.data.status === "ready" && can(PERM.rfqCreate) ? (
                 <button

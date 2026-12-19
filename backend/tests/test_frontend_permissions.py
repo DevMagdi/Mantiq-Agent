@@ -31,7 +31,7 @@ def test_the_buyer_cannot_reach_governance_screens():
     # The UI hides /approvals and /activity for this role, so no request may be fired at them.
     for permission in ("approval:read", "audit:read"):
         assert permission not in allowed, f"the buyer / requester must not hold {permission}"
-    for permission in ("pr:read", "rfq:read", "po:read"):
+    for permission in ("pr:read", "po:read"):
         assert permission in allowed, f"the buyer / requester needs {permission} to use the app"
 
 

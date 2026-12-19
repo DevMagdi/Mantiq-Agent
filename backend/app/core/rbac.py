@@ -103,7 +103,7 @@ ALL_PERMISSIONS: dict[str, str] = {
 #: `ledger:read`. Who we buy from, and for how much, is not this role's business — and the API is
 #: what enforces that, not the screen.
 BUYER_REQUESTER = {
-    "pr:read", "pr:create", "pr:update", "pr:verify", "rfq:read", "po:read", "receipt:confirm",
+    "pr:read", "pr:create", "pr:update", "pr:verify", "po:read", "receipt:confirm",
     "comment:create", "settings:read",
     # The assistant answers "where is my request?" without exposing anything else.
     "assistant:use",
