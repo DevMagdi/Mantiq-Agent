@@ -1,3 +1,5 @@
+import i18n from "@/i18n";
+import { setErrorTranslator } from "@/lib/api";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,6 +10,9 @@ import { AuthProvider } from "./lib/session";
 import { queryClient } from "./lib/query";
 import { ToastProvider } from "./components/ui";
 import "./styles/index.css";
+
+// Errors raised anywhere in the app are answered in the language the reader is in.
+setErrorTranslator((key) => i18n.t(key));
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -155,7 +155,12 @@ async def start_approval(rfq_id: str, payload: RequestApprovalIn,
         # No amount from the client: the chain approves what the named offers commit, which is the same
         # number the award will check itself against.
         offers, _foreign = await offers_for_award(ctx.session, ctx.tenant, rfq, payload.offer_ids)
-        declared = await award_commitment(ctx.session, ctx.tenant, rfq, offers)
+        # A split award commits the shares, not the whole quotes: deriving the amount from the full
+        # offers would refuse the very amount the award will record.
+        shares = {str(entry.get("offer_id")): numbers.parse_decimal(entry.get("share"))
+                  for entry in payload.split if entry.get("offer_id") and entry.get("share")}
+        declared = await award_commitment(ctx.session, ctx.tenant, rfq, offers,
+                                          {k: v for k, v in shares.items() if v is not None} or None)
     approvals_rows = await request_approval(ctx.session, ctx.tenant, rfq, offer_ids=payload.offer_ids,
                                             amount=declared, requested_by=ctx.user_id,
                                             split=payload.split)

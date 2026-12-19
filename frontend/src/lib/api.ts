@@ -175,13 +175,59 @@ export const api = {
   },
 };
 
+/** A translator, registered once by the i18n bootstrap so this module stays free of it. */
+type Translator = (key: string) => string;
+let translate: Translator | null = null;
+
+export function setErrorTranslator(fn: Translator | null): void {
+  translate = fn;
+}
+
+/**
+ * The API's own `detail` is English, and it was reaching Arabic screens verbatim - the sign-in
+ * screen answered a wrong password with "Invalid email or password". The error's `code` is the
+ * stable half of the payload, so a known code is answered in the reader's language and an unknown
+ * one still falls back to what the server said.
+ */
+const CODE_KEYS: Record<string, string> = {
+  unauthorized: "errors.codes.unauthorized",
+  forbidden: "errors.codes.forbidden",
+  not_found: "errors.codes.notFound",
+  notfound: "errors.codes.notFound",
+  conflict: "errors.codes.conflict",
+  validation_failed: "errors.codes.validation",
+  validation_error: "errors.codes.validation",
+  unprocessable_entity: "errors.codes.validation",
+  rate_limited: "errors.codes.rateLimited",
+  internal_error: "errors.codes.server",
+};
+
+function translated(key: string): string | null {
+  if (!translate) return null;
+  const text = translate(key);
+  return text && text !== key ? text : null;
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
+    const known = CODE_KEYS[String(error.code).toLowerCase()];
+    if (known) {
+      const text = translated(known);
+      if (text) return text;
+    }
     if (error.details.errors?.length) {
+      const fields = error.details.errors.map((e) => e.field ?? "").filter(Boolean).join(" · ");
+      const text = translated("errors.codes.validation");
+      if (text) return fields ? `${text} (${fields})` : text;
       return error.details.errors.map((e) => e.message ?? e.field ?? "").filter(Boolean).join(" · ");
     }
     return error.message;
   }
-  if (error instanceof Error) return error.message;
-  return "Unexpected error";
+  if (error instanceof Error) {
+    // A failed fetch never reaches the server, so there is no code to translate.
+    const network = translated("errors.codes.network");
+    if (network && /fetch|network|load failed|connection/i.test(error.message)) return network;
+    return error.message;
+  }
+  return translated("errors.codes.unexpected") ?? "Unexpected error";
 }

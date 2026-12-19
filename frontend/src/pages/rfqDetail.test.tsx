@@ -291,6 +291,62 @@ describe("rfq detail", () => {
     expect(within(bar).getByText(/Suez Metal Works/)).toBeTruthy();
   });
 
+  it("awards different shares to different suppliers and asks for approval once", async () => {
+    mockApiVariant({
+      comparison: {
+        columns: [
+          ...comparison.columns,
+          { ...comparison.columns[0], offer_id: "o2", supplier_id: "s2", supplier_name: "Delta Steel",
+            supplier_name_ar: "دلتا للصلب", tco_total: "12000.0000", rank: 2, is_best_value: false },
+        ],
+      },
+    });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    fireEvent.mouseDown(tabAt(1));
+    fireEvent.click(tabAt(1));
+    // The split is a mode of the same bar, not a second screen: the manager switches it on, gives
+    // each supplier a share, and the request that goes to the chain names those shares.
+    const split = await screen.findByRole("button", { name: /ترسية مجزأة/ });
+    fireEvent.click(split);
+    const inputs = await screen.findAllByLabelText(/النسبة %/);
+    expect(inputs.length).toBeGreaterThanOrEqual(2);
+    fireEvent.change(inputs[0]!, { target: { value: "40" } });
+    fireEvent.change(inputs[1]!, { target: { value: "60" } });
+    const request = screen.getByRole("button", { name: /طلب اعتماد/ });
+    await waitFor(() => expect((request as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(request);
+    await waitFor(() => expect(apiMock.post).toHaveBeenCalled());
+    const [url, body] = apiMock.post.mock.calls.at(-1)!;
+    expect(String(url)).toContain("/request-approval");
+    const payload = body as { offer_ids: string[]; split: { offer_id: string; share: number }[]; amount?: string };
+    expect(payload.split.map((row) => row.share)).toEqual([0.4, 0.6]);
+    expect(payload.offer_ids.length).toBe(2);
+    expect(payload.amount).toBeUndefined();
+  });
+
+  it("refuses a split whose shares add up to more than the whole request", async () => {
+    mockApiVariant({
+      comparison: {
+        columns: [
+          ...comparison.columns,
+          { ...comparison.columns[0], offer_id: "o2", supplier_id: "s2", supplier_name: "Delta Steel",
+            supplier_name_ar: "دلتا للصلب", tco_total: "12000.0000", rank: 2, is_best_value: false },
+        ],
+      },
+    });
+    renderPage();
+    await screen.findByText(/RFQ-2026-00007/);
+    fireEvent.mouseDown(tabAt(1));
+    fireEvent.click(tabAt(1));
+    fireEvent.click(await screen.findByRole("button", { name: /ترسية مجزأة/ }));
+    const inputs = await screen.findAllByLabelText(/النسبة %/);
+    fireEvent.change(inputs[0]!, { target: { value: "70" } });
+    fireEvent.change(inputs[1]!, { target: { value: "60" } });
+    expect(await screen.findByText(/مجموعها ما يزيدش عن 100%/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: /طلب اعتماد/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("offers the award from the details screen, and it opens the comparison", async () => {
     renderPage();
     await screen.findByText(/RFQ-2026-00007/);

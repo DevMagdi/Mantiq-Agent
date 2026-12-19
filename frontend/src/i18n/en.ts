@@ -1,6 +1,19 @@
 import type ar from "./ar";
 
 const en: typeof ar = {
+  errors: {
+    codes: {
+      unauthorized: "The credentials are wrong or the session has ended. Sign in again.",
+      forbidden: "Your role does not hold this permission.",
+      notFound: "That item does not exist or was removed.",
+      conflict: "This action cannot run in the current state.",
+      validation: "Check what you entered: a required field or its format is wrong.",
+      rateLimited: "Too many attempts in a short time. Wait a moment and try again.",
+      network: "The server could not be reached. Check the connection and try again.",
+      server: "The server hit an error. Try again, and tell an administrator if it repeats.",
+      unexpected: "Something unexpected went wrong. Try again.",
+    },
+  },
   app: { name: "Smart Procurement", tagline: "Request to payment, fully transparent", by: "by MANTIQ Technologies", loading: "Loading Smart Procurement…" },
   nav: {
     primary: "Primary navigation",
@@ -246,6 +259,14 @@ const en: typeof ar = {
     timeline: "Timeline",
     recommend: "Recommend",
     requestApproval: "Request approval",
+    awardMode: "Award method",
+    awardSingle: "Single winner",
+    awardSplit: "Split award",
+    awardSplitHint: "Give each supplier a share of every line. A split award issues one purchase order per awarded supplier; the single-winner path stays as it is.",
+    share: "Share %",
+    splitShare: "Share value",
+    splitTotal: "Total shares",
+    splitInvalid: "Each share must be above zero and the total no more than 100%.",
     download: "Download",
     columns: { draft: "Draft", sent: "Sent", replied: "Replied", negotiating: "Negotiating", closed: "Closed" },
     fields: {
