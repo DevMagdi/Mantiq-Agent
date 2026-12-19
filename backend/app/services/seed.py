@@ -495,7 +495,8 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
     )).scalars().all())
     if offers3:
         leader = min(offers3, key=lambda o: o.subtotal)
-        leader.status = "selected"
+        # The chain on this RFQ is still open, so nothing has been awarded yet: an offer marked
+        # 'selected' with no purchase order behind it reads as a winner the buyer never chose.
         submitted = _ago(hours=18)
         for step, role in ((1, "procurement_manager"), (2, "finance_approver")):
             # Only the step that is actually waiting is `pending`; the one behind it is `queued`

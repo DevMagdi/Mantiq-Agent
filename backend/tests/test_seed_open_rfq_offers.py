@@ -208,7 +208,13 @@ async def test_the_seeded_timeline_runs_forwards(db) -> None:
         for approval in (await db.execute(
             select(Approval).where(Approval.rfq_id == rfq.id)
         )).scalars().all():
-            assert approval.decided_at is not None
+            if approval.status in {"queued", "pending"}:
+                # A step behind the one that is waiting has not been decided, and says so.
+                assert approval.decided_at is None, (
+                    f"{rfq.code}: an undecided step carries a decision")
+                continue
+            assert approval.decided_at is not None, (
+                f"{rfq.code}: step {approval.step_no} is {approval.status} with no decision")
             assert approval.decided_at >= rfq.sent_at, \
                 f"{rfq.code}: an approval was decided before the RFQ went out"
             if rfq.closed_at is not None:
