@@ -253,11 +253,11 @@ export default function LoginPage() {
               {`${t("auth.demoPassword")}: `}
               <span className="font-medium text-ink" dir="ltr">{DEMO_PASSWORD}</span>
             </p>
-            <ul className="mt-2 grid gap-x-4 gap-y-1 text-2xs text-ink-muted sm:grid-cols-2">
+            <ul className="mt-2 grid gap-y-0.5 text-2xs text-ink-muted">
               {DEMO_ACCOUNTS.map((account) => (
-                <li key={account.email} className="flex min-w-0 items-baseline justify-between gap-2">
-                  <span className="truncate" dir="ltr" title={account.email}>{account.email}</span>
-                  <span className="shrink-0 text-ink-subtle">{t(account.role)}</span>
+                <li key={account.email} className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2">
+                  <span className="break-all" dir="ltr">{account.email}</span>
+                  <span className="text-ink-subtle">{t(account.role)}</span>
                 </li>
               ))}
             </ul>
