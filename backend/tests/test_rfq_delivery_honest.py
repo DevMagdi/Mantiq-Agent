@@ -191,7 +191,7 @@ async def test_an_rfq_invitation_leaves_the_process_with_its_document():
 
 
 # ------------------------------------------------------------------ nothing configured
-async def test_without_a_mailbox_every_surface_says_not_sent(client, buyer):
+async def test_without_a_mailbox_every_surface_says_not_sent(client, buyer, manager):
     async with bound_session(slug="nile") as session:
         scene = await _scene(session)
         await _clear_sender(session)
@@ -242,7 +242,7 @@ async def test_without_a_mailbox_every_surface_says_not_sent(client, buyer):
         rfq_id = scene["rfq"].id
 
     # ... and the API payloads carry the same answer, not the intent.
-    channels = await client.get(f"/api/v1/rfqs/{rfq_id}/channels", headers=buyer["headers"])
+    channels = await client.get(f"/api/v1/rfqs/{rfq_id}/channels", headers=manager["headers"])
     assert channels.status_code == 200, channels.text
     body = channels.json()
     assert body["email"]["configured"] is False
@@ -251,7 +251,7 @@ async def test_without_a_mailbox_every_surface_says_not_sent(client, buyer):
     assert row["delivery_outcome"] == "not_configured"
     assert row["delivery_error"]
 
-    messages = await client.get(f"/api/v1/rfqs/{rfq_id}/messages", headers=buyer["headers"])
+    messages = await client.get(f"/api/v1/rfqs/{rfq_id}/messages", headers=manager["headers"])
     item = messages.json()["items"][0]
     assert item["status"] == "not_sent" and item["delivery_status"] == "not_configured"
     assert item["delivery"]["outcome"] == "not_configured"
@@ -259,7 +259,7 @@ async def test_without_a_mailbox_every_surface_says_not_sent(client, buyer):
 
 
 # ------------------------------------------------------------------ a dead server
-async def test_a_dead_smtp_port_records_failed_with_the_reason(client, buyer):
+async def test_a_dead_smtp_port_records_failed_with_the_reason(client, buyer, manager):
     async with bound_session(slug="nile") as session:
         scene = await _scene(session)
         await _clear_sender(session)
@@ -285,7 +285,7 @@ async def test_a_dead_smtp_port_records_failed_with_the_reason(client, buyer):
         assert "sent" not in {stage.get("stage") for stage in (scene["rfq"].stage_history or [])}
         rfq_id = scene["rfq"].id
 
-    channels = await client.get(f"/api/v1/rfqs/{rfq_id}/channels", headers=buyer["headers"])
+    channels = await client.get(f"/api/v1/rfqs/{rfq_id}/channels", headers=manager["headers"])
     row = channels.json()["items"][0]
     assert row["comm_status"] == "failed"
     assert row["delivery_outcome"] == "failed"

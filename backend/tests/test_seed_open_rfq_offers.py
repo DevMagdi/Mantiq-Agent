@@ -263,11 +263,11 @@ async def test_a_selected_offer_is_an_award_with_a_purchase_order(db) -> None:
 # --------------------------------------------------------------------------------------------
 # 6. The screens the demo opens: the comparison endpoint and the suppliers' master data.
 # --------------------------------------------------------------------------------------------
-async def test_the_comparison_endpoint_ranks_the_seeded_offers(client, buyer, db) -> None:
+async def test_the_comparison_endpoint_ranks_the_seeded_offers(client, buyer, manager, db) -> None:
     rfq = next(rfq for rfq in await _seeded_rfqs(db)
                if rfq.code == DEMO_OPEN_CODE and rfq.status in IN_FLIGHT)
 
-    response = await client.get(f"/api/v1/rfqs/{rfq.id}/comparison", headers=buyer["headers"])
+    response = await client.get(f"/api/v1/rfqs/{rfq.id}/comparison", headers=manager["headers"])
 
     assert response.status_code == 200, response.text
     body = response.json()

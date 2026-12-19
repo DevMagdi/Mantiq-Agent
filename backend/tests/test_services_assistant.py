@@ -135,7 +135,9 @@ async def test_the_assistant_can_draft_a_request_but_never_submits_it():
 async def test_supplier_communications_answers_come_from_the_inbox_and_are_cited():
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        result = await _ask(session, tenant, "buyer@nile.example.com",
+        # The correspondence belongs to the sourcing role; the buyer is the requester and holds no
+        # inbox, so the question is asked by the manager and refused for the buyer.
+        result = await _ask(session, tenant, "manager@nile.example.com",
                             "Show me the WhatsApp conversations with suppliers")
         assert result["intent"] == "supplier_communications"
         assert result["blocked_code"] == ""
@@ -212,7 +214,11 @@ async def test_recommendation_needs_the_comparison_permission():
                           currency="EGP", subtotal=Decimal("21000"), status="received"))
         await session.flush()
 
-        allowed = await _ask(session, tenant, "buyer@nile.example.com",
+        refused = await _ask(session, tenant, "buyer@nile.example.com",
+                             f"Which supplier do you recommend for {rfq.code}?")
+        assert refused["blocked_code"] == "ASSISTANT_PERMISSION", (
+            "the buyer holds no comparison permission, so no recommendation")
+        allowed = await _ask(session, tenant, "manager@nile.example.com",
                              f"Which supplier do you recommend for {rfq.code}?")
         assert allowed["intent"] == "recommendation"
         assert allowed["blocked_code"] == ""

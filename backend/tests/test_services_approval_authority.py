@@ -146,7 +146,7 @@ async def test_an_approver_with_no_configured_limit_is_refused():
         await session.rollback()
 
 
-async def test_the_buyer_cannot_approve_the_award_they_buy():
+async def test_the_buyer_cannot_approve_the_award_they_buy(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
@@ -195,7 +195,7 @@ async def test_the_requester_cannot_approve_their_own_requisition():
         await session.rollback()
 
 
-async def test_a_delegate_can_decide_and_everyone_else_still_cannot():
+async def test_a_delegate_can_decide_and_everyone_else_still_cannot(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)

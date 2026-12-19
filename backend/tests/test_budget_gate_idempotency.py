@@ -67,8 +67,7 @@ async def test_submitting_twice_records_one_commitment_with_enforcement_off(clie
     assert await _committed(fixture["budget_id"]) == Decimal("2000.0000")
 
 
-async def test_submit_then_rfq_records_one_commitment_with_enforcement_off(client, requester, buyer,
-                                                                          monkeypatch):
+async def test_submit_then_rfq_records_one_commitment_with_enforcement_off(client, requester, buyer, monkeypatch, manager):
     fixture = await _prepared(client, requester, monkeypatch, enforcement=False)
     assert (await client.post(f"/api/v1/requests/{fixture['pr_id']}/submit",
                               headers=requester["headers"])).status_code == 200
@@ -89,8 +88,7 @@ async def test_submitting_twice_records_one_commitment_with_enforcement_on(clien
     assert await _committed(fixture["budget_id"]) == Decimal("2000.0000")
 
 
-async def test_submit_then_rfq_records_one_commitment_with_enforcement_on(client, requester, buyer,
-                                                                         monkeypatch):
+async def test_submit_then_rfq_records_one_commitment_with_enforcement_on(client, requester, buyer, monkeypatch, manager):
     fixture = await _prepared(client, requester, monkeypatch, enforcement=True)
     assert (await client.post(f"/api/v1/requests/{fixture['pr_id']}/submit",
                               headers=requester["headers"])).status_code == 200

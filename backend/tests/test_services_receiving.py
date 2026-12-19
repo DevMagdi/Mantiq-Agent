@@ -322,7 +322,7 @@ async def test_receipt_received_at_is_stored_timezone_aware():
         await session.rollback()
 
 
-async def test_rfq_target_price_is_carried_into_the_po_via_the_offer():
+async def test_rfq_target_price_is_carried_into_the_po_via_the_offer(manager):
     """Regression: the award carries the offer's prices into the purchase order it issues.
 
     This used to read whichever purchase order happened to be in the database and return early when

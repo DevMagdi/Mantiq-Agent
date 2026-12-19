@@ -65,7 +65,7 @@ def test_the_administrator_approves_everything():
     assert admin == set(rbac.ALL_PERMISSIONS) - {"platform:tenants", "platform:impersonate"}
 
 
-def test_the_layers_are_ordered():
+async def test_the_layers_are_ordered(manager):
     """Each layer sees at least what the layer below it sees, and no more of the supplier record."""
     manager = rbac.permissions_for(["procurement_manager"])
     buyer = rbac.permissions_for(["buyer"])

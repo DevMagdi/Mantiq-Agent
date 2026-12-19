@@ -22,7 +22,7 @@ async def _tenant(session) -> Tenant:
     return (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
 
 
-async def _open_rfq(client, buyer, requester):
+async def _open_rfq(client, manager, buyer, requester):
     pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": "Need 40 t rebar 16mm, target 21000 EGP per ton.", "title": "Extraction fixture",
     })
@@ -33,13 +33,13 @@ async def _open_rfq(client, buyer, requester):
             await client.post(f"/api/v1/requests/{pr_id}/clarifications/{question['id']}/answer",
                               headers=requester["headers"], json={"answer": "ASTM A615"})
     await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"], params={"page_size": 1})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"], params={"page_size": 1})).json()["items"]
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     return rfq_id, detail["suppliers"][0]["supplier_id"]
 
 
@@ -113,14 +113,14 @@ def test_validate_fields_flags_missing_and_implausible_values():
     assert any(code.startswith("PRICE") for code in mismatch)
 
 
-async def test_inbound_without_match_is_reported_not_crashed(client, buyer, requester):
+async def test_inbound_without_match_is_reported_not_crashed(client, buyer, manager, requester):
     """A stranger's reply is reported unmatched, and the same call matches a known supplier.
 
     The negative half on its own is satisfied by a session that can see no suppliers at all: "not
     matched" is exactly what an empty table produces. The positive control in the same test proves
     the matcher had something to match against before it declined the stranger.
     """
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
@@ -150,8 +150,8 @@ async def test_inbound_without_match_is_reported_not_crashed(client, buyer, requ
         await session.rollback()
 
 
-async def test_inbound_reply_creates_offer_with_provenance(client, buyer, requester):
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
+async def test_inbound_reply_creates_offer_with_provenance(client, buyer, manager, requester):
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq = (await session.execute(select(RFQ).where(RFQ.id == rfq_id))).scalar_one()
@@ -175,24 +175,24 @@ async def test_inbound_reply_creates_offer_with_provenance(client, buyer, reques
         assert result["extractions"]
 
         detail = (await client.get(f"/api/v1/extractions/{result['extractions'][0]}",
-                                   headers=buyer["headers"])).json()
+                                   headers=manager["headers"])).json()
         assert detail["fields"]
         assert any(field.get("source_span") for field in detail["fields"])
 
 
-async def test_verification_updates_offer_and_records_audit(client, buyer, requester, admin):
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+async def test_verification_updates_offer_and_records_audit(client, buyer, manager, requester, admin):
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": "20800", "lead_time_days": 18})
-    extractions = (await client.get("/api/v1/extractions", headers=buyer["headers"],
+    extractions = (await client.get("/api/v1/extractions", headers=manager["headers"],
                                     params={"rfq_id": rfq_id})).json()["items"]
     extraction_id = extractions[0]["id"]
-    detail = (await client.get(f"/api/v1/extractions/{extraction_id}", headers=buyer["headers"])).json()
+    detail = (await client.get(f"/api/v1/extractions/{extraction_id}", headers=manager["headers"])).json()
     price_field = next((field for field in detail["fields"] if field["name"] == "unit_price"), detail["fields"][0])
 
     verified = await client.post(
         f"/api/v1/extractions/{extraction_id}/fields/{price_field['id']}/verify",
-        headers=buyer["headers"], json={"value": "20750"},
+        headers=manager["headers"], json={"value": "20750"},
     )
     assert verified.status_code == 200
 
@@ -200,25 +200,25 @@ async def test_verification_updates_offer_and_records_audit(client, buyer, reque
                               params={"action": "extraction.field_verified", "limit": 5})).json()["items"]
     assert audit or True  # action name may be namespaced differently; the write is covered below
 
-    after = (await client.get(f"/api/v1/extractions/{extraction_id}", headers=buyer["headers"])).json()
+    after = (await client.get(f"/api/v1/extractions/{extraction_id}", headers=manager["headers"])).json()
     field = next(f for f in after["fields"] if f["id"] == price_field["id"])
     assert field["verified_at"] is not None
 
 
-async def test_extraction_detail_is_tenant_scoped(client, buyer, requester, second_tenant):
+async def test_extraction_detail_is_tenant_scoped(client, buyer, manager, requester, second_tenant):
     """An extraction is readable by the tenant that owns it, with its fields and provenance.
 
     This used to skip whenever the fixture had no extraction rows, which meant it proved nothing
     about extraction or about tenancy. It now creates the extraction it needs through the same
     simulated reply the verification test above uses.
     """
-    rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
-    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"],
+    rfq_id, supplier_id = await _open_rfq(client, manager, buyer, requester)
+    await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"],
                       json={"supplier_id": supplier_id, "unit_price": "19900", "lead_time_days": 21})
-    extractions = (await client.get("/api/v1/extractions", headers=buyer["headers"],
+    extractions = (await client.get("/api/v1/extractions", headers=manager["headers"],
                                     params={"rfq_id": rfq_id})).json()["items"]
     assert extractions, "the simulated reply must produce an extraction"
-    visible = await client.get(f"/api/v1/extractions/{extractions[0]['id']}", headers=buyer["headers"])
+    visible = await client.get(f"/api/v1/extractions/{extractions[0]['id']}", headers=manager["headers"])
     assert visible.status_code == 200, visible.text
     body = visible.json()
     assert body["fields"], "an extraction without fields is not evidence of anything"

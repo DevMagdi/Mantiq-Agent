@@ -30,7 +30,7 @@ async def _tenant(session) -> Tenant:
     return (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
 
 
-async def _open_rfq_with_token(client, buyer, requester) -> tuple[str, str, dict]:
+async def _open_rfq_with_token(client, manager, buyer, requester) -> tuple[str, str, dict]:
     """Drive the real lifecycle until a dispatched RFQ has a public form token."""
     pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": "Need 20 t rebar 16mm, target 21000 EGP per ton.", "title": "Portal fixture",
@@ -58,12 +58,12 @@ async def _open_rfq_with_token(client, buyer, requester) -> tuple[str, str, dict
                              email=f"portal.{uuid.uuid4().hex[:8]}@example.com", phone="")
         await session.commit()
         supplier = {"id": own.id, "name": own.name}
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [supplier["id"]], "deadline_days": 7,
     })
     assert rfq.status_code in {200, 201}, rfq.text
     rfq_id = rfq.json()["id"]
-    dispatched = await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
+    dispatched = await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
     assert dispatched.status_code in {200, 201}, dispatched.text
 
     async with bound_session(slug="nile") as session:
@@ -73,8 +73,8 @@ async def _open_rfq_with_token(client, buyer, requester) -> tuple[str, str, dict
         return row.token, rfq_id, {"id": supplier["id"], "name": supplier["name"]}
 
 
-async def test_public_form_renders_and_accepts_a_quote(client, buyer, requester):
-    token, _rfq_id, _supplier = await _open_rfq_with_token(client, buyer, requester)
+async def test_public_form_renders_and_accepts_a_quote(client, buyer, manager, requester):
+    token, _rfq_id, _supplier = await _open_rfq_with_token(client, manager, buyer, requester)
     view = await client.get(f"/api/v1/public/form/{token}")
     assert view.status_code == 200, view.text
     body = view.json()
@@ -96,13 +96,13 @@ async def test_public_form_renders_and_accepts_a_quote(client, buyer, requester)
     assert payload["extraction_id"]
 
     detail = await client.get(f"/api/v1/extractions/{payload['extraction_id']}",
-                              headers=buyer["headers"])
+                              headers=manager["headers"])
     assert detail.status_code == 200
     assert detail.json()["fields"], "structured submission must be extracted into fields"
 
 
-async def test_public_form_requires_at_least_one_priced_line(client, buyer, requester):
-    token, _rfq_id, _supplier = await _open_rfq_with_token(client, buyer, requester)
+async def test_public_form_requires_at_least_one_priced_line(client, buyer, manager, requester):
+    token, _rfq_id, _supplier = await _open_rfq_with_token(client, manager, buyer, requester)
     empty = await client.post(f"/api/v1/public/form/{token}", json={"lines": []})
     assert empty.status_code in {400, 422}, empty.text
     zero = await client.post(f"/api/v1/public/form/{token}", json={
@@ -116,10 +116,10 @@ async def test_public_form_requires_at_least_one_priced_line(client, buyer, requ
     assert bad_currency.status_code in {400, 422}, bad_currency.text
 
 
-async def test_public_form_rejects_unknown_expired_and_closed_tokens(client, buyer, requester):
+async def test_public_form_rejects_unknown_expired_and_closed_tokens(client, buyer, manager, requester):
     assert (await client.get("/api/v1/public/form/not-a-real-token")).status_code == 404
 
-    token, rfq_id, _supplier = await _open_rfq_with_token(client, buyer, requester)
+    token, rfq_id, _supplier = await _open_rfq_with_token(client, manager, buyer, requester)
     async with bound_session(slug="nile") as session:
         row = (await session.execute(select(WebFormToken).where(WebFormToken.token == token))).scalar_one()
         row.expires_at = datetime.now(UTC) - timedelta(hours=1)
@@ -137,8 +137,8 @@ async def test_public_form_rejects_unknown_expired_and_closed_tokens(client, buy
     assert closed.status_code in {400, 409, 422}, closed.text
 
 
-async def test_public_form_neutralises_injected_instructions(client, buyer, requester):
-    token, _rfq_id, _supplier = await _open_rfq_with_token(client, buyer, requester)
+async def test_public_form_neutralises_injected_instructions(client, buyer, manager, requester):
+    token, _rfq_id, _supplier = await _open_rfq_with_token(client, manager, buyer, requester)
     view = (await client.get(f"/api/v1/public/form/{token}")).json()
     hostile = await client.post(f"/api/v1/public/form/{token}", json={
         "currency": view["rfq"]["currency"],
@@ -155,7 +155,7 @@ async def test_public_form_neutralises_injected_instructions(client, buyer, requ
         assert rfq.status != "awarded", "injected text must never move commercial state"
 
 
-async def test_public_form_upload_is_refused_rather_than_priced(client, buyer, requester):
+async def test_public_form_upload_is_refused_rather_than_priced(client, buyer, manager, requester):
     """The upload route used to answer 200 and record a quote with every line at price 1.
 
     It read the file, checked its size and dropped it — nothing was stored — while the line validator
@@ -163,7 +163,7 @@ async def test_public_form_upload_is_refused_rather_than_priced(client, buyer, r
     endpoint answered, which is how that shipped. It now asserts the refusal and the absence of the
     invented quote; storing and parsing the file is a service change, written up separately.
     """
-    token, rfq_id, _supplier = await _open_rfq_with_token(client, buyer, requester)
+    token, rfq_id, _supplier = await _open_rfq_with_token(client, manager, buyer, requester)
     async with bound_session(slug="nile") as session:
         before = int((await session.execute(
             select(func.count()).select_from(Offer).where(Offer.rfq_id == rfq_id))).scalar_one())

@@ -24,22 +24,22 @@ async def _requisition(client, requester, manager) -> str:
     return pr
 
 
-async def _suppliers(client, buyer) -> list[str]:
-    rows = (await client.get("/api/v1/suppliers", headers=buyer["headers"], params={"page_size": 3})).json()["items"]
+async def _suppliers(client, manager, buyer) -> list[str]:
+    rows = (await client.get("/api/v1/suppliers", headers=manager["headers"], params={"page_size": 3})).json()["items"]
     return [r["id"] for r in rows[:2]]
 
 
 async def test_a_second_live_rfq_is_refused_and_a_replacement_supersedes(client, buyer, requester, manager):
     pr = await _requisition(client, requester, manager)
-    sup = await _suppliers(client, buyer)
-    first = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={"pr_id": pr, "supplier_ids": sup})
+    sup = await _suppliers(client, manager, buyer)
+    first = await client.post("/api/v1/rfqs", headers=manager["headers"], json={"pr_id": pr, "supplier_ids": sup})
     assert first.status_code == 201, first.text
-    twin = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={"pr_id": pr, "supplier_ids": sup})
+    twin = await client.post("/api/v1/rfqs", headers=manager["headers"], json={"pr_id": pr, "supplier_ids": sup})
     assert twin.status_code == 409
     body = twin.json()
     assert body["code"] == "rfq_already_open" and body["open_rfq_code"] == first.json()["code"]
 
-    replacement = await client.post("/api/v1/rfqs", headers=buyer["headers"],
+    replacement = await client.post("/api/v1/rfqs", headers=manager["headers"],
                                     json={"pr_id": pr, "supplier_ids": sup, "supersede": True})
     assert replacement.status_code == 201, replacement.text
     async with bound_session(slug="nile") as session:
@@ -52,8 +52,8 @@ async def test_a_second_live_rfq_is_refused_and_a_replacement_supersedes(client,
 
 async def test_a_finished_rfq_does_not_block_a_new_one(client, buyer, manager, requester):
     pr = await _requisition(client, requester, manager)
-    sup = await _suppliers(client, buyer)
-    first = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={"pr_id": pr, "supplier_ids": sup})
+    sup = await _suppliers(client, manager, buyer)
+    first = await client.post("/api/v1/rfqs", headers=manager["headers"], json={"pr_id": pr, "supplier_ids": sup})
     assert (await client.post(f"/api/v1/rfqs/{first.json()['id']}/close", headers=manager["headers"])).status_code == 200
-    again = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={"pr_id": pr, "supplier_ids": sup})
+    again = await client.post("/api/v1/rfqs", headers=manager["headers"], json={"pr_id": pr, "supplier_ids": sup})
     assert again.status_code == 201, again.text

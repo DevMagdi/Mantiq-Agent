@@ -212,7 +212,7 @@ async def test_service_level_escalation_marks_overdue():
         await session.rollback()
 
 
-async def test_finalize_award_issues_a_po_and_closes_the_rfq():
+async def test_finalize_award_issues_a_po_and_closes_the_rfq(manager):
     """The human-approved award is the only path to a purchase order (no autonomous issue)."""
     from app.db.models.entities import Offer, PurchaseOrder, User
 

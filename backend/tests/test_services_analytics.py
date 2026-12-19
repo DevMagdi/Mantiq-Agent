@@ -80,33 +80,33 @@ async def test_spend_breakdown_totals_are_consistent():
         await session.rollback()
 
 
-async def test_price_trends_and_forecast_endpoints(client, buyer):
-    trends = await client.get("/api/v1/analytics/trends", headers=buyer["headers"], params={"item_key": "30102400"})
+async def test_price_trends_and_forecast_endpoints(client, buyer, manager):
+    trends = await client.get("/api/v1/analytics/trends", headers=manager["headers"], params={"item_key": "30102400"})
     assert trends.status_code == 200
-    forecast = await client.get("/api/v1/analytics/forecast", headers=buyer["headers"],
+    forecast = await client.get("/api/v1/analytics/forecast", headers=manager["headers"],
                                 params={"item_key": "30102400"})
     assert forecast.status_code == 200
     assert "points" in forecast.json()
-    kpis = await client.get("/api/v1/analytics/kpis", headers=buyer["headers"], params={"days": 30})
+    kpis = await client.get("/api/v1/analytics/kpis", headers=manager["headers"], params={"days": 30})
     assert kpis.status_code == 200
     assert kpis.json()["period_days"] == 30
 
 
-async def test_savings_by_buyer_and_exports(client, buyer):
-    savings = await client.get("/api/v1/analytics/savings-by-buyer", headers=buyer["headers"])
+async def test_savings_by_buyer_and_exports(client, buyer, manager):
+    savings = await client.get("/api/v1/analytics/savings-by-buyer", headers=manager["headers"])
     assert savings.status_code == 200
     assert isinstance(savings.json()["items"], list)
 
-    export = await client.get("/api/v1/analytics/export", headers=buyer["headers"])
+    export = await client.get("/api/v1/analytics/export", headers=manager["headers"])
     assert export.status_code == 200
     assert export.content[:2] == b"PK", "the analytics export must be a real xlsx (zip) container"
 
-    usage_export = await client.get("/api/v1/billing/usage-export", headers=buyer["headers"])
+    usage_export = await client.get("/api/v1/billing/usage-export", headers=manager["headers"])
     assert usage_export.status_code in {200, 403}
 
 
-async def test_dashboard_payload_contract(client, buyer):
-    resp = await client.get("/api/v1/dashboard", headers=buyer["headers"])
+async def test_dashboard_payload_contract(client, buyer, manager):
+    resp = await client.get("/api/v1/dashboard", headers=manager["headers"])
     assert resp.status_code == 200
     body = resp.json()
     for key in ("kpis", "spend", "price_trends", "forecast", "recent_rfqs"):
@@ -155,9 +155,9 @@ async def test_report_excel_is_a_valid_workbook():
         await session.rollback()
 
 
-async def test_analytics_are_tenant_isolated(client, second_tenant, buyer):
+async def test_analytics_are_tenant_isolated(client, second_tenant, buyer, manager):
     """A buyer must never see another tenant's spend through analytics."""
-    resp = await client.get("/api/v1/analytics/spend", headers=buyer["headers"])
+    resp = await client.get("/api/v1/analytics/spend", headers=manager["headers"])
     assert resp.status_code == 200
     assert second_tenant.slug == "isolation-co"
     items = resp.json()["by_supplier"]

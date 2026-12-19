@@ -254,7 +254,7 @@ async def test_an_over_long_name_is_refused_by_the_schema_not_the_database(clien
     assert ok.status_code == 200, ok.text
 
 
-async def test_the_mfa_cycle_can_store_its_encrypted_secret(client, buyer):
+async def test_the_mfa_cycle_can_store_its_encrypted_secret(client, buyer, manager):
     """`totp_secret` holds the wrapped secret (80 characters) in a varchar(64) column.
 
     The enrolment endpoint wrote it and PostgreSQL refused, so MFA setup answered 500 and no user

@@ -74,10 +74,8 @@ def test_a_list_that_cannot_be_read_is_not_a_pass(monkeypatch, tmp_path) -> None
     assert hits == []
 
 
-async def test_a_supplier_created_without_a_list_is_marked_not_screened(
-    client, buyer, db, no_list
-) -> None:
-    response = await client.post("/api/v1/suppliers", headers=buyer["headers"],
+async def test_a_supplier_created_without_a_list_is_marked_not_screened(client, buyer, db, no_list, manager) -> None:
+    response = await client.post("/api/v1/suppliers", headers=manager["headers"],
                                  json={"name": "Cairo Pipes & Fittings", "country": "EG"})
     assert response.status_code == 201, response.text
     assert response.json()["sanctions_status"] == SANCTIONS_NOT_CONFIGURED

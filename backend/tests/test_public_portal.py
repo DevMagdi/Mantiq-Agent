@@ -10,12 +10,13 @@ from tenant_db import bound_session, tenant_id_for
 from app.db.models.entities import RFQ, Supplier, WebFormToken
 
 
-async def _form_token(client, buyer) -> str:
-    rfqs = await client.get("/api/v1/rfqs", headers=buyer["headers"])
+async def _form_token(client, manager) -> str:
+    """The sourcing record is the manager's; the portal token is minted off it."""
+    rfqs = await client.get("/api/v1/rfqs", headers=manager["headers"])
     open_rfqs = [row for row in rfqs.json()["items"] if row["status"] not in {"closed", "cancelled"}]
     # The tokens belong to the buyer's tenant: an unbound session sees none of them, which reads
     # exactly like "this RFQ has no form token" and turned every test in this file into a 404.
-    async with bound_session(buyer["user"]["tenant"]["id"]) as session:
+    async with bound_session(manager["user"]["tenant"]["id"]) as session:
         for rfq_row in open_rfqs:
             token = (await session.execute(
                 select(WebFormToken).where(WebFormToken.rfq_id == rfq_row["id"]).limit(1)
@@ -25,8 +26,8 @@ async def _form_token(client, buyer) -> str:
     return ""
 
 
-async def test_public_form_requires_no_auth_and_shows_lines(client, buyer) -> None:
-    token = await _form_token(client, buyer)
+async def test_public_form_requires_no_auth_and_shows_lines(client, buyer, manager) -> None:
+    token = await _form_token(client, manager)
     assert token
     resp = await client.get(f"/api/v1/public/form/{token}")
     assert resp.status_code == 200, resp.text
@@ -36,8 +37,8 @@ async def test_public_form_requires_no_auth_and_shows_lines(client, buyer) -> No
     assert "supplier" in body
 
 
-async def test_public_form_submission_creates_offer_pending_review(client, buyer) -> None:
-    token = await _form_token(client, buyer)
+async def test_public_form_submission_creates_offer_pending_review(client, buyer, manager) -> None:
+    token = await _form_token(client, manager)
     resp = await client.post(f"/api/v1/public/form/{token}", json={
         "currency": "EGP",
         "lead_time_days": 7,
@@ -50,13 +51,13 @@ async def test_public_form_submission_creates_offer_pending_review(client, buyer
     assert body["extraction_id"] and body["offer_id"]
     assert body["needs_review"] is True
     # A public submission must never silently become a verified offer.
-    extractions = await client.get("/api/v1/extractions", headers=buyer["headers"])
+    extractions = await client.get("/api/v1/extractions", headers=manager["headers"])
     rows = [row for row in extractions.json()["items"] if row["id"] == body["extraction_id"]]
     assert rows and rows[0]["status"] in {"parsed", "needs_review"}
 
 
-async def test_public_form_rejects_invalid_payloads(client, buyer) -> None:
-    token = await _form_token(client, buyer)
+async def test_public_form_rejects_invalid_payloads(client, buyer, manager) -> None:
+    token = await _form_token(client, manager)
     empty = await client.post(f"/api/v1/public/form/{token}", json={"lines": []})
     assert empty.status_code == 422
     bad_price = await client.post(f"/api/v1/public/form/{token}", json={

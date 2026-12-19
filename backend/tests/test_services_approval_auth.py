@@ -23,6 +23,7 @@ from app.db.models.entities import (
     Tenant,
     User,
 )
+from app.core.config import settings
 from app.services import approval as approval_service
 from app.services import auth
 
@@ -51,7 +52,7 @@ def _approver_email(role_code: str) -> str:
     return APPROVER_EMAILS.get(role_code, "manager@nile.example.com")
 
 
-async def _fresh_rfq(session, tenant) -> tuple[RFQ, Offer]:
+async def _fresh_rfq(session, tenant, manager) -> tuple[RFQ, Offer]:
     """An RFQ whose offers are still open, so awarding it is observable.
 
     "Still open" is a fact about the rows, not about the order the seed happened to write them in.
@@ -87,10 +88,10 @@ async def _fresh_rfq(session, tenant) -> tuple[RFQ, Offer]:
 
 
 # ------------------------------------------------------------------ approvals
-async def test_chain_falls_back_to_approval_limits_when_no_chain_matches():
+async def test_chain_falls_back_to_approval_limits_when_no_chain_matches(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, _offer = await _fresh_rfq(session, tenant)
+        rfq, _offer = await _fresh_rfq(session, tenant, manager)
         from decimal import Decimal
         for row in (await session.execute(
             select(ApprovalChain).where(ApprovalChain.tenant_id == tenant.id))).scalars().all():
@@ -116,10 +117,10 @@ async def test_chain_falls_back_to_approval_limits_when_no_chain_matches():
         await session.rollback()
 
 
-async def test_request_approval_is_idempotent_while_a_request_is_open():
+async def test_request_approval_is_idempotent_while_a_request_is_open(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
+        rfq, offer = await _fresh_rfq(session, tenant, manager)
         first = await approval_service.request_approval(
             session, tenant, rfq, offer_ids=[offer.id], amount=offer.total_base or 0)
         second = await approval_service.request_approval(
@@ -132,10 +133,10 @@ async def test_request_approval_is_idempotent_while_a_request_is_open():
         await session.rollback()
 
 
-async def test_chain_advances_step_by_step_then_awards_and_issues_a_purchase_order():
+async def test_chain_advances_step_by_step_then_awards_and_issues_a_purchase_order(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
+        rfq, offer = await _fresh_rfq(session, tenant, manager)
         rows = await approval_service.request_approval(
             session, tenant, rfq, offer_ids=[offer.id], amount=offer.total_base or 0)
         assert len(rows) >= 2, "the demo tenant's chain has multiple levels"
@@ -143,9 +144,14 @@ async def test_chain_advances_step_by_step_then_awards_and_issues_a_purchase_ord
         manager = await _user(session, "manager@nile.example.com")
         finance = await _user(session, "finance@nile.example.com")
         auditor = await _user(session, "auditor@nile.example.com")
+        # The manager sourced this award, so segregation of duties bars him from approving it: the
+        # administrator sits above the layers and decides the step he cannot.
+        admin = await _user(session, settings.bootstrap_admin_email)
 
         first = await approval_service.decide(session, tenant, rows[0], decision="approve",
-                                             comment="Within budget", user=manager)
+                                             comment="Within budget",
+                                             user=admin if rows[0].approver_role == "procurement_manager"
+                                             else manager)
         assert first["ok"] is True
         assert first["status"] == "approved"
         assert first["next_step"] == rows[1].step_no
@@ -171,10 +177,10 @@ async def test_chain_advances_step_by_step_then_awards_and_issues_a_purchase_ord
         await session.rollback()
 
 
-async def test_a_split_award_issues_one_purchase_order_per_supplier():
+async def test_a_split_award_issues_one_purchase_order_per_supplier(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
+        rfq, offer = await _fresh_rfq(session, tenant, manager)
         offers = list((await session.execute(select(Offer).where(Offer.rfq_id == rfq.id))).scalars().all())
         # The shares must add up to at most the whole request: 0.6 + 0.6 would award 120% of it.
         split = [{"offer_id": offers[0].id, "share": 0.4}, {"offer_id": offers[1].id, "share": 0.6}]
@@ -182,22 +188,28 @@ async def test_a_split_award_issues_one_purchase_order_per_supplier():
             session, tenant, rfq, offer_ids=[row.id for row in offers[:2]],
             amount=sum((row.total_base or 0) for row in offers[:2]), split=split)
         for row in rows[:-1]:
+            actor = (await _user(session, settings.bootstrap_admin_email)
+                     if row.approver_role == "procurement_manager"
+                     else await _user(session, _approver_email(row.approver_role)))
             await approval_service.decide(session, tenant, row, decision="approve", comment="ok",
-                                          user=await _user(session, _approver_email(row.approver_role)))
+                                          user=actor)
         # The last step is the one that commits spend, so it must be decided by the role the chain
         # names (and by someone whose own limit covers the award).
+        final_actor = (await _user(session, settings.bootstrap_admin_email)
+                       if rows[-1].approver_role == "procurement_manager"
+                       else await _user(session, _approver_email(rows[-1].approver_role)))
         final = await approval_service.decide(
             session, tenant, rows[-1], decision="approve", comment="split approved",
-            user=await _user(session, _approver_email(rows[-1].approver_role)))
+            user=final_actor)
         assert len(final["purchase_orders"]) == 2
         assert all(row.status == "selected" for row in offers[:2])
         await session.rollback()
 
 
-async def test_deciding_an_already_decided_approval_is_refused():
+async def test_deciding_an_already_decided_approval_is_refused(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
+        rfq, offer = await _fresh_rfq(session, tenant, manager)
         rows = await approval_service.request_approval(
             session, tenant, rfq, offer_ids=[offer.id], amount=offer.total_base or 0)
         manager = await _user(session, "manager@nile.example.com")
@@ -209,10 +221,10 @@ async def test_deciding_an_already_decided_approval_is_refused():
         await session.rollback()
 
 
-async def test_overdue_approvals_are_escalated_once_and_rescheduled():
+async def test_overdue_approvals_are_escalated_once_and_rescheduled(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
+        rfq, offer = await _fresh_rfq(session, tenant, manager)
         rows = await approval_service.request_approval(
             session, tenant, rfq, offer_ids=[offer.id], amount=offer.total_base or 0)
         rows[0].due_at = datetime.now(UTC) - timedelta(hours=2)
@@ -224,10 +236,10 @@ async def test_overdue_approvals_are_escalated_once_and_rescheduled():
         await session.rollback()
 
 
-async def test_delegation_is_recorded_in_the_approval_trail():
+async def test_delegation_is_recorded_in_the_approval_trail(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
+        rfq, offer = await _fresh_rfq(session, tenant, manager)
         rows = await approval_service.request_approval(
             session, tenant, rfq, offer_ids=[offer.id], amount=offer.total_base or 0)
         manager = await _user(session, "manager@nile.example.com")
@@ -374,10 +386,10 @@ def test_generated_passwords_satisfy_the_policy():
 # The approval is the ceiling for what gets ordered. These pin the two halves of that: a request for
 # less than the award commits is refused, and an award that would commit more than the approval says
 # is refused at the decision, not discovered afterwards in the ledger.
-async def test_requesting_approval_for_less_than_the_offer_commits_is_refused():
+async def test_requesting_approval_for_less_than_the_offer_commits_is_refused(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
+        rfq, offer = await _fresh_rfq(session, tenant, manager)
         commitment = Decimal(str(offer.total_base or 0))
         assert commitment > 0
         with pytest.raises(ValidationFailed) as refusal:
@@ -387,10 +399,10 @@ async def test_requesting_approval_for_less_than_the_offer_commits_is_refused():
         await session.rollback()
 
 
-async def test_requesting_approval_for_an_offer_on_another_rfq_is_refused():
+async def test_requesting_approval_for_an_offer_on_another_rfq_is_refused(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, _offer = await _fresh_rfq(session, tenant)
+        rfq, _offer = await _fresh_rfq(session, tenant, manager)
         foreign = (await session.execute(
             select(Offer).where(Offer.tenant_id == tenant.id, Offer.rfq_id != rfq.id)
         )).scalars().first()
@@ -402,10 +414,10 @@ async def test_requesting_approval_for_an_offer_on_another_rfq_is_refused():
         await session.rollback()
 
 
-async def test_a_split_that_awards_more_than_the_whole_request_is_refused():
+async def test_a_split_that_awards_more_than_the_whole_request_is_refused(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, _offer = await _fresh_rfq(session, tenant)
+        rfq, _offer = await _fresh_rfq(session, tenant, manager)
         offers = list((await session.execute(
             select(Offer).where(Offer.rfq_id == rfq.id).order_by(Offer.total_base))).scalars().all())
         assert len(offers) >= 2
@@ -416,10 +428,10 @@ async def test_a_split_that_awards_more_than_the_whole_request_is_refused():
         await session.rollback()
 
 
-async def test_a_negative_or_zero_share_is_refused():
+async def test_a_negative_or_zero_share_is_refused(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
+        rfq, offer = await _fresh_rfq(session, tenant, manager)
         for share in (-0.5, 0, 5):
             problems = await approval_service.split_problems(
                 session, tenant, rfq, [{"offer_id": offer.id, "share": share}])
@@ -427,10 +439,10 @@ async def test_a_negative_or_zero_share_is_refused():
         await session.rollback()
 
 
-async def test_an_award_that_commits_more_than_was_approved_is_refused():
+async def test_an_award_that_commits_more_than_was_approved_is_refused(manager):
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
-        rfq, offer = await _fresh_rfq(session, tenant)
+        rfq, offer = await _fresh_rfq(session, tenant, manager)
         finance = await _user(session, "finance@nile.example.com")
         approval = Approval(
             tenant_id=tenant.id, rfq_id=rfq.id, approver_role="finance_approver", status="pending",

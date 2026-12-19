@@ -33,7 +33,7 @@ async def _user(session, email: str) -> User:
     return (await session.execute(select(User).where(User.email == email))).scalar_one()
 
 
-async def test_a_token_carrying_another_tenant_is_refused(client):
+async def test_a_token_carrying_another_tenant_is_refused(client, manager):
     async with SessionLocal() as lookup:
         # The tenant table is the one an unbound session may read (bootstrap and the sign-in lookup
         # need exactly that), and this test needs a tenant other than the one it signs in as.
