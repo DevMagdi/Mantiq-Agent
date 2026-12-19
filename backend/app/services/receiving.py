@@ -175,10 +175,12 @@ def _validate_lines(ordered: list[dict], lines: list[dict],
         remaining = ordered_row["quantity"] - booked
         if accepted > remaining + EPOCH:
             issues.append({"code": "OVER_RECEIPT", "line_no": line_no,
-                           "message": (f"Line {line_no}: accepted {accepted} exceeds the "
-                                       f"{numbers.money(max(remaining, Decimal('0')))} still outstanding "
-                                       f"on an order of {ordered_row['quantity']} "
-                                       f"({numbers.money(booked)} already received).")})
+                           # Quantities, not money: no thousands separators and no forced four
+                           # decimals, so the three numbers in one sentence read the same way.
+                           "message": (f"Line {line_no}: accepted {numbers.plain(accepted)} exceeds the "
+                                       f"{numbers.plain(max(remaining, Decimal('0')))} still outstanding "
+                                       f"on an order of {numbers.plain(ordered_row['quantity'])} "
+                                       f"({numbers.plain(booked)} already received).")})
             continue
         cleaned.append({
             "line_no": line_no,

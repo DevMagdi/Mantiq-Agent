@@ -8,7 +8,7 @@ import {
   type SortingState,
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, ChevronsUpDown, Search } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "./ui";
 
@@ -61,8 +61,10 @@ export function DataTable<T>({
     globalFilterFn: "includesString",
   });
 
-  // `table` is re-created by TanStack whenever data/sorting/filter change.
-  const rows = useMemo(() => table.getRowModel().rows, [table]);
+  // `table` is a stable instance in TanStack v8, so memoising its row model on `[table]` pinned the
+  // first render's rows: sorting and the search box moved the state and the table never moved with
+  // it. Ask for the row model on each render instead.
+  const rows = table.getRowModel().rows;
 
   return (
     <div className="flex min-h-0 flex-col">
