@@ -87,14 +87,14 @@ async def _open_rfq(client, buyer, requester) -> tuple[str, str]:
             await client.post(f"/api/v1/requests/{pr_id}/clarifications/{question['id']}/answer",
                               headers=requester["headers"], json={"answer": "ASTM A615"})
     await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })
     rfq_id = rfq.json()["id"]
-    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=buyer["headers"], json={})
-    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch", headers=manager["headers"], json={})
+    detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     return rfq_id, detail["suppliers"][0]["supplier_id"]
 
 
@@ -172,7 +172,7 @@ def test_distinct_offers_finds_both_options_and_ignores_a_converted_aside():
 
 
 # --- the four containment rules ------------------------------------------------------------
-async def test_invented_price_never_becomes_an_offer(client, buyer, requester, model_says):
+async def test_invented_price_never_becomes_an_offer(client, buyer, manager, requester, model_says):
     """The bench's signature-block message: the model invented price/qty from a phone number."""
     rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
     model_says({"unit_price": {"value": "10.50", "confidence": 0.9},
@@ -199,7 +199,7 @@ async def test_invented_price_never_becomes_an_offer(client, buyer, requester, m
     assert Decimal(rejected.value) == Decimal("10.50"), "the human still sees what the model claimed"
 
 
-async def test_invented_quantity_is_dropped_while_a_grounded_price_survives(client, buyer, requester,
+async def test_invented_quantity_is_dropped_while_a_grounded_price_survives(client, buyer, manager, requester,
                                                                             model_says):
     rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
     model_says({"unit_price": {"value": "20500", "confidence": 0.9},
@@ -218,7 +218,7 @@ async def test_invented_quantity_is_dropped_while_a_grounded_price_survives(clie
     assert result["offers"], "a grounded price still produces an offer"
 
 
-async def test_no_price_and_no_quantity_creates_no_offer(client, buyer, requester, model_says):
+async def test_no_price_and_no_quantity_creates_no_offer(client, buyer, manager, requester, model_says):
     rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
     model_says({})
     result = await _ingest(rfq_id, supplier_id, NO_OFFER_TEXT, "llm-safety-empty")
@@ -230,7 +230,7 @@ async def test_no_price_and_no_quantity_creates_no_offer(client, buyer, requeste
     assert row.needs_review is True
 
 
-async def test_two_currencies_make_the_offer_currency_ambiguous(client, buyer, requester, model_says):
+async def test_two_currencies_make_the_offer_currency_ambiguous(client, buyer, manager, requester, model_says):
     rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
     model_says({"unit_price": {"value": "21000", "confidence": 0.55},
                 "currency": {"value": "EGP", "confidence": 0.55},
@@ -250,7 +250,7 @@ async def test_two_currencies_make_the_offer_currency_ambiguous(client, buyer, r
     assert await _offers_for(rfq_id) == []
 
 
-async def test_two_offers_in_one_reply_are_both_surfaced(client, buyer, requester, model_says):
+async def test_two_offers_in_one_reply_are_both_surfaced(client, buyer, manager, requester, model_says):
     rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
     model_says({"unit_price": {"value": "20800", "confidence": 0.9},
                 "currency": {"value": "EGP", "confidence": 0.9},
@@ -266,7 +266,7 @@ async def test_two_offers_in_one_reply_are_both_surfaced(client, buyer, requeste
     assert float(fields["offer_2_unit_price"].confidence) < extraction.LOW_CONFIDENCE
 
 
-async def test_a_clean_grounded_reply_is_not_flagged(client, buyer, requester, model_says):
+async def test_a_clean_grounded_reply_is_not_flagged(client, buyer, manager, requester, model_says):
     rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
     model_says({"unit_price": {"value": "20500", "confidence": 0.9},
                 "currency": {"value": "EGP", "confidence": 0.9},
@@ -284,7 +284,7 @@ async def test_a_clean_grounded_reply_is_not_flagged(client, buyer, requester, m
     assert offer.subtotal >= 20500  # unit price carried through at the requested quantity
 
 
-async def test_a_human_supplied_price_creates_the_offer_and_is_audited(client, buyer, requester, admin,
+async def test_a_human_supplied_price_creates_the_offer_and_is_audited(client, buyer, manager, requester, admin,
                                                                       model_says):
     """The drawer says "fix this"; the human's correction must be able to finish the job."""
     rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
@@ -301,7 +301,7 @@ async def test_a_human_supplied_price_creates_the_offer_and_is_audited(client, b
 
     corrected = await client.post(
         f"/api/v1/extractions/{extraction_id}/fields/{price_field.id}/verify",
-        headers=buyer["headers"], json={"value": "21,500"},
+        headers=manager["headers"], json={"value": "21,500"},
     )
     assert corrected.status_code == 200
     offer_id = corrected.json()["offer_id"]
@@ -318,7 +318,7 @@ async def test_a_human_supplied_price_creates_the_offer_and_is_audited(client, b
     assert any(item.get("entity_id") == offer_id for item in audit["items"]), audit
 
 
-async def test_one_action_sets_the_price_and_the_currency(client, buyer, requester, model_says):
+async def test_one_action_sets_the_price_and_the_currency(client, buyer, manager, requester, model_says):
     """The human picks the currency with the price, in one click, and the offer names them."""
     rfq_id, supplier_id = await _open_rfq(client, buyer, requester)
     model_says({"unit_price": {"value": "21000", "confidence": 0.55},
@@ -334,7 +334,7 @@ async def test_one_action_sets_the_price_and_the_currency(client, buyer, request
 
     corrected = await client.post(
         f"/api/v1/extractions/{extraction_id}/fields/{price_field.id}/verify",
-        headers=buyer["headers"], json={"value": "430", "currency": "USD"},
+        headers=manager["headers"], json={"value": "430", "currency": "USD"},
     )
     assert corrected.status_code == 200
     offer_id = corrected.json()["offer_id"]

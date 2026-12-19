@@ -25,7 +25,7 @@ async def test_an_auditor_cannot_write_through_a_read_permission(client, auditor
         assert resp.status_code == 403, f"{path} must refuse the auditor, got {resp.status_code}: {resp.text[:200]}"
 
 
-async def test_a_buyer_cannot_seal_an_auditor_package(client, buyer):
+async def test_a_buyer_cannot_seal_an_auditor_package(client, buyer, manager):
     """The buyer holds audit_package:read (viewing) and not audit_package:review (the package gate)."""
     resp = await client.post(f"/api/v1/purchase-orders/{MISSING}/audit-package",
                              headers=buyer["headers"], json={"accepted_by": "x"})

@@ -47,9 +47,9 @@ async def _committed(budget_id: str) -> Decimal:
 
 
 async def _create_rfq(client, buyer, pr_id: str) -> None:
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
-    created = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    created = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7,
     })
     assert created.status_code == 201, created.text

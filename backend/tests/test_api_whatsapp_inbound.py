@@ -139,7 +139,7 @@ async def _post_meta(client, payload: dict, *, secret: str = "", headers: dict |
 
 
 # ------------------------------------------------------------------ 1. tenant resolution
-async def test_a_known_phone_number_id_reaches_its_tenant(client, buyer):
+async def test_a_known_phone_number_id_reaches_its_tenant(client, buyer, manager):
     """The payload alone decides the tenant: no header, no default."""
     tenant = await _tenant()
     number_id = f"pnid-{_suffix()}"

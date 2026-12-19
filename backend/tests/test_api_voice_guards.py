@@ -32,7 +32,7 @@ async def test_a_call_the_service_refuses_is_not_a_201(client, manager, buyer):
     assert created.status_code == 201, created.text
     supplier_id = created.json()["id"]
 
-    response = await client.post("/api/v1/voice/calls", headers=buyer["headers"], json={
+    response = await client.post("/api/v1/voice/calls", headers=manager["headers"], json={
         "rfq_id": await _rfq_id(), "supplier_id": supplier_id, "language": "ar-EG", "mode": "ai",
     })
 

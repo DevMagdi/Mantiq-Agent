@@ -35,7 +35,7 @@ def test_the_buyer_cannot_reach_governance_screens():
         assert permission in allowed, f"the buyer / requester needs {permission} to use the app"
 
 
-def test_reviewer_personas_hold_the_post_award_permissions():
+async def test_reviewer_personas_hold_the_post_award_permissions(manager):
     finance = rbac.permissions_for(["finance_approver"])
     assert {"po:read", "invoice:approve", "payment:record", "ledger:read"} <= finance
     # Stores record what arrived; the requester (not the warehouse) confirms the delivery.

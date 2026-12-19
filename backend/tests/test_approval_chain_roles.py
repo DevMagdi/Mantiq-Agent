@@ -24,7 +24,7 @@ WRONG_PERSONA = {"procurement_manager": "finance", "finance_approver": "manager"
 
 async def _chain_to_the_end(client, requester, buyer, manager, personas) -> list[dict]:
     """Take a requisition to a fully approved award, returning the steps as they were decided."""
-    suppliers = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    suppliers = (await client.get("/api/v1/suppliers", headers=manager["headers"],
                                   params={"page_size": 1})).json()["items"]
     created = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": f"Need 4 t rebar 12mm, target 21000 EGP per ton. chain {uuid.uuid4().hex[:6]}",
@@ -40,16 +40,16 @@ async def _chain_to_the_end(client, requester, buyer, manager, personas) -> list
     assert (await client.post(f"/api/v1/requests/{pr_id}/submit",
                               headers=requester["headers"])).status_code in {200, 201}
 
-    rfq = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    rfq = await client.post("/api/v1/rfqs", headers=manager["headers"], json={
         "pr_id": pr_id, "supplier_ids": [suppliers[0]["id"]], "deadline_days": 7})
     assert rfq.status_code in {200, 201}, rfq.text
     rfq_id = rfq.json()["id"]
     assert (await client.post(f"/api/v1/rfqs/{rfq_id}/dispatch",
-                              headers=buyer["headers"], json={})).status_code in {200, 201}
-    assert (await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=buyer["headers"], json={
+                              headers=manager["headers"], json={})).status_code in {200, 201}
+    assert (await client.post(f"/api/v1/rfqs/{rfq_id}/simulate-reply", headers=manager["headers"], json={
         "supplier_id": suppliers[0]["id"], "unit_price": "21000", "lead_time_days": 10,
     })).status_code in {200, 201}
-    rfq_detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=buyer["headers"])).json()
+    rfq_detail = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
     offer_ids = [row["id"] for row in rfq_detail.get("offers", [])] or [
         row.get("offer_id") for row in rfq_detail.get("suppliers", []) if row.get("offer_id")]
     started = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval",
