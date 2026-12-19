@@ -80,7 +80,10 @@ async def test_me_returns_permissions(client, buyer, manager) -> None:
     resp = await client.get("/api/v1/auth/me", headers=buyer["headers"])
     assert resp.status_code == 200
     body = resp.json()
-    assert "rfq:create" in body["permissions"]
+    # The buyer is the requester: he raises the need and never sources, so the sourcing permission
+    # is absent from what the identity endpoint hands his own screen.
+    assert "pr:create" in body["permissions"]
+    assert "rfq:create" not in body["permissions"]
     assert body["email"] == "buyer@nile.example.com"
     assert body["tenant"]["slug"] == "nile"
 

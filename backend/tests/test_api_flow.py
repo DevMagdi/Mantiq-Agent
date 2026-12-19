@@ -175,9 +175,9 @@ async def test_the_buyer_cannot_source(client, buyer, manager) -> None:
     await _resolve_clarifications(client, buyer, pr["id"])
 
     refused = [
-        await client.get("/api/v1/suppliers", headers=manager["headers"]),
-        await client.post("/api/v1/rfqs", headers=manager["headers"], json={"pr_id": pr["id"], "title": "x"}),
-        await client.get("/api/v1/rfqs", headers=manager["headers"]),
+        await client.get("/api/v1/suppliers", headers=buyer["headers"]),
+        await client.post("/api/v1/rfqs", headers=buyer["headers"], json={"pr_id": pr["id"], "title": "x"}),
+        await client.get("/api/v1/rfqs", headers=buyer["headers"]),
     ]
     assert [response.status_code for response in refused] == [403, 403, 403]
 
