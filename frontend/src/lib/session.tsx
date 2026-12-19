@@ -42,37 +42,57 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Dedupe concurrent boots (React StrictMode double-mounts in development). One restore, one /me.
   const refreshUserInFlight = useRef<Promise<void> | null>(null);
+  // Every restore is numbered, and only the newest one may write the session. The boot asks
+  // /auth/me for whatever token the tab held when it loaded; if the visitor signs in before that
+  // answer arrives, the answer is about the token that was just replaced. Letting it land would
+  // either sign the new session straight back out or overwrite it with the old identity, and the
+  // visitor would be left on the login screen until a reload.
+  const restoreGeneration = useRef(0);
+
+  /** Anything still in flight belongs to the session this call is replacing. */
+  const supersedeRestore = useCallback(() => {
+    restoreGeneration.current += 1;
+    refreshUserInFlight.current = null;
+  }, []);
 
   const refreshUser = useCallback(async () => {
     refreshUserInFlight.current ??= (async () => {
+      const generation = ++restoreGeneration.current;
+      const isNewest = () => generation === restoreGeneration.current;
       setStatus("loading");
       try {
         if (!tokenStore.get()) {
           // Anonymous boot: no token and no session cookie — firing /auth/me would only be a
           // doomed 401 in the console. With a cookie but no token, restore silently instead.
           if (!hasCsrfCookie()) {
-            setUser(null);
-            setStatus("anonymous");
+            if (isNewest()) {
+              setUser(null);
+              setStatus("anonymous");
+            }
             return;
           }
           const restored = await refreshSession();
           if (!restored) {
-            setUser(null);
-            setStatus("anonymous");
+            if (isNewest()) {
+              setUser(null);
+              setStatus("anonymous");
+            }
             return;
           }
         }
         const me = await api.get<User>("/api/v1/auth/me");
+        if (!isNewest()) return;
         setUser(me);
         setStatus("authenticated");
       } catch (error) {
+        if (!isNewest()) return;
         setUser(null);
         // Only the API saying "you are not signed in" means signed out. A 5xx, a timeout or an
         // offline browser says nothing about the session, so it must not end it.
         const refused = error instanceof ApiError && (error.status === 401 || error.status === 403);
         setStatus(refused ? "anonymous" : "unavailable");
       } finally {
-        refreshUserInFlight.current = null;
+        if (isNewest()) refreshUserInFlight.current = null;
       }
     })();
     return refreshUserInFlight.current;
@@ -94,12 +114,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // from the previous identity - the API refuses the data, but the screen can show what the
     // previous user was allowed to see.
     queryClient.clear();
+    // The boot's /auth/me may still be running for the token this sign-in just replaced. Retire it
+    // before asking again, so the sign-in is answered by a request for the new token and a late
+    // answer about the old one cannot land on top of it.
+    supersedeRestore();
     // The sign-in payload carries the identity; the route guard reads the permission list,
     // which only /auth/me returns. Without this fetch the first screen after sign-in refuses
     // access until the visitor reloads.
     await refreshUser();
     return { mfa: false };
-  }, []);
+  }, [supersedeRestore, refreshUser]);
 
   const verifyMfa = useCallback(
     async (code: string) => {
@@ -111,13 +135,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
       tokenStore.set(result.access_token);
       queryClient.clear();
+      // Same boundary as a password sign-in: the challenge completed a session that replaces
+      // whatever the boot was still asking about.
+      supersedeRestore();
     // The sign-in payload carries the identity; the route guard reads the permission list,
     // which only /auth/me returns. Without this fetch the first screen after sign-in refuses
     // access until the visitor reloads.
       await refreshUser();
       setChallenge(null);
     },
-    [challenge],
+    [challenge, supersedeRestore, refreshUser],
   );
 
   const logout = useCallback(async () => {
@@ -126,6 +153,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // minute behind a cold start, or hang, and the button looked dead while the dashboard stayed.
     // Send it, then end the session locally either way.
     void api.post("/api/v1/auth/logout").catch(() => undefined);
+    // A restore still in flight must not put the session back after it has been ended.
+    supersedeRestore();
     tokenStore.set(null);
     // The refresh cookie is httpOnly, so the browser cannot delete it here. Deleting the CSRF
     // cookie is enough: a refresh without it is refused, so a reload cannot resurrect the session
@@ -136,7 +165,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryClient.clear();
     setUser(null);
     setStatus("anonymous");
-  }, []);
+  }, [supersedeRestore]);
 
   const can = useCallback(
     (permission: string) => {
