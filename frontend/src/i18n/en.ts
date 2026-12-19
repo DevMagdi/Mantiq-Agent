@@ -259,6 +259,7 @@ const en: typeof ar = {
     timeline: "Timeline",
     recommend: "Recommend",
     requestApproval: "Request approval",
+    moveCard: "Move the request",
     awardMode: "Award method",
     awardSingle: "Single winner",
     awardSplit: "Split award",

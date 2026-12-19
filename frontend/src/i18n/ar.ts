@@ -251,6 +251,7 @@ const ar = {
     timeline: "الخط الزمني",
     recommend: "التوصية",
     requestApproval: "طلب اعتماد",
+    moveCard: "تحريك الطلب",
     awardMode: "طريقة الترسية",
     awardSingle: "فائز واحد",
     awardSplit: "ترسية مجزأة",

@@ -193,6 +193,7 @@ function BoardColumn({ column, label, items, onOpen }: { column: ColumnKey; labe
 }
 
 function DraggableCard({ rfq, onOpen }: { rfq: RFQSummary; onOpen: (id: string) => void }) {
+  const { t } = useTranslation();
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id: rfq.id, data: { rfq } });
   return (
     <div
@@ -205,7 +206,7 @@ function DraggableCard({ rfq, onOpen }: { rfq: RFQSummary; onOpen: (id: string) 
         <button
           type="button"
           className="absolute end-1 top-1 cursor-grab text-ink-subtle opacity-0 transition-opacity group-hover:opacity-100"
-          aria-label="Move"
+          aria-label={t("rfqs.moveCard")}
           {...attributes}
           {...listeners}
         >
