@@ -8,7 +8,6 @@ instead of an exception, a retry where a retry is warranted, and no retry where 
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import socket
 import threading
@@ -101,34 +100,34 @@ def _dead_port() -> int:
 
 
 # --------------------------------------------------------------------- Meta (WhatsApp Cloud API)
-def test_meta_answers_500_and_the_send_is_a_failure_not_a_crash(vendor):
+async def test_meta_answers_500_and_the_send_is_a_failure_not_a_crash(vendor):
     base, server = vendor
     server.behaviour = "500"
     provider = CloudWhatsAppProvider(token="t", phone_id="p", base_url=base)
-    result = asyncio.run(provider.send_text(to="201000000000", body="hello"))
+    result = await provider.send_text(to="201000000000", body="hello")
     assert result.ok is False
     assert "internal" in (result.error or "")
 
 
-def test_meta_answers_html_instead_of_json_and_the_send_is_a_failure(vendor):
+async def test_meta_answers_html_instead_of_json_and_the_send_is_a_failure(vendor):
     base, server = vendor
     server.behaviour = "malformed"
     provider = CloudWhatsAppProvider(token="t", phone_id="p", base_url=base)
-    result = asyncio.run(provider.send_text(to="201000000000", body="hello"))
+    result = await provider.send_text(to="201000000000", body="hello")
     assert result.ok is False, "a body that is not the documented shape must not read as delivered"
 
 
-def test_meta_answers_200_with_no_message_id_and_the_failure_is_visible(vendor):
+async def test_meta_answers_200_with_no_message_id_and_the_failure_is_visible(vendor):
     base, server = vendor
     server.behaviour = "partial"
     provider = CloudWhatsAppProvider(token="t", phone_id="p", base_url=base)
-    result = asyncio.run(provider.send_text(to="201000000000", body="hello"))
+    result = await provider.send_text(to="201000000000", body="hello")
     # A 200 with nothing in it is not proof of delivery: the provider id is empty, and the caller can
     # see that instead of recording a message id it never received.
     assert result.provider_message_id == ""
 
 
-def test_meta_timeout_becomes_a_failed_send(vendor, monkeypatch):
+async def test_meta_timeout_becomes_a_failed_send(vendor, monkeypatch):
     base, server = vendor
     server.behaviour = "slow"
     real_client = __import__("httpx").AsyncClient
@@ -139,86 +138,86 @@ def test_meta_timeout_becomes_a_failed_send(vendor, monkeypatch):
 
     monkeypatch.setattr("app.adapters.whatsapp.httpx.AsyncClient", fast_client)
     provider = CloudWhatsAppProvider(token="t", phone_id="p", base_url=base)
-    result = asyncio.run(provider.send_text(to="201000000000", body="hello"))
+    result = await provider.send_text(to="201000000000", body="hello")
     assert result.ok is False
     assert result.error
 
 
-def test_meta_connection_refused_becomes_a_failed_send():
+async def test_meta_connection_refused_becomes_a_failed_send():
     provider = CloudWhatsAppProvider(token="t", phone_id="p", base_url=f"http://127.0.0.1:{_dead_port()}")
-    result = asyncio.run(provider.send_text(to="201000000000", body="hello"))
+    result = await provider.send_text(to="201000000000", body="hello")
     assert result.ok is False
 
 
 # --------------------------------------------------------------------- Twilio
-def test_twilio_retries_a_500_then_gives_up_with_the_vendor_message(vendor):
+async def test_twilio_retries_a_500_then_gives_up_with_the_vendor_message(vendor):
     base, server = vendor
     server.behaviour = "500"
     provider = TwilioWhatsAppProvider(account_sid="AC1", auth_token="tok", from_number="+10000000000",
                                       base_url=base, max_retries=2)
-    result = asyncio.run(provider.send_text(to="+201000000000", body="hello"))
+    result = await provider.send_text(to="+201000000000", body="hello")
     assert result.ok is False
     assert "500" in (result.error or "")
     assert len(server.hits) == 3, f"expected the initial call plus two retries, saw {len(server.hits)}"
 
 
-def test_twilio_does_not_retry_a_4xx(vendor):
+async def test_twilio_does_not_retry_a_4xx(vendor):
     base, server = vendor
     server.behaviour = "400"
     provider = TwilioWhatsAppProvider(account_sid="AC1", auth_token="tok", from_number="+10000000000",
                                       base_url=base, max_retries=2)
-    result = asyncio.run(provider.send_text(to="+201000000000", body="hello"))
+    result = await provider.send_text(to="+201000000000", body="hello")
     assert result.ok is False
     assert "bad number" in (result.error or "")
     assert len(server.hits) == 1, "a bad number stays bad: retrying it only burns the rate limit"
 
 
-def test_twilio_succeeds_after_a_retry(vendor):
+async def test_twilio_succeeds_after_a_retry(vendor):
     base, server = vendor
     server.behaviour = "flaky"
     provider = TwilioWhatsAppProvider(account_sid="AC1", auth_token="tok", from_number="+10000000000",
                                       base_url=base, max_retries=2)
-    result = asyncio.run(provider.send_text(to="+201000000000", body="hello"))
+    result = await provider.send_text(to="+201000000000", body="hello")
     assert result.ok is True
     assert result.provider_message_id == "SM123"
     assert len(server.hits) == 2
 
 
-def test_twilio_rate_limit_is_retried(vendor):
+async def test_twilio_rate_limit_is_retried(vendor):
     base, server = vendor
     server.behaviour = "429"
     provider = TwilioWhatsAppProvider(account_sid="AC1", auth_token="tok", from_number="+10000000000",
                                       base_url=base, max_retries=1)
-    result = asyncio.run(provider.send_text(to="+201000000000", body="hello"))
+    result = await provider.send_text(to="+201000000000", body="hello")
     assert result.ok is False
     assert len(server.hits) == 2
 
 
-def test_twilio_answers_html_and_post_form_keeps_the_body_as_text(vendor):
+async def test_twilio_answers_html_and_post_form_keeps_the_body_as_text(vendor):
     base, server = vendor
     server.behaviour = "malformed"
-    response = asyncio.run(post_form(f"{base}/x", sid="AC1", token="t", data={"a": "b"}, max_retries=0))
+    response = await post_form(f"{base}/x", sid="AC1", token="t", data={"a": "b"}, max_retries=0)
     assert response.status_code == 200
     assert "raw" in response.body, "a body that is not JSON must be kept, not thrown away"
 
 
-def test_twilio_connection_refused_is_a_value(vendor):
-    response = asyncio.run(post_form(f"http://127.0.0.1:{_dead_port()}/x", sid="AC1", token="t",
-                                     data={"a": "b"}, max_retries=1))
+async def test_twilio_connection_refused_is_a_value(vendor):
+    response = await post_form(f"http://127.0.0.1:{_dead_port()}/x", sid="AC1", token="t",
+                               data={"a": "b"}, max_retries=1)
     assert not response.ok
     assert "Connect" in response.message or "refused" in response.message.lower()
 
 
 # --------------------------------------------------------------------- SMTP
-def test_smtp_to_a_closed_port_is_a_failed_send_not_an_exception():
+async def test_smtp_to_a_closed_port_is_a_failed_send_not_an_exception():
     provider = SmtpEmailProvider(host="127.0.0.1", port=_dead_port(), user="", password="",
                                  sender="no-reply@example.com", use_tls=False)
-    result = asyncio.run(provider.send(to="buyer@example.com", subject="s", body="b"))
+    result = await provider.send(to="buyer@example.com", subject="s", body="b")
     assert result.ok is False
     assert result.error
 
 
-def test_smtp_to_a_server_that_hangs_up_is_a_failed_send():
+async def test_smtp_to_a_server_that_hangs_up_is_a_failed_send():
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen(1)
@@ -232,15 +231,15 @@ def test_smtp_to_a_server_that_hangs_up_is_a_failed_send():
     threading.Thread(target=hang_up, daemon=True).start()
     provider = SmtpEmailProvider(host="127.0.0.1", port=port, user="", password="",
                                  sender="no-reply@example.com", use_tls=False)
-    result = asyncio.run(provider.send(to="buyer@example.com", subject="s", body="b"))
+    result = await provider.send(to="buyer@example.com", subject="s", body="b")
     assert result.ok is False
     assert result.error
 
 
-def test_smtp_verify_reports_the_failure_instead_of_raising():
+async def test_smtp_verify_reports_the_failure_instead_of_raising():
     provider = SmtpEmailProvider(host="127.0.0.1", port=_dead_port(), user="", password="",
                                  sender="no-reply@example.com", use_tls=False)
-    ok, message = asyncio.run(provider.verify())
+    ok, message = await provider.verify()
     assert ok is False
     assert message
 
