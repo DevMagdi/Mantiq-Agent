@@ -104,7 +104,7 @@ export function ApprovalBar({ rfq, offers, onDone }: { rfq: RFQDetail; offers: C
                 const value = shares[offer.offer_id] ?? "";
                 return (
                   <tr key={offer.offer_id}>
-                    <td>{offer.supplier_name}</td>
+                    <td>{lang === "ar" ? offer.supplier_name_ar || offer.supplier_name : offer.supplier_name}</td>
                     <td className="tabular">{money(offer.tco_total, rfq.currency, lang)}</td>
                     <td>
                       <input
@@ -136,7 +136,7 @@ export function ApprovalBar({ rfq, offers, onDone }: { rfq: RFQDetail; offers: C
             <select className="input" value={offerId} onChange={(event) => setOfferId(event.target.value)}>
               {offers.map((offer) => (
                 <option key={offer.offer_id} value={offer.offer_id}>
-                  {offer.supplier_name} — {money(offer.tco_total, rfq.currency, lang)}
+                  {lang === "ar" ? offer.supplier_name_ar || offer.supplier_name : offer.supplier_name} — {money(offer.tco_total, rfq.currency, lang)}
                 </option>
               ))}
             </select>

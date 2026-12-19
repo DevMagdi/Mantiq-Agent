@@ -283,12 +283,12 @@ describe("rfq detail", () => {
     await screen.findByText(/RFQ-2026-00007/);
     fireEvent.mouseDown(tabAt(1));
     fireEvent.click(tabAt(1));
-    expect(await screen.findByText(/مصنع السويس للمعادن/)).toBeTruthy();
+    expect((await screen.findAllByText(/مصنع السويس للمعادن/)).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/10,100/).length).toBeGreaterThan(0);
     // The approval bar is fed the offers the comparison returned; starve it and the bar disappears
     // from the tab with no other symptom.
     const bar = screen.getByRole("combobox");
-    expect(within(bar).getByText(/Suez Metal Works/)).toBeTruthy();
+    expect(within(bar).getAllByText(/مصنع السويس للمعادن/).length).toBeGreaterThan(0);
   });
 
   it("awards different shares to different suppliers and asks for approval once", async () => {
@@ -354,7 +354,7 @@ describe("rfq detail", () => {
     fireEvent.click(award);
     // It lands on the comparison, where the offers and the approval bar are - and the bar keeps its
     // own "Request approval", which is still the only thing that asks for anything.
-    expect(await screen.findByText(/مصنع السويس للمعادن/)).toBeTruthy();
+    expect((await screen.findAllByText(/مصنع السويس للمعادن/)).length).toBeGreaterThan(0);
     expect(screen.getByRole("combobox")).toBeTruthy();
   });
 
@@ -403,7 +403,7 @@ describe("rfq detail", () => {
     expect(apiMock.post).not.toHaveBeenCalled();
     fireEvent.click(ready);
     expect(tabAt(1).getAttribute("aria-selected")).toBe("true");
-    expect(await screen.findByText(/مصنع السويس للمعادن/)).toBeTruthy();
+    expect((await screen.findAllByText(/مصنع السويس للمعادن/)).length).toBeGreaterThan(0);
     // On the comparison itself the action has nowhere to take you, so it steps out of the way and
     // the tab's own Request approval is the only primary action left.
     expect(screen.queryByRole("button", { name: /جاهز للترسية/ })).toBeNull();
