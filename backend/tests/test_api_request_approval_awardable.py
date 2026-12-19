@@ -89,10 +89,10 @@ def test_the_guard_and_the_board_agree_about_which_statuses_are_open():
 
 
 @pytest.mark.parametrize("status", ["closed", "cancelled", "expired"])
-async def test_a_finished_rfq_cannot_start_an_approval_chain(client, buyer, requester, status):
+async def test_a_finished_rfq_cannot_start_an_approval_chain(client, buyer, requester, manager, status):
     rfq_id, offer_id = await _rfq_with_offer(client, buyer, requester, title=f"{status} fixture")
     await _set_rfq_status(rfq_id, status)
-    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
+    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                                  json={"offer_ids": [offer_id]})
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "approval_rfq_not_open"
@@ -100,27 +100,27 @@ async def test_a_finished_rfq_cannot_start_an_approval_chain(client, buyer, requ
     assert await _approval_count(rfq_id) == 0
 
 
-async def test_an_rfq_nobody_answered_cannot_start_a_zero_amount_chain(client, buyer, requester):
+async def test_an_rfq_nobody_answered_cannot_start_a_zero_amount_chain(client, buyer, requester, manager):
     rfq_id, _supplier, _name = await rfq_fixture(client, buyer, requester, title="No answer fixture")
     _CREATED.append(rfq_id)
-    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
+    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                                  json={"offer_ids": ["no-such-offer"]})
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "approval_rfq_has_no_awardable_offer"
     assert await _approval_count(rfq_id) == 0
 
 
-async def test_an_rfq_whose_only_offer_was_rejected_has_nothing_to_award(client, buyer, requester):
+async def test_an_rfq_whose_only_offer_was_rejected_has_nothing_to_award(client, buyer, requester, manager):
     rfq_id, offer_id = await _rfq_with_offer(client, buyer, requester, title="Rejected fixture")
     await _set_offer_status(offer_id, "rejected")
-    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
+    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                                  json={"offer_ids": [offer_id]})
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "approval_rfq_has_no_awardable_offer"
     assert await _approval_count(rfq_id) == 0
 
 
-async def test_an_offer_that_commits_nothing_cannot_be_approved(client, buyer, requester):
+async def test_an_offer_that_commits_nothing_cannot_be_approved(client, buyer, requester, manager):
     """A zero-value quote is not an amount to authorise; the chain would approve no money at all."""
     rfq_id, offer_id = await _rfq_with_offer(client, buyer, requester, title="Zero-value fixture")
     await _set_offer_status(offer_id, "verified")
@@ -130,14 +130,14 @@ async def test_an_offer_that_commits_nothing_cannot_be_approved(client, buyer, r
         offer.total_base = Decimal("0")
         offer.tco_total = Decimal("0")
         await session.commit()
-    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
+    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                                  json={"offer_ids": [offer_id]})
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "approval_offer_commits_nothing"
     assert await _approval_count(rfq_id) == 0
 
 
-async def test_a_rejected_offer_cannot_be_the_one_the_chain_approves(client, buyer, requester):
+async def test_a_rejected_offer_cannot_be_the_one_the_chain_approves(client, buyer, requester, manager):
     """A rejected quote is still a column on the comparison; naming it is not an award."""
     rfq_id, offer_id = await _rfq_with_offer(client, buyer, requester, title="Two offers fixture")
     # A second, live offer, so the RFQ itself has something awardable and the refusal can only be
@@ -152,14 +152,14 @@ async def test_a_rejected_offer_cannot_be_the_one_the_chain_approves(client, buy
         live_id = live.id
     await _set_offer_status(offer_id, "rejected")
 
-    refused = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
+    refused = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                                 json={"offer_ids": [offer_id]})
     assert refused.status_code == 409, refused.text
     assert refused.json()["code"] == "approval_offer_rejected"
     assert await _approval_count(rfq_id) == 0
 
     # The same RFQ, the same buyer, the live offer: the guard refuses the rejected one only.
-    accepted = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
+    accepted = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                                  json={"offer_ids": [live_id]})
     assert accepted.status_code == 200, accepted.text
     assert await _approval_count(rfq_id) > 0

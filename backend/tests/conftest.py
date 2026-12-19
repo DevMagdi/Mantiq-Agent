@@ -466,9 +466,14 @@ async def rfq_fixture(client, buyer, requester, *, title: str = "Route fixture")
                               headers=requester["headers"], json={"answer": "ASTM A615 grade 60"})
     submitted = await client.post(f"/api/v1/requests/{pr_id}/submit", headers=requester["headers"])
     assert submitted.status_code in {200, 201}, submitted.text
-    supplier = (await client.get("/api/v1/suppliers", headers=buyer["headers"],
+    # The supplier directory belongs to procurement: the buyer / requester deliberately has no
+    # supplier:read, so the fixture asks as the manager rather than borrowing the buyer's token.
+    manager = await _login(client, "manager@nile.example.com")
+    manager_headers = {"authorization": f"Bearer {manager['access_token']}"}
+    supplier = (await client.get("/api/v1/suppliers", headers=manager_headers,
                                  params={"page_size": 1})).json()["items"][0]
-    created = await client.post("/api/v1/rfqs", headers=buyer["headers"], json={
+    # Sourcing is procurement's job: the buyer / requester raises the need and never creates the RFQ.
+    created = await client.post("/api/v1/rfqs", headers=manager_headers, json={
         "pr_id": pr_id, "supplier_ids": [supplier["id"]], "deadline_days": 7, "title": title,
     })
     assert created.status_code in {200, 201}, created.text

@@ -70,10 +70,10 @@ async def _approval_count(rfq_id: str) -> int:
             select(func.count()).select_from(Approval).where(Approval.rfq_id == rfq_id))).scalar_one())
 
 
-async def test_a_client_amount_below_the_award_is_refused(client, buyer, requester):
+async def test_a_client_amount_below_the_award_is_refused(client, buyer, requester, manager):
     rfq_id, offer_id, total = await _rfq_with_offer(client, buyer, requester)
     assert total and total > 0
-    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
+    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                                  json={"offer_ids": [offer_id], "amount": "1"})
     assert response.status_code == 422, response.text
     # The service refuses a request that asks for less than the offers commit, and names the ceiling.
@@ -81,9 +81,9 @@ async def test_a_client_amount_below_the_award_is_refused(client, buyer, request
     assert await _approval_count(rfq_id) == 0
 
 
-async def test_the_chain_authorises_the_offers_own_total(client, buyer, requester):
+async def test_the_chain_authorises_the_offers_own_total(client, buyer, requester, manager):
     rfq_id, offer_id, total = await _rfq_with_offer(client, buyer, requester)
-    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
+    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                                  json={"offer_ids": [offer_id], "amount": str(total)})
     assert response.status_code == 200, response.text
     async with bound_session(slug="nile") as session:
@@ -92,9 +92,9 @@ async def test_the_chain_authorises_the_offers_own_total(client, buyer, requeste
     assert amounts and all(Decimal(str(a)) == Decimal(str(total)) for a in amounts)
 
 
-async def test_the_amount_is_derived_when_the_client_sends_none(client, buyer, requester):
+async def test_the_amount_is_derived_when_the_client_sends_none(client, buyer, requester, manager):
     rfq_id, offer_id, total = await _rfq_with_offer(client, buyer, requester)
-    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=buyer["headers"],
+    response = await client.post(f"/api/v1/rfqs/{rfq_id}/request-approval", headers=manager["headers"],
                                  json={"offer_ids": [offer_id]})
     assert response.status_code == 200, response.text
     async with bound_session(slug="nile") as session:
@@ -120,10 +120,10 @@ async def _due_and_expired_rfqs(client, buyer, requester) -> tuple[str, str]:
     return due_id, expired_id
 
 
-async def test_a_reminder_for_one_rfq_leaves_another_alone(client, buyer, requester):
+async def test_a_reminder_for_one_rfq_leaves_another_alone(client, buyer, requester, manager):
     due_id, expired_id = await _due_and_expired_rfqs(client, buyer, requester)
 
-    response = await client.post(f"/api/v1/rfqs/{due_id}/reminders", headers=buyer["headers"])
+    response = await client.post(f"/api/v1/rfqs/{due_id}/reminders", headers=manager["headers"])
     assert response.status_code == 200, response.text
 
     async with bound_session(slug="nile") as session:

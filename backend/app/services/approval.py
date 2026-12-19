@@ -108,9 +108,11 @@ async def authority(session: AsyncSession, tenant: Tenant, approval: Approval, r
     Three controls, each of which a procurement audit tests on day one:
 
     1. **Role** — the step's role must be held by the caller, or the step must have been delegated
-       to them. There is no administrator bypass: `admin` and the platform superadmin are bound by
-       the same rule (the conservative reading; an administrator who must approve spend holds the
-       approver role and a limit like anyone else).
+       to them, or the caller is the administrator. The tenant administrator is the one role above
+       the layers: Mo's decision is that it approves at any step so a chain never stalls waiting for
+       a second person, and it is not bound by an approval limit either. Segregation of duties still
+       applies to it (control 2): an administrator who raised the request or buys the RFQ cannot
+       approve its award.
     2. **Segregation of duties** — the person who raised the requisition or buys the RFQ cannot
        approve the award that follows from it.
     3. **Limit** — checked on the step that *commits* (the last step, which issues the purchase
@@ -123,8 +125,9 @@ async def authority(session: AsyncSession, tenant: Tenant, approval: Approval, r
     reasons: list[str] = []
     roles = [str(role) for role in (user.roles or [])]
     delegated = bool(approval.delegated_to) and approval.delegated_to == user.id
+    administrator = bool(getattr(user, "is_superadmin", False)) or "admin" in roles
 
-    if approval.approver_role not in roles and not delegated:
+    if approval.approver_role not in roles and not delegated and not administrator:
         codes.append(WRONG_ROLE)
         reasons.append(f"This step requires the {approval.approver_role} role" +
                        (" or an explicit delegation." if approval.delegated_to else "."))
@@ -139,7 +142,11 @@ async def authority(session: AsyncSession, tenant: Tenant, approval: Approval, r
 
     limit = await effective_limit(session, tenant, user, await _chain_category(session, tenant, approval))
     amount = Decimal(str(approval.amount or 0))
-    if committing:
+    if committing and administrator:
+        # The administrator is not limited: a missing or small limit on the admin role would put the
+        # chain back behind a second approver, which is the stall this rule exists to prevent.
+        limit = None
+    elif committing:
         if limit is None:
             codes.append(LIMIT_NOT_CONFIGURED)
             reasons.append("No approval limit is configured for this user's roles, so the award cannot "
@@ -151,7 +158,7 @@ async def authority(session: AsyncSession, tenant: Tenant, approval: Approval, r
                            f"{numbers.fmt_amount(limit, approval.currency or tenant.currency, 'en')}.")
 
     return {"ok": not codes, "codes": codes, "reasons": reasons, "limit": limit,
-            "delegated": delegated, "committing": committing}
+            "delegated": delegated, "committing": committing, "administrator": administrator}
 
 
 async def pending_steps(session: AsyncSession, tenant: Tenant, approval: Approval) -> list[Approval]:

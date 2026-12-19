@@ -241,7 +241,7 @@ async def test_a_delegate_can_decide_and_everyone_else_still_cannot():
         await session.rollback()
 
 
-async def test_admin_does_not_bypass_the_step_role():
+async def test_the_administrator_decides_a_step_that_is_not_its_own():
     async with bound_session(slug="nile") as session:
         tenant = await _tenant(session)
         rfq, offer = await _fresh_rfq(session, tenant)
@@ -255,10 +255,11 @@ async def test_admin_does_not_bypass_the_step_role():
         rows = await approval_service.request_approval(
             session, tenant, rfq, offer_ids=[offer.id], amount=Decimal(str(offer.total_base)))
         result = await approval_service.decide(session, tenant, rows[0], decision="approve",
-                                               comment="admin override", user=admin)
-        assert result["ok"] is False
-        assert "APPROVAL_WRONG_ROLE" in result["codes"], \
-            "an administrator must hold the step's role; there is no bypass"
+                                               comment="admin approval", user=admin)
+        # Mo's decision: the administrator sits above the layers and approves at any step, so a chain
+        # never waits on a second approver. The step role and the limit do not stop it; segregation of
+        # duties still would, which is a different test.
+        assert result["ok"] is True, result
         await session.rollback()
 
 

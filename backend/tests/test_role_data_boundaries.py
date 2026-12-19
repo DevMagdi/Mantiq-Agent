@@ -1,0 +1,78 @@
+"""The API keeps supplier identity and prices from the roles below procurement.
+
+A screen that hides a number while the API still serves it is not a boundary. These tests call the
+endpoints with each role's own token and assert on the payload, so the guard has to be in the
+response, not in the React component.
+"""
+from __future__ import annotations
+
+import pytest
+
+#: Roles that must never receive supplier identity: no names, no addresses, no quotes.
+WITHOUT_SUPPLIER_DIRECTORY = ("buyer", "requester", "warehouse", "controller")
+
+
+async def test_the_supplier_directory_is_refused(client, manager, buyer, requester, warehouse, controller):
+    for role, session in (
+        ("buyer", buyer), ("requester", requester), ("warehouse", warehouse), ("controller", controller),
+    ):
+        response = await client.get("/api/v1/suppliers?q=steel", headers=session["headers"])
+        assert response.status_code == 403, f"{role} was served the supplier directory"
+
+    allowed = await client.get("/api/v1/suppliers?q=steel", headers=manager["headers"])
+    assert allowed.status_code == 200, "the procurement manager must still see suppliers"
+
+
+async def test_a_purchase_order_carries_no_money_and_no_supplier_for_the_warehouse(client, warehouse, manager):
+    listed = await client.get("/api/v1/purchase-orders?page_size=1", headers=manager["headers"])
+    assert listed.status_code == 200
+    items = listed.json()["items"]
+    if not items:
+        pytest.skip("no purchase order seeded")
+    po_id = items[0]["id"]
+
+    seen = await client.get(f"/api/v1/purchase-orders/{po_id}", headers=warehouse["headers"])
+    assert seen.status_code == 200, "the warehouse needs the order to receive against"
+    body = seen.json()
+    assert body["amount"] is None, "the warehouse was served what the order costs"
+    assert body["supplier"] is None, "the warehouse was served the supplier's identity"
+    assert body["invoices"] == [], "the warehouse was served the supplier's invoices"
+    for line in body["lines"]:
+        assert line["unit_price"] is None and line["line_total"] is None, line
+
+    # The same order, to the role whose job it is: the numbers are all there.
+    full = (await client.get(f"/api/v1/purchase-orders/{po_id}", headers=manager["headers"])).json()
+    assert full["amount"] is not None
+    assert full["supplier"] and full["supplier"]["name"]
+    assert any(line["unit_price"] is not None for line in full["lines"])
+
+
+async def test_an_rfq_names_no_supplier_to_the_controller(client, controller, manager):
+    listed = await client.get("/api/v1/rfqs?page_size=1", headers=manager["headers"])
+    assert listed.status_code == 200
+    items = listed.json()["items"]
+    if not items:
+        pytest.skip("no RFQ seeded")
+    rfq_id = items[0]["id"]
+
+    # The controller reads the RFQ to approve it - and gets no supplier record with it.
+    seen = await client.get(f"/api/v1/rfqs/{rfq_id}", headers=controller["headers"])
+    assert seen.status_code == 200, "the controller approves these; he must be able to open one"
+    body = seen.json()
+    assert body["suppliers"] == [], "the controller was served the invited suppliers"
+    assert body["offers"] == [], "the controller was served the suppliers' quotes"
+    assert body["messages"] == [], "the controller was served the supplier correspondence"
+    assert body["lines"], "the RFQ itself, its lines and its target price stay"
+
+    # The manager sees the whole record, which is what makes the assertions above meaningful.
+    full = (await client.get(f"/api/v1/rfqs/{rfq_id}", headers=manager["headers"])).json()
+    assert full["suppliers"] and full["offers"]
+
+
+async def test_the_buyer_cannot_open_an_rfq_at_all(client, buyer, manager):
+    listed = await client.get("/api/v1/rfqs?page_size=1", headers=manager["headers"])
+    items = listed.json().get("items", [])
+    if not items:
+        pytest.skip("no RFQ seeded")
+    refused = await client.get(f"/api/v1/rfqs/{items[0]['id']}", headers=buyer["headers"])
+    assert refused.status_code == 403, "the buyer / requester must not reach the sourcing record"
