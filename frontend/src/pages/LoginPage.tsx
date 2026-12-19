@@ -7,6 +7,25 @@ import { useAuth } from "@/lib/session";
 import { Brand } from "@/components/Brand";
 import { Spinner } from "@/components/ui";
 
+/**
+ * The demo's sign-in list.
+ *
+ * A visitor who lands on the demo has to be able to reach every role, so the screen names each
+ * account and what it is for instead of describing four of them in a paragraph. The addresses are
+ * the seeded ones (`services/seed.py`), the password is shared, and the administrator is listed
+ * apart from the seven role accounts because it is not one of them: it stands above every layer.
+ */
+const DEMO_PASSWORD = "Mantiq!Demo2026";
+const DEMO_ACCOUNTS: { email: string; role: string }[] = [
+  { email: "manager@nile.example.com", role: "auth.demoRoles.manager" },
+  { email: "buyer@nile.example.com", role: "auth.demoRoles.buyer" },
+  { email: "requester@nile.example.com", role: "auth.demoRoles.requester" },
+  { email: "finance@nile.example.com", role: "auth.demoRoles.finance" },
+  { email: "storekeeper@nile.example.com", role: "auth.demoRoles.warehouse" },
+  { email: "controller@nile.example.com", role: "auth.demoRoles.controller" },
+  { email: "auditor@nile.example.com", role: "auth.demoRoles.auditor" },
+];
+
 const SSO_ERRORS: Record<string, string> = {
   unknown_user: "auth.ssoUnknown",
   mfa: "auth.ssoMfa",
@@ -228,7 +247,21 @@ export default function LoginPage() {
               </button>
             </form>
           ) : null}
-          <p className="mt-6 text-2xs leading-relaxed text-ink-subtle">{t("auth.demoHint")}</p>
+          <div className="mt-6 rounded-lg border border-[color:var(--line)] bg-surface p-3">
+            <p className="text-2xs leading-relaxed text-ink-subtle">{t("auth.demoHint")}</p>
+            <p className="mt-1 text-2xs text-ink-subtle">
+              {`${t("auth.demoPassword")}: `}
+              <span className="font-medium text-ink" dir="ltr">{DEMO_PASSWORD}</span>
+            </p>
+            <ul className="mt-2 grid gap-x-4 gap-y-1 text-2xs text-ink-muted sm:grid-cols-2">
+              {DEMO_ACCOUNTS.map((account) => (
+                <li key={account.email} className="flex min-w-0 items-baseline justify-between gap-2">
+                  <span className="truncate" dir="ltr" title={account.email}>{account.email}</span>
+                  <span className="shrink-0 text-ink-subtle">{t(account.role)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
       </section>
     </div>

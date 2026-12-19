@@ -20,7 +20,7 @@ import { RestrictedPanel } from "@/components/Guard";
 import { useAuth, useTenantCurrency } from "@/lib/session";
 import { PERM } from "@/lib/permissions";
 import { api, errorMessage } from "@/lib/api";
-import { compact, date, formatRange, money, num, percent, relative } from "@/lib/format";
+import { compact, date, formatRange, money, num, percent, pickLabel, relative } from "@/lib/format";
 import type { AppLang } from "@/i18n";
 import type { AgentRun, Approval, Page, RFQSummary } from "@/lib/types";
 
@@ -51,7 +51,12 @@ type DashboardPayload = {
     supplier_response_rate?: number;
     avg_offers_per_rfq?: number;
   };
-  spend: { by_supplier: { label: string; value: string }[]; by_category: { label: string; value: string }[]; by_plant: { label: string; value: string }[]; total: string };
+  spend: {
+    by_supplier: { label: string; value: string }[];
+    by_category: { label: string; label_ar?: string; value: string }[];
+    by_plant: { label: string; label_ar?: string; value: string }[];
+    total: string;
+  };
   price_trends: { period: string; avg_price: number; samples: number }[];
   forecast?: { points: { period: number; forecast: number; lower: number; upper: number }[]; method: string; alpha: number; band: number; based_on: number };
   savings_by_buyer?: {
@@ -147,7 +152,7 @@ export default function DashboardPage() {
           ) : (
             <div className="h-64 p-3" dir="ltr">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={spendRows.map((row) => ({ label: row.label, value: Number(row.value) }))}>
+                <BarChart data={spendRows.map((row) => ({ label: pickLabel(row, lang), value: Number(row.value) }))}>
                   <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey="label" stroke="var(--ink-subtle)" fontSize={11} tickLine={false} />
                   <YAxis stroke="var(--ink-subtle)" fontSize={11} tickFormatter={(value: number) => compact(value, "en")} tickLine={false} />

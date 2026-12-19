@@ -317,3 +317,22 @@ async def test_a_foreign_order_is_valued_in_the_base_currency_before_it_is_added
         # The static FX table prices USD at 48.55 EGP; the order is valued there, not added as 1000.
         assert added == Decimal("48550.0000"), added
         assert added != Decimal("1000")
+
+
+async def test_category_rows_carry_the_arabic_name_the_tenant_gave_them():
+    """The demo is an Arabic screen, and its categories are seeded with both names.
+
+    The chart used to print the English name on an otherwise Arabic page. The row now carries both
+    names, and the Arabic one is the category's own - not a translation the client invents.
+    """
+    from app.db.models.entities import Category
+
+    async with bound_session(slug="nile") as session:
+        tenant = await _tenant(session)
+        spend = await analytics.spend_breakdown(session, tenant)
+        named = {row.name: row.name_ar for row in (await session.execute(
+            select(Category).where(Category.tenant_id == tenant.id))).scalars().all()}
+        rows = [row for row in spend["by_category"] if row["label"] in named]
+        assert rows, "the seeded categories appear in the demo's spend breakdown"
+        for row in rows:
+            assert row["label_ar"] == named[row["label"]], row

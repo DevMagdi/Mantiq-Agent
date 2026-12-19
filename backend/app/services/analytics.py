@@ -223,6 +223,11 @@ async def spend_breakdown(session: AsyncSession, tenant: Tenant, *, days: int | 
 
     by_supplier: dict[str, Decimal] = {}
     by_category: dict[str, Decimal] = {}
+    # The Arabic name of each category travels with the row. The demo tenant is an Arabic-language
+    # screen and its categories are seeded with both names; a chart that printed only the English one
+    # read as a different product from the screen around it. The row keeps `label` for every client
+    # that already reads it, and adds `label_ar` beside it.
+    by_category_ar: dict[str, str] = {}
     by_plant: dict[str, Decimal] = {}
     base_currency = (tenant.currency or "EGP").upper()[:3]
     # A spend breakdown that adds EGP orders to USD orders is the same defect the ledger had: the
@@ -250,6 +255,7 @@ async def spend_breakdown(session: AsyncSession, tenant: Tenant, *, days: int | 
             # it goes in the uncategorised / unassigned buckets instead of dropping out of the breakdown
             # and leaving the parts short of the total.
             by_category["Uncategorised"] = by_category.get("Uncategorised", Decimal("0")) + amount
+            by_category_ar["Uncategorised"] = "غير مصنّف"
             by_plant["Unassigned"] = by_plant.get("Unassigned", Decimal("0")) + amount
             continue
         if pr.plant_id:
@@ -261,10 +267,11 @@ async def spend_breakdown(session: AsyncSession, tenant: Tenant, *, days: int | 
             category = categories.get(line.category_code)
             key = category.name if category else (line.category_code or "Uncategorised")
             by_category[key] = by_category.get(key, Decimal("0")) + amount / max(1, len(lines))
+            by_category_ar.setdefault(key, (category.name_ar if category else "") or "")
     total = numbers.money(sum(by_supplier.values(), Decimal("0")))
     return {
         "by_supplier": _top(by_supplier, total),
-        "by_category": _top(by_category, total),
+        "by_category": _top(by_category, total, labels_ar=by_category_ar),
         "by_plant": _top(by_plant, total),
         "total": str(total),
         "currency": base_currency,
@@ -274,7 +281,8 @@ async def spend_breakdown(session: AsyncSession, tenant: Tenant, *, days: int | 
 TOP_ROWS = 10
 
 
-def _top(buckets: dict[str, Decimal], total: Decimal | None = None, limit: int = TOP_ROWS) -> list[dict]:
+def _top(buckets: dict[str, Decimal], total: Decimal | None = None, limit: int = TOP_ROWS,
+         labels_ar: dict[str, str] | None = None) -> list[dict]:
     """The largest buckets, with the tail folded into one row.
 
     The chart shows the top ten, but the rows it shows must still add up to the total: truncating
@@ -283,9 +291,12 @@ def _top(buckets: dict[str, Decimal], total: Decimal | None = None, limit: int =
     """
     ordered = sorted(buckets.items(), key=lambda kv: kv[1], reverse=True)
     head, tail = ordered[:limit], ordered[limit:]
-    rows = [{"label": k, "value": str(numbers.money(v))} for k, v in head]
+    labels_ar = labels_ar or {}
+    rows = [{"label": k, "label_ar": labels_ar.get(k, ""), "value": str(numbers.money(v))}
+            for k, v in head]
     if tail:
-        rows.append({"label": "Other", "value": str(numbers.money(sum((v for _, v in tail), Decimal("0"))))})
+        rows.append({"label": "Other", "label_ar": "أخرى",
+                     "value": str(numbers.money(sum((v for _, v in tail), Decimal("0"))))})
     if total is not None and rows:
         # Each bucket is rounded to two places on its own, so the printed rows can land a piastre away
         # from the printed total. Put that residual on the largest row so the parts add up exactly.

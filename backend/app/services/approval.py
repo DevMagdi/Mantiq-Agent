@@ -351,7 +351,23 @@ async def request_approval(session: AsyncSession, tenant: Tenant, rfq: RFQ, *, o
             code=OFFER_REJECTED.lower(),
             extra={"offer_ids": rejected},
         )
-    commitment = await award_commitment(session, tenant, rfq, offers)
+    # A split award commits its shares, not the whole quotes: an award that divides the request
+    # between two suppliers orders a fraction of each quote, and checking the request against the
+    # undivided total refused every split the comparison screen could produce. The shares are
+    # validated here first, because an unchecked share is an unchecked ceiling: a share of 1.5 would
+    # authorise an award half again larger than anything that can be ordered.
+    shares: dict[str, Decimal] = {}
+    if split:
+        problems = await split_problems(session, tenant, rfq, split)
+        if problems:
+            raise ValidationFailed("; ".join(reason for _, reason in problems),
+                                   code=problems[0][0].lower())
+        for entry in split:
+            offer_id = str((entry or {}).get("offer_id") or "")
+            share = numbers.parse_decimal((entry or {}).get("share"))
+            if offer_id and share is not None:
+                shares[offer_id] = share
+    commitment = await award_commitment(session, tenant, rfq, offers, shares or None)
     if commitment <= 0:
         raise ValidationFailed(
             "These offers commit nothing, so there is no amount to approve.",

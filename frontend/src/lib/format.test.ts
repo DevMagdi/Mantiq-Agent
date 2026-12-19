@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compact, date, daysUntil, formatRange, initials, money, num, percent, relative } from "./format";
+import { compact, date, daysUntil, formatRange, initials, money, num, percent, pickLabel, relative } from "./format";
 
 describe("money", () => {
   it("formats EGP for both locales with the currency code attached", () => {
@@ -75,5 +75,17 @@ describe("formatRange", () => {
   it("keeps the numbers in the order they were given", () => {
     const bare = formatRange("1,200", "3,400").replace(/[\u2066\u2069]/g, "");
     expect(bare.indexOf("1,200")).toBeLessThan(bare.indexOf("3,400"));
+  });
+});
+
+describe("pickLabel", () => {
+  it("reads a category's own Arabic name on an Arabic screen", () => {
+    expect(pickLabel({ label: "Steel & Rebar", label_ar: "حديد وصلب" }, "ar")).toBe("حديد وصلب");
+    expect(pickLabel({ label: "Steel & Rebar", label_ar: "حديد وصلب" }, "en")).toBe("Steel & Rebar");
+  });
+
+  it("falls back to the only name a row has", () => {
+    expect(pickLabel({ label: "Uncategorised" }, "ar")).toBe("Uncategorised");
+    expect(pickLabel({ label: "STEEL", label_ar: "" }, "ar")).toBe("STEEL");
   });
 });

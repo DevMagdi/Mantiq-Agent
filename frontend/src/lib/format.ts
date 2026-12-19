@@ -91,6 +91,15 @@ export function relative(value: string | null | undefined, lang: Lang = "en"): s
   return rtf.format(diffSeconds, "second");
 }
 
+/** A name the tenant keeps in two languages (a category, a plant) in the reader's own language.
+ *
+ * The API sends both; a row with no Arabic name falls back to the only name it has rather than
+ * printing an empty axis label.
+ */
+export function pickLabel(row: { label: string; label_ar?: string | null }, lang: Lang = "ar"): string {
+  return lang === "ar" && row.label_ar ? row.label_ar : row.label;
+}
+
 export function initials(name: string): string {
   const result = name
     .split(/\s+/)

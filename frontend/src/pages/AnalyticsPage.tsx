@@ -18,13 +18,13 @@ import { PageHeading } from "@/components/Shell";
 import { Card, CardHeader, EmptyState, ErrorState, LoadingBlock, Progress, useToast } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { useTenantCurrency } from "@/lib/session";
-import { compact, formatRange, money, num, percent } from "@/lib/format";
+import { compact, formatRange, money, num, percent, pickLabel } from "@/lib/format";
 import type { AppLang } from "@/i18n";
 
 type SpendPayload = {
   by_supplier: { label: string; value: string }[];
-  by_category: { label: string; value: string }[];
-  by_plant: { label: string; value: string }[];
+  by_category: { label: string; label_ar?: string; value: string }[];
+  by_plant: { label: string; label_ar?: string; value: string }[];
   total: string;
 };
 type TrendsPayload = { items: { period: string; avg_price: number; samples: number }[] };
@@ -100,7 +100,7 @@ export default function AnalyticsPage() {
           ) : (
             <div className="h-64 p-3" dir="ltr">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={(spend.data?.by_category ?? []).map((row) => ({ label: row.label, value: Number(row.value) }))} layout="vertical">
+                <BarChart data={(spend.data?.by_category ?? []).map((row) => ({ label: pickLabel(row, lang), value: Number(row.value) }))} layout="vertical">
                   <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" horizontal={false} />
                   <XAxis type="number" stroke="var(--ink-subtle)" fontSize={11} tickFormatter={(value: number) => compact(value, "en")} />
                   <YAxis type="category" dataKey="label" stroke="var(--ink-subtle)" fontSize={11} width={110} />
