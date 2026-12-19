@@ -238,6 +238,9 @@ async def get_rfq(rfq_id: str, ctx: Context = Depends(require("rfq:read"))):
         "lines": [{"id": line.id, "line_no": line.line_no, "description": line.description,
                    "quantity": str(line.quantity), "uom": line.uom,
                    "target_price": str(line.target_price or "")} for line in rfq_lines],
+        # Who we invited, what they quoted and what was said to them is the supplier record. A role
+        # without `supplier:read` - the warehouse, the buyer / requester, the controller - gets the
+        # RFQ itself and an empty list here, so the screen and the payload agree.
         "suppliers": [{
             "invitation_id": i.id, "supplier_id": i.supplier_id,
             "name": suppliers[i.supplier_id].name if i.supplier_id in suppliers else "",
@@ -249,17 +252,17 @@ async def get_rfq(rfq_id: str, ctx: Context = Depends(require("rfq:read"))):
             "tax_registration_no": suppliers[i.supplier_id].vat_id if i.supplier_id in suppliers else None,
             "commercial_registry_no": (suppliers[i.supplier_id].commercial_registry_no
                                        if i.supplier_id in suppliers else None),
-        } for i in invitations],
+        } for i in invitations] if "supplier:read" in ctx.permissions else [],
         "offers": [{"id": o.id, "supplier_id": o.supplier_id, "total_base": str(o.total_base),
                     "tco_total": str(o.tco_total), "currency": o.currency, "status": o.status,
                     "weighted_score": float(o.weighted_score or 0), "lead_time_days": o.lead_time_days,
                     "is_low_confidence": o.is_low_confidence, "extraction_id": o.extraction_id}
-                   for o in offers],
+                   for o in offers] if "supplier:read" in ctx.permissions else [],
         "messages": [{"id": m.id, "direction": m.direction, "channel": m.channel, "status": m.status,
                       "delivery_status": m.delivery_status,
                       "delivery": (m.extra or {}).get("delivery", {}),
                       "body": m.body[:4000], "author_type": m.author_type, "created_at": m.created_at}
-                     for m in messages],
+                     for m in messages] if "supplier:read" in ctx.permissions else [],
         "policy": {
             "target_price": str(policy.target_price), "walkaway_price": str(policy.walkaway_price),
             "max_rounds": policy.max_rounds, "allowed_concessions": policy.allowed_concessions,
