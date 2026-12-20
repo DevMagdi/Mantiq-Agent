@@ -29,7 +29,7 @@ vi.mock("@/lib/session", async () => {
       // A buyer: everything the order needs, and not the accounting module, which mounts two more
       // cards that read fields this fixture deliberately does not have.
       can: (permission: string) =>
-        ["po:read", "po:update", "po:cancel", "po:export", "receipt:create", "receipt:confirm", "invoice:create", "invoice:approve", "payment:record"].includes(
+        ["po:read", "po:update", "shipment:update", "po:cancel", "po:export", "receipt:create", "receipt:confirm", "invoice:create", "invoice:approve", "payment:record"].includes(
           permission,
         ),
     }),

@@ -32,6 +32,9 @@ export const PERM = {
   // post-award
   poRead: "po:read",
   poUpdate: "po:update",
+  // The shipment status only: the warehouse moves the delivery on without the right to edit the
+  // order it is delivering against.
+  shipmentUpdate: "shipment:update",
   poCancel: "po:cancel",
   poExport: "po:export",
   receiptCreate: "receipt:create",

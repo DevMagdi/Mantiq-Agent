@@ -130,6 +130,7 @@ export default function PurchaseOrderDetailPage() {
       <OrderHeader
         po={po}
         canUpdate={can(PERM.poUpdate)}
+        canShip={can(PERM.shipmentUpdate)}
         canReceipt={can(PERM.receiptCreate)}
         canInvoice={can(PERM.invoiceCreate)}
         canExport={can(PERM.poExport)}

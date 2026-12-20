@@ -53,6 +53,10 @@ ALL_PERMISSIONS: dict[str, str] = {
     "approval:decide": "Approve / reject / split award",
     "approval:delegate": "Delegate approvals",
     "po:update": "Move a purchase order through delivery and close it",
+    #: Shipment status only. The warehouse keeps the delivery moving without gaining the right to
+    #: edit the order it is delivering against: `po:update` also covers closing the order and its
+    #: own fields, which is not the storekeeper's job.
+    "shipment:update": "Mark a shipment as shipped and keep its shipment status current",
     "po:cancel": "Cancel an issued purchase order (the authority that approved the award, or above)",
     "po:export": "Export / push purchase orders",
     "po:read": "View purchase orders, receipts and invoices",
@@ -143,7 +147,8 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "supplier:import", "supplier:discovery", "supplier:approve", "offer:read", "offer:verify",
         "negotiation:read", "negotiation:policy", "negotiation:draft", "negotiation:send",
         "negotiation:auto", "comparison:read", "approval:read", "approval:decide",
-        "approval:delegate", "po:update", "po:cancel", "po:read", "po:export", "po:amounts",
+        "approval:delegate", "po:update", "shipment:update", "po:cancel", "po:read",
+        "po:export", "po:amounts",
         "receipt:create", "receipt:confirm", "invoice:create", "invoice:approve", "ledger:read",
         "budget:read", "budget:write", "budget:override",
         "accounting:read", "accounting:write", "cost:read", "cost:write", "audit_package:read",
@@ -174,7 +179,8 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     # Receiving is the whole job: what arrived, in what condition, against which order. No prices, no
     # supplier directory, no spend report.
     "warehouse": {
-        "po:read", "receipt:create", "comment:create", "settings:read", "assistant:use",
+        "po:read", "shipment:update", "receipt:create", "comment:create", "settings:read",
+        "assistant:use",
     },
 }
 

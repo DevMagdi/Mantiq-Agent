@@ -64,6 +64,7 @@ function renderHeader(overrides: Record<string, unknown> = {}) {
   const props = {
     po,
     canUpdate: true,
+    canShip: true,
     canReceipt: true,
     canInvoice: true,
     canExport: true,
@@ -125,6 +126,7 @@ describe("order header cancellation", () => {
         {...({
           po,
           canUpdate: true,
+    canShip: true,
           canReceipt: true,
           canInvoice: true,
           canExport: true,

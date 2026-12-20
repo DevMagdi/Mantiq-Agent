@@ -69,6 +69,7 @@ type HeaderProps = React.ComponentProps<typeof OrderHeader>;
 const headerProps: HeaderProps = {
   po: po as never,
   canUpdate: true,
+    canShip: true,
   canReceipt: true,
   canInvoice: true,
   canExport: true,
@@ -104,7 +105,7 @@ describe("OrderHeader", () => {
     expect(screen.getByRole("button", { name: /إغلاق الأمر/ })).toBeTruthy();
 
     rerender(
-      <OrderHeader {...headerProps} canUpdate={false} canReceipt={false} canInvoice={false} canExport={false} />,
+      <OrderHeader {...headerProps} canUpdate={false} canShip={false} canReceipt={false} canInvoice={false} canExport={false} />,
     );
     expect(screen.queryByRole("button", { name: /تسجيل الشحن/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /تسجيل استلام/ })).toBeNull();

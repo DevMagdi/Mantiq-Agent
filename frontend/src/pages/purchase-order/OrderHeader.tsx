@@ -10,6 +10,7 @@ import type { PurchaseOrderDetail } from "@/lib/types";
 export function OrderHeader({
   po,
   canUpdate,
+  canShip,
   canReceipt,
   canInvoice,
   canExport,
@@ -26,6 +27,7 @@ export function OrderHeader({
 }: {
   po: PurchaseOrderDetail;
   canUpdate: boolean;
+  canShip: boolean;
   canReceipt: boolean;
   canInvoice: boolean;
   canExport: boolean;
@@ -87,7 +89,7 @@ export function OrderHeader({
             {po.cancel_blocked_reason}
           </span>
         ) : null}
-        {!cancelled && canUpdate && po.status === "issued" ? (
+        {!cancelled && canShip && po.status === "issued" ? (
           <button type="button" className="btn-secondary btn-sm" onClick={() => onShip()} disabled={shipPending}>
             {shipPending ? <Spinner /> : <Ship className="size-3.5" aria-hidden />}
             {t("purchaseOrders.actions.ship")}

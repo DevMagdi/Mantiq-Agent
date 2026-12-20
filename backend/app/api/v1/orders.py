@@ -296,7 +296,7 @@ async def cancel_purchase_order(po_id: str, payload: CancelIn,
 
 
 @router.post("/purchase-orders/{po_id}/ship", summary="Mark the purchase order as shipped by the supplier")
-async def mark_shipped(po_id: str, ctx: Context = Depends(require("po:update")),
+async def mark_shipped(po_id: str, ctx: Context = Depends(require("shipment:update")),
                        carrier: str = Query(default=""), expected_at: datetime | None = None):
     po = await _tenant_po(ctx, po_id)
     result = await receiving.mark_in_transit(ctx.session, ctx.tenant, po, actor_id=ctx.user_id,

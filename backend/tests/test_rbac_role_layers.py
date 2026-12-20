@@ -73,6 +73,7 @@ async def test_the_layers_are_ordered(manager):
     assert "supplier:read" in manager and "cost:read" in manager
     for role in (buyer, warehouse):
         assert "supplier:read" not in role and "cost:read" not in role
-    # Everything the warehouse may do, the buyer may do too - except recording the goods receipt,
-    # which is the warehouse's own act.
-    assert warehouse - buyer == {"receipt:create"}
+    # Everything the warehouse may do, the buyer may do too - except the two acts that happen at the
+    # door: recording the goods receipt, and saying the shipment left. Both are the warehouse's own,
+    # and neither widens what it may do to the order itself.
+    assert warehouse - buyer == {"receipt:create", "shipment:update"}
