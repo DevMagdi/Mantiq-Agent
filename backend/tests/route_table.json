@@ -172,266 +172,266 @@
     [
       "GET"
     ],
-    "app.api.v1.intake.list_plants"
+    "app.api.v1.intake.masters.list_plants"
   ],
   [
     "/plants",
     [
       "POST"
     ],
-    "app.api.v1.intake.create_plant"
+    "app.api.v1.intake.masters.create_plant"
   ],
   [
     "/categories",
     [
       "GET"
     ],
-    "app.api.v1.intake.list_categories"
+    "app.api.v1.intake.masters.list_categories"
   ],
   [
     "/taxonomy",
     [
       "GET"
     ],
-    "app.api.v1.intake.taxonomy"
+    "app.api.v1.intake.masters.taxonomy"
   ],
   [
     "/unit-conversions",
     [
       "GET"
     ],
-    "app.api.v1.intake.unit_conversions"
+    "app.api.v1.intake.masters.unit_conversions"
   ],
   [
     "/requests",
     [
       "GET"
     ],
-    "app.api.v1.intake.list_prs"
+    "app.api.v1.intake.requests.list_prs"
   ],
   [
     "/requests/{pr_id}",
     [
       "GET"
     ],
-    "app.api.v1.intake.get_pr"
+    "app.api.v1.intake.requests.get_pr"
   ],
   [
     "/intake/excel/preview",
     [
       "POST"
     ],
-    "app.api.v1.intake.excel_preview"
+    "app.api.v1.intake.excel.excel_preview"
   ],
   [
     "/intake/excel/confirm",
     [
       "POST"
     ],
-    "app.api.v1.intake.excel_confirm"
+    "app.api.v1.intake.excel.excel_confirm"
   ],
   [
     "/intake/text",
     [
       "POST"
     ],
-    "app.api.v1.intake.intake_text"
+    "app.api.v1.intake.capture.intake_text"
   ],
   [
     "/intake/voice",
     [
       "POST"
     ],
-    "app.api.v1.intake.intake_voice"
+    "app.api.v1.intake.capture.intake_voice"
   ],
   [
     "/intake/scan",
     [
       "POST"
     ],
-    "app.api.v1.intake.intake_scan"
+    "app.api.v1.intake.capture.intake_scan"
   ],
   [
     "/intake/email",
     [
       "POST"
     ],
-    "app.api.v1.intake.intake_email"
+    "app.api.v1.intake.capture.intake_email"
   ],
   [
     "/intake/inbound-address",
     [
       "GET"
     ],
-    "app.api.v1.intake.inbound_address"
+    "app.api.v1.intake.capture.inbound_address"
   ],
   [
     "/requests/{pr_id}/clarifications/{question_id}/answer",
     [
       "POST"
     ],
-    "app.api.v1.intake.answer_clarification"
+    "app.api.v1.intake.clarifications.answer_clarification"
   ],
   [
     "/requests/{pr_id}/lines/{line_id}/normalize",
     [
       "POST"
     ],
-    "app.api.v1.intake.normalize_line_endpoint"
+    "app.api.v1.intake.clarifications.normalize_line_endpoint"
   ],
   [
     "/requests/{pr_id}/submit",
     [
       "POST"
     ],
-    "app.api.v1.intake.submit_pr"
+    "app.api.v1.intake.clarifications.submit_pr"
   ],
   [
     "/requests/{pr_id}/assign",
     [
       "POST"
     ],
-    "app.api.v1.intake.assign_pr"
+    "app.api.v1.intake.clarifications.assign_pr"
   ],
   [
     "/erp/test",
     [
       "GET"
     ],
-    "app.api.v1.intake.erp_test"
+    "app.api.v1.intake.erp.erp_test"
   ],
   [
     "/erp/import",
     [
       "POST"
     ],
-    "app.api.v1.intake.erp_import"
+    "app.api.v1.intake.erp.erp_import"
   ],
   [
     "/suppliers",
     [
       "GET"
     ],
-    "app.api.v1.intake.suppliers"
+    "app.api.v1.intake.suppliers.suppliers"
   ],
   [
     "/suppliers",
     [
       "POST"
     ],
-    "app.api.v1.intake.create_supplier_endpoint"
+    "app.api.v1.intake.suppliers.create_supplier_endpoint"
   ],
   [
     "/suppliers/{supplier_id}",
     [
       "PATCH"
     ],
-    "app.api.v1.intake.update_supplier_endpoint"
+    "app.api.v1.intake.suppliers.update_supplier_endpoint"
   ],
   [
     "/suppliers/{supplier_id}",
     [
       "GET"
     ],
-    "app.api.v1.intake.supplier_detail"
+    "app.api.v1.intake.suppliers.supplier_detail"
   ],
   [
     "/suppliers/{supplier_id}/ratings",
     [
       "POST"
     ],
-    "app.api.v1.intake.rate_supplier"
+    "app.api.v1.intake.suppliers.rate_supplier"
   ],
   [
     "/suppliers/{supplier_id}/scorecard",
     [
       "GET"
     ],
-    "app.api.v1.intake.supplier_scorecard"
+    "app.api.v1.intake.suppliers.supplier_scorecard"
   ],
   [
     "/suppliers/{supplier_id}/reviews",
     [
       "GET"
     ],
-    "app.api.v1.intake.list_supplier_reviews"
+    "app.api.v1.intake.suppliers.list_supplier_reviews"
   ],
   [
     "/suppliers/{supplier_id}/reviews",
     [
       "POST"
     ],
-    "app.api.v1.intake.record_supplier_review"
+    "app.api.v1.intake.suppliers.record_supplier_review"
   ],
   [
     "/suppliers/{supplier_id}/quality-override",
     [
       "POST"
     ],
-    "app.api.v1.intake.set_quality_override"
+    "app.api.v1.intake.suppliers.set_quality_override"
   ],
   [
     "/suppliers/{supplier_id}/quality-override/clear",
     [
       "POST"
     ],
-    "app.api.v1.intake.clear_quality_override"
+    "app.api.v1.intake.suppliers.clear_quality_override"
   ],
   [
     "/suppliers/{supplier_id}/flags",
     [
       "POST"
     ],
-    "app.api.v1.intake.flag_supplier"
+    "app.api.v1.intake.suppliers.flag_supplier"
   ],
   [
     "/suppliers/{supplier_id}/certifications",
     [
       "POST"
     ],
-    "app.api.v1.intake.add_certification"
+    "app.api.v1.intake.suppliers.add_certification"
   ],
   [
     "/suppliers/import",
     [
       "POST"
     ],
-    "app.api.v1.intake.import_suppliers"
+    "app.api.v1.intake.suppliers.import_suppliers"
   ],
   [
     "/suppliers/{supplier_id}/portal-link",
     [
       "POST"
     ],
-    "app.api.v1.intake.portal_link"
+    "app.api.v1.intake.suppliers.portal_link"
   ],
   [
     "/suppliers/discovery",
     [
       "POST"
     ],
-    "app.api.v1.intake.discover"
+    "app.api.v1.intake.discovery.discover"
   ],
   [
     "/suppliers/discovery/{job_id}",
     [
       "GET"
     ],
-    "app.api.v1.intake.discovery_job"
+    "app.api.v1.intake.discovery.discovery_job"
   ],
   [
     "/suppliers/discovery/approve",
     [
       "POST"
     ],
-    "app.api.v1.intake.approve_discovered"
+    "app.api.v1.intake.discovery.approve_discovered"
   ],
   [
     "/suppliers/discovery/reject",
     [
       "POST"
     ],
-    "app.api.v1.intake.reject_discovered"
+    "app.api.v1.intake.discovery.reject_discovered"
   ],
   [
     "/rfqs",
