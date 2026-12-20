@@ -59,6 +59,34 @@ async def test_the_same_requisition_submitted_twice_lands_once(client, requester
     assert commitments <= 1, f"a double submit committed the same requisition {commitments} times"
 
 
+async def _another_manager(client) -> dict[str, str]:
+    """A procurement manager who did not raise or buy this request, created in the database only."""
+    from sqlalchemy import select
+
+    from app.core.security import hash_password
+    from app.db.models.entities import Tenant, User
+    from tenant_db import bound_session
+
+    email = "second.manager@nile.example.com"
+    password = "Demo!Pilot2026"
+    async with bound_session(slug="nile") as session:
+        tenant = (await session.execute(select(Tenant).where(Tenant.slug == "nile"))).scalar_one()
+        existing = (await session.execute(
+            select(User).where(User.tenant_id == tenant.id, User.email == email)
+        )).scalar_one_or_none()
+        if existing is None:
+            session.add(User(tenant_id=tenant.id, email=email, hashed_password=hash_password(password),
+                             full_name="Second Manager", full_name_ar="مدير ثانٍ",
+                             roles=["procurement_manager"], primary_role="procurement_manager",
+                             must_change_password=False, job_title="Procurement Manager", locale="ar"))
+            await session.commit()
+    response = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    assert response.status_code == 200, response.text
+    return {"token": response.json()["access_token"],
+            "headers": {"Authorization": f"Bearer {response.json()['access_token']}"}}
+
+
+
 @pytest.mark.skipif(
     __import__("app.core.config", fromlist=["settings"]).settings.database_url.startswith("sqlite"),
     reason=(
@@ -67,7 +95,7 @@ async def test_the_same_requisition_submitted_twice_lands_once(client, requester
         "PostgreSQL in the CI job `postgres`, and asserts exactly one wins"
     ),
 )
-async def test_the_same_approval_decided_twice_at_once_lands_once(client, manager, buyer, requester):
+async def test_the_same_approval_decided_twice_at_once_lands_once(client, manager, buyer, requester, finance):
     pr = await client.post("/api/v1/intake/text", headers=requester["headers"], json={
         "text": "Need 12 t rebar 20mm, target 21000 EGP per ton.", "title": "Double decide",
     })
@@ -102,10 +130,16 @@ async def test_the_same_approval_decided_twice_at_once_lands_once(client, manage
     pending = [row for row in (await client.get("/api/v1/approvals", headers=manager["headers"])).json()["items"]
                if row["rfq_id"] == rfq_id and row["status"] == "pending"]
     assert pending, "the approval chain must have a pending step"
-    url = f"/api/v1/approvals/{pending[0]['id']}/decide"
+    # Decide the step as the person the chain asks for. The manager bought this request, and the
+    # product refuses to let the buyer approve its own award - that rule is the subject of its own
+    # tests, and asserting it here made this test fail whenever the tenant's approval ceilings (which
+    # other tests edit) moved the first pending step to another role.
+    step = pending[0]
+    actor = finance if step["approver_role"] == "finance_approver" else await _another_manager(client)
+    url = f"/api/v1/approvals/{step['id']}/decide"
     results = await _gather(
-        client.post(url, headers=manager["headers"], json={"decision": "approve", "comment": "one"}),
-        client.post(url, headers=manager["headers"], json={"decision": "approve", "comment": "two"}),
+        client.post(url, headers=actor["headers"], json={"decision": "approve", "comment": "one"}),
+        client.post(url, headers=actor["headers"], json={"decision": "approve", "comment": "two"}),
     )
     statuses = _classify(results)
     assert all(isinstance(s, int) and s < 500 for s in statuses), f"a double decide produced a server error: {statuses}"

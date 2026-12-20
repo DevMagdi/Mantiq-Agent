@@ -35,6 +35,7 @@ from app.db.models.entities import (
     BudgetOverride,
     Offer,
     PurchaseOrder,
+    Supplier,
     Tenant,
 )
 from app.services import budget as budget_service
@@ -344,8 +345,13 @@ async def test_a_cancellation_with_no_award_on_record_still_needs_the_limit(clie
                   title="No award on record", status="closed", currency="EGP")
         session.add(rfq)
         await session.flush()
+        # A real supplier: an order whose supplier id points at nothing is not an order any
+        # deployment can have, and another test reading the list must not meet one.
+        supplier = (await session.execute(
+            select(Supplier).where(Supplier.tenant_id == tenant.id).order_by(Supplier.created_at)
+        )).scalars().first()
         po = PurchaseOrder(tenant_id=tenant.id, code=f"PO-SEED-{uuid.uuid4().hex[:6]}",
-                           rfq_id=rfq.id, supplier_id="s-1", amount=Decimal("9000000"),
+                           rfq_id=rfq.id, supplier_id=supplier.id, amount=Decimal("9000000"),
                            currency="EGP", status="issued", issued_at=datetime.now(UTC),
                            lines=[{"description": "x", "quantity": "1", "uom": "ea",
                                    "unit_price": "9000000", "line_total": "9000000"}])
@@ -659,8 +665,11 @@ async def test_an_order_outside_any_budget_says_so_instead_of_promising_money(cl
         tenant = await _tenant(session)
         rfq = (await session.execute(
             select(RFQ).where(RFQ.tenant_id == tenant.id).order_by(RFQ.created_at))).scalars().first()
+        supplier = (await session.execute(
+            select(Supplier).where(Supplier.tenant_id == tenant.id).order_by(Supplier.created_at)
+        )).scalars().first()
         po = PurchaseOrder(tenant_id=tenant.id, code=f"PO-NOBUD-{uuid.uuid4().hex[:6]}",
-                           rfq_id=rfq.id, supplier_id="s-1", amount=Decimal("1000"),
+                           rfq_id=rfq.id, supplier_id=supplier.id, amount=Decimal("1000"),
                            currency="EGP", status="issued", issued_at=datetime.now(UTC),
                            lines=[{"description": "x", "quantity": "1", "uom": "ea",
                                    "unit_price": "1000", "line_total": "1000"}])

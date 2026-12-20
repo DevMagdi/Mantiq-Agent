@@ -26,11 +26,14 @@ async def test_the_supplier_directory_is_refused(client, manager, buyer, request
 
 
 async def test_a_purchase_order_carries_no_money_and_no_supplier_for_the_warehouse(client, warehouse, manager):
-    listed = await client.get("/api/v1/purchase-orders?page_size=1", headers=manager["headers"])
+    # The order this test reads must be one that carries a supplier. The suite shares one database,
+    # and other tests create bare orders (a cancellation needs no supplier) whose supplier id points
+    # at nothing - reading "the first order" borrowed one of those and proved nothing.
+    listed = await client.get("/api/v1/purchase-orders?page_size=50", headers=manager["headers"])
     assert listed.status_code == 200
-    items = listed.json()["items"]
+    items = [row for row in listed.json()["items"] if row.get("supplier_name")]
     if not items:
-        pytest.skip("no purchase order seeded")
+        pytest.skip("no purchase order with a supplier is seeded")
     po_id = items[0]["id"]
 
     # The same order, to the role whose job it is: the numbers are all there.
