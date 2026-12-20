@@ -1362,371 +1362,371 @@
     [
       "GET"
     ],
-    "app.api.v1.admin.dashboard"
+    "app.api.v1.admin.analytics.dashboard"
   ],
   [
     "/analytics/kpis",
     [
       "GET"
     ],
-    "app.api.v1.admin.kpis"
+    "app.api.v1.admin.analytics.kpis"
   ],
   [
     "/analytics/spend",
     [
       "GET"
     ],
-    "app.api.v1.admin.spend"
+    "app.api.v1.admin.analytics.spend"
   ],
   [
     "/analytics/trends",
     [
       "GET"
     ],
-    "app.api.v1.admin.trends"
+    "app.api.v1.admin.analytics.trends"
   ],
   [
     "/analytics/forecast",
     [
       "GET"
     ],
-    "app.api.v1.admin.forecast"
+    "app.api.v1.admin.analytics.forecast"
   ],
   [
     "/analytics/savings-by-buyer",
     [
       "GET"
     ],
-    "app.api.v1.admin.savings_buyer"
+    "app.api.v1.admin.analytics.savings_buyer"
   ],
   [
     "/analytics/export",
     [
       "GET"
     ],
-    "app.api.v1.admin.export_analytics"
+    "app.api.v1.admin.analytics.export_analytics"
   ],
   [
     "/audit/verify",
     [
       "GET"
     ],
-    "app.api.v1.admin.audit_verify"
+    "app.api.v1.admin.audit.audit_verify"
   ],
   [
     "/audit",
     [
       "GET"
     ],
-    "app.api.v1.admin.audit_log"
+    "app.api.v1.admin.audit.audit_log"
   ],
   [
     "/agent-runs",
     [
       "GET"
     ],
-    "app.api.v1.admin.agent_runs"
+    "app.api.v1.admin.audit.agent_runs"
   ],
   [
     "/agent-runs/{run_id}",
     [
       "GET"
     ],
-    "app.api.v1.admin.agent_run_detail"
+    "app.api.v1.admin.audit.agent_run_detail"
   ],
   [
     "/notifications",
     [
       "GET"
     ],
-    "app.api.v1.admin.notifications"
+    "app.api.v1.admin.notifications.notifications"
   ],
   [
     "/notifications/{notification_id}/read",
     [
       "POST"
     ],
-    "app.api.v1.admin.mark_read"
+    "app.api.v1.admin.notifications.mark_read"
   ],
   [
     "/notifications/read-all",
     [
       "POST"
     ],
-    "app.api.v1.admin.mark_all_read"
+    "app.api.v1.admin.notifications.mark_all_read"
   ],
   [
     "/comments",
     [
       "POST"
     ],
-    "app.api.v1.admin.create_comment"
+    "app.api.v1.admin.notifications.create_comment"
   ],
   [
     "/comments",
     [
       "GET"
     ],
-    "app.api.v1.admin.list_comments"
+    "app.api.v1.admin.notifications.list_comments"
   ],
   [
     "/settings",
     [
       "GET"
     ],
-    "app.api.v1.admin.get_settings"
+    "app.api.v1.admin.settings.get_settings"
   ],
   [
     "/settings",
     [
       "PATCH"
     ],
-    "app.api.v1.admin.patch_settings"
+    "app.api.v1.admin.settings.patch_settings"
   ],
   [
     "/api-keys",
     [
       "GET"
     ],
-    "app.api.v1.admin.list_api_keys"
+    "app.api.v1.admin.settings.list_api_keys"
   ],
   [
     "/api-key-scopes",
     [
       "GET"
     ],
-    "app.api.v1.admin.api_key_scopes"
+    "app.api.v1.admin.settings.api_key_scopes"
   ],
   [
     "/api-keys",
     [
       "POST"
     ],
-    "app.api.v1.admin.create_api_key"
+    "app.api.v1.admin.settings.create_api_key"
   ],
   [
     "/api-keys/{key_id}",
     [
       "DELETE"
     ],
-    "app.api.v1.admin.revoke_api_key"
+    "app.api.v1.admin.settings.revoke_api_key"
   ],
   [
     "/integrations",
     [
       "GET"
     ],
-    "app.api.v1.admin.list_integrations"
+    "app.api.v1.admin.settings.list_integrations"
   ],
   [
     "/integrations/{kind}",
     [
       "PUT"
     ],
-    "app.api.v1.admin.save_integration"
+    "app.api.v1.admin.settings.save_integration"
   ],
   [
     "/integrations/{kind}",
     [
       "PATCH"
     ],
-    "app.api.v1.admin.toggle_integration"
+    "app.api.v1.admin.settings.toggle_integration"
   ],
   [
     "/integrations/{kind}",
     [
       "DELETE"
     ],
-    "app.api.v1.admin.delete_integration"
+    "app.api.v1.admin.settings.delete_integration"
   ],
   [
     "/integrations/{kind}/test",
     [
       "POST"
     ],
-    "app.api.v1.admin.test_integration"
+    "app.api.v1.admin.settings.test_integration"
   ],
   [
     "/integrations",
     [
       "POST"
     ],
-    "app.api.v1.admin.upsert_integration"
+    "app.api.v1.admin.settings.upsert_integration"
   ],
   [
     "/llm-config",
     [
       "GET"
     ],
-    "app.api.v1.admin.get_llm_config"
+    "app.api.v1.admin.settings.get_llm_config"
   ],
   [
     "/llm-config",
     [
       "PUT"
     ],
-    "app.api.v1.admin.put_llm_config"
+    "app.api.v1.admin.settings.put_llm_config"
   ],
   [
     "/billing/usage",
     [
       "GET"
     ],
-    "app.api.v1.admin.billing_usage"
+    "app.api.v1.admin.billing.billing_usage"
   ],
   [
     "/billing/plans",
     [
       "GET"
     ],
-    "app.api.v1.admin.billing_plans"
+    "app.api.v1.admin.billing.billing_plans"
   ],
   [
     "/billing/invoices",
     [
       "GET"
     ],
-    "app.api.v1.admin.invoices"
+    "app.api.v1.admin.billing.invoices"
   ],
   [
     "/billing/invoices",
     [
       "POST"
     ],
-    "app.api.v1.admin.create_invoice"
+    "app.api.v1.admin.billing.create_invoice"
   ],
   [
     "/billing/usage-export",
     [
       "GET"
     ],
-    "app.api.v1.admin.usage_export"
+    "app.api.v1.admin.billing.usage_export"
   ],
   [
     "/retention",
     [
       "GET"
     ],
-    "app.api.v1.admin.retention"
+    "app.api.v1.admin.retention.retention"
   ],
   [
     "/retention",
     [
       "PUT"
     ],
-    "app.api.v1.admin.put_retention"
+    "app.api.v1.admin.retention.put_retention"
   ],
   [
     "/erasure-requests",
     [
       "POST"
     ],
-    "app.api.v1.admin.create_erasure"
+    "app.api.v1.admin.retention.create_erasure"
   ],
   [
     "/erasure-requests",
     [
       "GET"
     ],
-    "app.api.v1.admin.list_erasure"
+    "app.api.v1.admin.retention.list_erasure"
   ],
   [
     "/erasure-requests/{request_id}/execute",
     [
       "POST"
     ],
-    "app.api.v1.admin.execute_erasure"
+    "app.api.v1.admin.retention.execute_erasure"
   ],
   [
     "/data-export",
     [
       "GET"
     ],
-    "app.api.v1.admin.data_export"
+    "app.api.v1.admin.retention.data_export"
   ],
   [
     "/platform/tenants",
     [
       "GET"
     ],
-    "app.api.v1.admin.platform_tenants"
+    "app.api.v1.admin.platform.platform_tenants"
   ],
   [
     "/platform/impersonate",
     [
       "POST"
     ],
-    "app.api.v1.admin.impersonate"
+    "app.api.v1.admin.platform.impersonate"
   ],
   [
     "/platform/health",
     [
       "GET"
     ],
-    "app.api.v1.admin.platform_health"
+    "app.api.v1.admin.platform.platform_health"
   ],
   [
     "/meta/capabilities",
     [
       "GET"
     ],
-    "app.api.v1.admin.capabilities"
+    "app.api.v1.admin.meta.capabilities"
   ],
   [
     "/onboarding/checklist",
     [
       "GET"
     ],
-    "app.api.v1.admin.onboarding"
+    "app.api.v1.admin.meta.onboarding"
   ],
   [
     "/agent/tools",
     [
       "GET"
     ],
-    "app.api.v1.admin.agent_tools"
+    "app.api.v1.admin.meta.agent_tools"
   ],
   [
     "/agent/run",
     [
       "POST"
     ],
-    "app.api.v1.admin.run_graph"
+    "app.api.v1.admin.meta.run_graph"
   ],
   [
     "/public/form/{token}",
     [
       "GET"
     ],
-    "app.api.v1.admin.public_form"
+    "app.api.v1.admin.public.public_form"
   ],
   [
     "/public/form/{token}",
     [
       "POST"
     ],
-    "app.api.v1.admin.public_form_submit"
+    "app.api.v1.admin.public.public_form_submit"
   ],
   [
     "/public/form/{token}/upload",
     [
       "POST"
     ],
-    "app.api.v1.admin.public_form_upload"
+    "app.api.v1.admin.public.public_form_upload"
   ],
   [
     "/public/supplier/{token}",
     [
       "GET"
     ],
-    "app.api.v1.admin.public_supplier"
+    "app.api.v1.admin.public.public_supplier"
   ],
   [
     "/public/supplier/{token}",
     [
       "POST"
     ],
-    "app.api.v1.admin.public_supplier_submit"
+    "app.api.v1.admin.public.public_supplier_submit"
   ],
   [
     "/admin/email-config",

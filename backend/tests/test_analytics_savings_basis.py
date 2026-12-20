@@ -127,7 +127,10 @@ async def test_the_period_the_screen_asks_for_reaches_the_query(client, manager,
         seen["days"] = days
         return []
 
-    monkeypatch.setattr("app.api.v1.admin.analytics.savings_by_buyer", fake)
+    # Patch the service definition, not the import site: the admin routes now live in a package
+    # (`app/api/v1/admin/analytics.py`), and a dotted path that names a module cannot also name
+    # the service module the route imported.
+    monkeypatch.setattr("app.services.analytics.savings_by_buyer", fake)
     response = await client.get("/api/v1/analytics/savings-by-buyer", headers=manager["headers"],
                                 params={"days": 30})
     assert response.status_code == 200, response.text
