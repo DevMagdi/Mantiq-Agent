@@ -99,6 +99,7 @@ first sign-in for the superadmin):
 | --- | --- |
 | Platform superadmin | `admin@pilot.procureai` |
 | Procurement manager | `manager@nile.example.com` |
+| Second procurement manager (approves what the first one buys) | `manager2@nile.example.com` |
 | Buyer | `buyer@nile.example.com` |
 | Requester (buyer / requester role) | `requester@nile.example.com` |
 | Finance approver | `finance@nile.example.com` |

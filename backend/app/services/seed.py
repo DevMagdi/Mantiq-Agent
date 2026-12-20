@@ -232,6 +232,12 @@ async def seed_demo(session: AsyncSession, tenant: Tenant, *, demo_password: str
     # controller, so an old link or a saved password is never a dead end.
     for mailbox, name, name_ar, role in [
         ("manager", "Hala Mansour", "هالة منصور", "procurement_manager"),
+        # A second procurement manager, on purpose: the product refuses to let the person who raised
+        # or buys a request approve its award (segregation of duties). With one manager in the seed, a
+        # fresh demo dead-ends at the award step for anyone who tries it - the buyer cannot approve
+        # their own award, and there is nobody else. Two people with the same role make the demo show
+        # the rule working instead of hitting a wall.
+        ("manager2", "Karim Adel", "كريم عادل", "procurement_manager"),
         ("buyer", "Omar Khaled", "عمر خالد", "buyer"),
         ("requester", "Mariam Adel", "مريم عادل", "buyer"),
         ("finance", "Tarek Nabil", "طارق نبيل", "finance_approver"),
